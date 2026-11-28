@@ -32,7 +32,11 @@ def sha(path):
 
 def font():
     rows = ui_font.load_rows()
-    return bytes(ui_font.atlas(rows)), rows
+    atlas = bytearray(ui_font.atlas(rows))
+    # Reserved solid UI cells for the startup color/depth check result.
+    for glyph, pixel in [(253, (31 << 6) | 1), (254, (31 << 11) | 1)]:
+        atlas[glyph * 256:(glyph + 1) * 256] = struct.pack('<H', pixel) * 128
+    return bytes(atlas), rows
 
 
 

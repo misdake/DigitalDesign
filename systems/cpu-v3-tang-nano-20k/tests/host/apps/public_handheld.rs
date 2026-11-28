@@ -586,10 +586,10 @@ fn actual_public_classic_input_recording_retirement_and_deadlines_both_profiles(
         assert_eq!(result.output, LightingOutput { g: 256, h: 0 });
     }
     let source = include_str!("../../../examples/demo_box_rabbit/rcc/public_main.rs").replace(
-        "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0);",
-        "demo_run(3, 2000, false);",
+        "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);",
+        "demo_run(3, 2000, false, false);",
     );
-    assert!(source.contains("demo_run(3, 2000, false);"));
+    assert!(source.contains("demo_run(3, 2000, false, false);"));
     let source = source.replace(
         "let mut display = Display::open_with_format(DisplayFormat::LinearRgb565);",
         "let mut display = Display::open_with_format(DisplayFormat::LinearRgb565);if !display.try_wait_swap(){halt(0xbad);}",
@@ -821,8 +821,8 @@ fn stage2_identity()->Transform{Transform::new(demo_pose(demo_zero(),demo_zero()
     reference.push_str(helpers);
     let mut candidate = fixed_ui(candidate)
         .replace(
-            "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0);",
-            "demo_run(2, 2000, false);",
+            "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);",
+            "demo_run(2, 2000, false, false);",
         )
         .replace(
             "let rabbit_model = Transform::new(Pose::identity());",
@@ -1022,12 +1022,110 @@ fn functional_planes(
 }
 
 #[test]
+fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
+    use cpu_v3_tang_nano_20k::{
+        boot, framebuffer_word_at,
+        system_sim::{CpuV3SystemSim, VBlankMode},
+    };
+
+    let out = assets_with_motion("startup-readback", "orbit");
+    let source = include_str!("../../../examples/demo_box_rabbit/rcc/public_main.rs").replace(
+        "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);",
+        "demo_run(27, 2000, true, true);",
+    );
+    let program = compile(&source, &out, false);
+    let check_pc = program
+        .debug
+        .functions
+        .iter()
+        .find(|f| f.name == "timing_check_frame")
+        .expect("readback call boundary")
+        .addr
+        .0;
+    let budget: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("budget-false.json")).unwrap()).unwrap();
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("assets.json")).unwrap()).unwrap();
+    let resources: Vec<_> = catalog["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            boot::BootResource::copy(
+                r["address"].as_u64().unwrap() as usize,
+                std::fs::read(out.join(r["file"].as_str().unwrap())).unwrap(),
+            )
+        })
+        .collect();
+    let code: Vec<u8> = program.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let image = boot::pack_application_resources(
+        &code,
+        budget["static_words"].as_u64().unwrap() as usize,
+        &resources,
+    )
+    .unwrap();
+
+    // Corrupt one word after GPU retirement and before CPU readback. Each
+    // transient is overwritten by later draws; its red result must stay latched.
+    for fault in [
+        None,
+        Some((0, 0x220000 + 102399)),
+        Some((1, 0x200000)),
+        Some((2, 0x240000 + 102399)),
+    ] {
+        let mut sim =
+            CpuV3SystemSim::from_single_flash(&image, 0x5aa5, VBlankMode::PauseOnFrameIndexWait)
+                .unwrap()
+                .with_functional_gpu();
+        let mut checks = 0;
+        let mut injected = false;
+        let mut presentations = 0;
+        let mut markers = Vec::new();
+        let mut halted = false;
+        let mut saved_page = None;
+        for _ in 0..160_000_000 {
+            assert!(sim.gpu().last_error().is_none());
+            if usize::from(sim.cpu().pc()) == check_pc {
+                if let Some((at, address)) = fault {
+                    if checks == at {
+                        sim.cpu_mut().physical_memory_mut()[address] ^= 1;
+                        injected = true;
+                    }
+                }
+                checks += 1;
+            }
+            if sim.waiting_for_vblank() && sim.advance_vblank() {
+                presentations += 1;
+                if presentations > 24 {
+                    let active = sim.display_state().active_base as usize;
+                    let at = active + framebuffer_word_at(0, 392, 232) as usize;
+                    markers.push(sim.cpu_mut().physical_memory_mut()[at]);
+                    saved_page = Some(sim.cpu().data_segments()[3]);
+                }
+            }
+            if let StepOutcome::Halted { signal } = sim.step().unwrap() {
+                assert_eq!(signal, 0x600d);
+                halted = true;
+                break;
+            }
+        }
+        assert!(halted, "160M instruction startup check bound: {fault:?}");
+        assert_eq!(checks, 24, "eight poses, three repeats");
+        assert_eq!(presentations, 27, "rendering continues after checking");
+        assert_eq!(saved_page, Some(3), "readback restores DSEG3");
+        assert_eq!(injected, fault.is_some());
+        let expected = if fault.is_some() { 0xf800 } else { 0x07e0 };
+        assert_eq!(markers, vec![expected; 3], "latched status: {fault:?}");
+    }
+}
+
+#[test]
 fn rolling_rabbit_slices_match_flat_draws_across_wrap() {
     let out = assets("rabbit-slice-wrap");
     let source = include_str!("../../../examples/demo_box_rabbit/rcc/public_main.rs")
         .replace(
-            "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0);",
-            "demo_run(2, 2000, false);",
+            "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);",
+            "demo_run(2, 2000, false, false);",
         )
         .replace(
             "let visible = demo_buttons_update(",
@@ -1075,8 +1173,8 @@ fn rolling_ring_slices_light_both_sides_of_the_seam() {
     let out = assets_with_motion("ring-slice-wrap", "ring");
     let source = include_str!("../../../examples/demo_box_rabbit/rcc/public_main.rs")
         .replace(
-            "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0);",
-            "demo_run(2, 2000, false);",
+            "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);",
+            "demo_run(2, 2000, false, false);",
         )
         .replace(
             "const RING_SLICE_HOLD: u16 = 8;",
