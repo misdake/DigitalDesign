@@ -1,7 +1,8 @@
 # Tank Racer static-map playback
 
-The default scene is `assets/england/scene-grid-atlas.zip`. Supply a camera
-sequence staged within the repository; `--map` selects an alternative archive.
+The default scene is `assets/england/scene-grid-atlas.zip`, paired with
+`assets/england/cameras-replay.json.gz`: 60 seconds of actual Rust driving at
+30 samples/s. `--camera` and `--map` select alternative staged inputs.
 The application uses the regular SDK and Display path.
 
 This scene uses a 512-square atlas with an 8×8 grid of 64-square sampling cells,
@@ -21,7 +22,7 @@ single-vehicle benchmark. Its kernels, resource inputs and execution boundary
 are described in [physical update](/systems/cpu-v3-tang-nano-20k/applications/tankracer/physics.md).
 
 ```powershell
-cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-static --camera systems/cpu-v3-tang-nano-20k/applications/tankracer/assets/england/cameras.json --recording prepared --out target/tankracer-map
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-static --recording prepared --out target/tankracer-map
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- preview bench-tankracer-static --snapshot target/tankracer-map --presents 2
 ```
 
@@ -587,8 +588,11 @@ not change runtime order.
 
 ## Camera input and workload
 
-For board playback, use `assets/england/cameras-loop.json`: one complete recorded
-lap, linearly resampled at 30 Hz and paced by the wall clock at 60 seconds per lap.
+Default board playback uses `assets/england/cameras-replay.json.gz`: the first
+60 seconds of the recorded session, sampled at 30 Hz after running every original
+Rust update. It preserves the actual camera motion and roll. The clip restarts
+at its beginning after 60 seconds. `assets/england/cameras-loop.json` remains an
+explicit constant-speed, level-horizon lap for controlled benchmarks.
 The build and regeneration commands are in [camera playback](../../docs/tankracer-camera-playback.md).
 
 Use a JSON list of 1–2730 views with three-component `eye` and `target` and an

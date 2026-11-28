@@ -11,6 +11,14 @@ const ROUTE_INPUT: &str = "TANKRACER_ROUTE_INPUT";
 
 fn inputs(context: &mut Context<'_>) {
     let repository = context.root.join("../..").canonicalize().unwrap();
+    if std::env::var_os(CAMERA_INPUT).is_none() {
+        std::env::set_var(
+            CAMERA_INPUT,
+            context
+                .root
+                .join("applications/tankracer/assets/england/cameras-replay.json.gz"),
+        );
+    }
     if std::env::var_os(MAP_INPUT).is_none() {
         std::env::set_var(
             MAP_INPUT,

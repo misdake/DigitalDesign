@@ -534,7 +534,7 @@ def build(output, route_path=None):
     assets.bytes('MAP_OPAQUE_RING', struct.pack(f'<{len(command_ring)}H', *command_ring))
     mesh_asset(assets, records)
     assets.bytes("MAP_GROUP_DATA", struct.pack(f"<{len(packed)}H", *packed))
-    cameras, camera_fps, camera_loop_ms = camera_path.expand(json.loads(camera_data))
+    cameras, camera_fps, camera_loop_ms = camera_path.expand(camera_path.read(camera_data))
     camera_words = [w for camera in cameras for w in view_words(camera, origin, scale)]
     assets.bytes("MAP_CAMERA_DATA", struct.pack(f"<{len(camera_words)}H", *camera_words))
     if hybrid:

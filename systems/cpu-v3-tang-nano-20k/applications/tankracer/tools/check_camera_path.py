@@ -1,17 +1,39 @@
 """Bounded camera interpolation and production playback-clock checks."""
 import json
+import gzip
 import math
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from camera_path import expand, recorded_lap
+from camera_path import expand, read, recorded_lap
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class CameraPath(unittest.TestCase):
+    def test_reference_replay_preserves_samples_and_roll(self):
+        sample = dict(sequence=0, simulation_ms=0, position=[-1, 2055, 3072],
+                      basis=[4096, 0, 0, 0, 4000, -800, 0, 800, 4000])
+        value = dict(format='tankracer.camera-replay.v1', start_ms=0, duration_ms=1000,
+                     frames_per_second=2, frame_count=2,
+                     samples=[sample, dict(sample, sequence=31, simulation_ms=496)])
+        self.assertEqual(read(gzip.compress(json.dumps(value).encode(), mtime=0)), value)
+        views, fps, duration = expand(value)
+        self.assertEqual((fps, duration, len(views)), (2, 1000, 2))
+        self.assertEqual(views[0]['eye'], [-1/128, 256/128, 3])
+        self.assertEqual(views[0]['up'], [0, 4000/4096, -800/4096])
+        self.assertEqual([b-a for a, b in zip(views[0]['eye'], views[0]['target'])],
+                         [0, 800/4096, 4000/4096])
+        self.assertEqual(views[1]['label'], 'replay-31')
+        with self.assertRaisesRegex(ValueError, 'sample'):
+            expand(dict(value, samples=[sample, sample]))
+        with self.assertRaisesRegex(ValueError, 'dimensions'):
+            expand(dict(value, frame_count=3))
+        with self.assertRaisesRegex(ValueError, 'sample'):
+            expand(dict(value, samples=[sample, dict(sample, sequence=31, simulation_ms=501)]))
+
     def test_legacy_sequence_is_unchanged(self):
         cameras = json.loads((ROOT / 'assets/england/cameras.json').read_text())
         self.assertEqual(expand(cameras), (cameras, 0, 0))

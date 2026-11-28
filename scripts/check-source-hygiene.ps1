@@ -25,7 +25,18 @@ foreach ($relativePath in $sourceFiles) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
 
     try {
-        $text = [System.IO.File]::ReadAllText($path)
+        if ([System.IO.Path]::GetExtension($path) -eq '.gz') {
+            $file = [System.IO.File]::OpenRead($path)
+            try {
+                $gzip = [System.IO.Compression.GZipStream]::new(
+                    $file, [System.IO.Compression.CompressionMode]::Decompress)
+                $reader = [System.IO.StreamReader]::new($gzip)
+                try { $text = $reader.ReadToEnd() }
+                finally { $reader.Dispose() }
+            } finally { $file.Dispose() }
+        } else {
+            $text = [System.IO.File]::ReadAllText($path)
+        }
     } catch {
         continue
     }
