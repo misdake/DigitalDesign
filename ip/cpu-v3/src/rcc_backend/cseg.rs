@@ -25,6 +25,8 @@ fn synthetic(name: FuncName, lines: Vec<Line>) -> LoweredFunction {
         static_addresses: vec![],
         frame_size: 0,
         local_base: 0,
+        gpr_spill_words: 0,
+        fpu_spill_words: 0,
         trailing_guard: false,
     }
 }

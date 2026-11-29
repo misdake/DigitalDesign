@@ -411,6 +411,10 @@ pub(super) fn link_segment(
             .map(String::as_str)
             .unwrap_or(function.name);
         listing.push_str(&format!("{} @ {start:#06x}\n", display_name));
+        listing.push_str(&format!(
+            "# frame {} gpr-spill {} fpu-spill {}\n",
+            function.frame_size, function.gpr_spill_words, function.fpu_spill_words
+        ));
         for line in &function.lines {
             if let Line::Label(_) = line {
                 continue;

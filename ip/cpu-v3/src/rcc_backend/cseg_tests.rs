@@ -159,6 +159,8 @@ fn cseg_capacity_is_per_window() {
         static_addresses: vec![],
         frame_size: 0,
         local_base: 0,
+        gpr_spill_words: 0,
+        fpu_spill_words: 0,
     };
     let options = CompilerOptions::for_separate_code_and_data_segments(0);
     let debug = rcc::frontend::FrontendDebug {

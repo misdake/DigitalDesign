@@ -146,6 +146,8 @@ pub(super) struct LoweredFunction {
     pub(super) static_addresses: Vec<u16>,
     pub(super) frame_size: usize,
     pub(super) local_base: u16,
+    pub(super) gpr_spill_words: u16,
+    pub(super) fpu_spill_words: usize,
 }
 
 impl LoweredFunction {
@@ -417,6 +419,8 @@ pub(super) fn lower_function(
         lines: lines.items,
         static_addresses,
         frame_size: aligned_spills.map_or_else(|| allocation.frame_size(), |f| f.maximum_words()),
+        gpr_spill_words: allocation.spill_slots,
+        fpu_spill_words: allocation.fpu_area_words(),
         local_base: frame.local_base,
     }
 }
