@@ -59,6 +59,8 @@ fn clone_car(target: &mut driving::Car, source: &mut driving::Car, entity: fix32
     target.ready = source.ready;
     target.turret_z = source.turret_z;
     target.gun_binding = source.gun_binding;
+    target.collision_profile = source.collision_profile;
+    target.body_selection = source.body_selection;
 }
 
 // Through the original immediate Tick dispatch boundary. An error preserves
@@ -122,6 +124,8 @@ pub fn transfer(
     copy(at(metadata, 56), at(metadata, (own * 28) as i16), 28);
     copy(at(input, 52), at(input, (own * 26) as i16), 26);
     copy(at(effects, 1912), at(effects, (own * 956) as i16), 956);
+    let mut smoke_live = complete.smoke_live.as_array();
+    smoke_live[2u16] = smoke_live[own];
     copy(
         ptr(0xc000 + player_world::TAIL_WORD + 14),
         ptr(0xc000 + player_world::TAIL_WORD + own * 7),

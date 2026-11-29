@@ -118,7 +118,9 @@ fn valid_live(image: Array<u16>, compact: bool) -> bool {
     }
     if image[0u16] != 0x534d
         || image[1u16] != 1
-        || image[2u16] != 240
+        || (!DRIVING_RACE && image[2u16] != 240)
+        || image[2u16] < 240
+        || image[2u16] > DRIVING_OBJECT_CAPACITY
         || image[3u16] > image[13u16]
         || image[11u16] != image[3u16]
         || image[13u16] != image[15u16]
@@ -156,7 +158,7 @@ fn valid_live(image: Array<u16>, compact: bool) -> bool {
                     capacity = DRIVING_OBJECT_CAPACITY;
                 }
             }
-            words = capacity * 2;
+            words = if compact { capacity } else { capacity * 2 };
         }
         if count > capacity || cursor > total || words > total - cursor {
             return false;
@@ -226,6 +228,46 @@ pub fn load_live(image: Array<u16>, records: Array<u16>, asset: AssetBytes) -> b
                 i += count;
             }
             cursor += DRIVING_ENTITY_CAPACITY;
+        } else if section >= 6 {
+            let mut capacity = DRIVING_ENTITY_CAPACITY;
+            if section >= 9 {
+                capacity = DRIVING_OBJECT_CAPACITY;
+            }
+            if cursor > DRIVING_LIVE_WORDS || capacity > DRIVING_LIVE_WORDS - cursor {
+                return false;
+            }
+            // The source lists remain 32-bit. Validate and narrow only their
+            // committed IDs, then reserve the full capacity for future ticks.
+            let count = h[5 + section * 2];
+            let source = h[4 + section * 2];
+            let mut target = at(image, cursor as i16);
+            i = 0;
+            while i < count {
+                let mut length = count - i;
+                if length > 32 {
+                    length = 32;
+                }
+                read(
+                    scratch,
+                    asset,
+                    fix32::from_words(source + i * 2, 0),
+                    length * 2,
+                );
+                let mut j = 0u16;
+                while j < length {
+                    if scratch[j * 2 + 1] != 0 {
+                        return false;
+                    }
+                    target[i + j] = scratch[j * 2];
+                    j += 1;
+                }
+                i += length;
+            }
+            while i < capacity {
+                target[i] = 0;
+                i += 1;
+            }
+            cursor += capacity;
         } else if section != 0 && section != 4 && section != 5 {
             let source = h[4 + section * 2];
             let mut end = h[38u16];
@@ -233,14 +275,7 @@ pub fn load_live(image: Array<u16>, records: Array<u16>, asset: AssetBytes) -> b
                 end = h[6 + section * 2];
             }
             let source_words = end - source;
-            let mut words = source_words;
-            if section >= 6 {
-                words = DRIVING_ENTITY_CAPACITY * 2;
-                if section >= 9 {
-                    words = DRIVING_OBJECT_CAPACITY * 2;
-                }
-            }
-            if cursor > DRIVING_LIVE_WORDS || words > DRIVING_LIVE_WORDS - cursor {
+            if cursor > DRIVING_LIVE_WORDS || source_words > DRIVING_LIVE_WORDS - cursor {
                 return false;
             }
             read(
@@ -249,13 +284,7 @@ pub fn load_live(image: Array<u16>, records: Array<u16>, asset: AssetBytes) -> b
                 fix32::from_words(source, 0),
                 source_words,
             );
-            let mut target = at(image, cursor as i16);
-            i = source_words;
-            while i < words {
-                target[i] = 0;
-                i += 1;
-            }
-            cursor += words;
+            cursor += source_words;
         }
         section += 1;
     }
@@ -267,11 +296,11 @@ fn live_list(image: Array<u16>, section: u16) -> ordered::List {
     if section >= 9 {
         capacity = DRIVING_OBJECT_CAPACITY;
     }
-    ordered::List {
-        items: live_section(image, section),
-        count: image[5 + section * 2],
-        capacity: capacity,
-    }
+    ordered::packed(
+        live_section(image, section),
+        image[5 + section * 2],
+        capacity,
+    )
 }
 pub fn live_runtime(image: Array<u16>, slot: Array<u16>, seed: Array<u16>) -> scene_world::Runtime {
     scene_world::Runtime {
@@ -330,7 +359,7 @@ pub fn load_life(
     }
     let mut ids = identity;
     let mut i = 12u16;
-    while i < 12 + DRIVING_ENTITY_CAPACITY * 4 {
+    while i < 12 + DRIVING_ENTITY_CAPACITY * entities::PACKED_ROWS {
         ids[i] = 0;
         i += 1;
     }
@@ -352,17 +381,21 @@ pub fn load_life(
             if source[3u16] != 0 || source[5u16] != 0 || source[4u16] >= DRIVING_ENTITY_CAPACITY {
                 halt(0x7f5b);
             }
-            let kind = (source[0u16] >> 2) & 7;
+            let flags = source[0u16];
+            let class = if flags & 2 != 0 { source[1u16] } else { 0 };
+            if flags > entities::FLAGS_MASK || class > (65535 >> entities::CLASS_SHIFT) {
+                halt(0x7f5b);
+            }
+            let kind = (flags >> 2) & 7;
             if (kind == 1 && source[2u16] >= DRIVING_OBJECT_CAPACITY)
                 || (kind == 2 && source[2u16] >= 8)
             {
                 halt(0x7f5b);
             }
-            let mut target = at(identity, (12 + (i + j) * 4) as i16);
-            target[0u16] = source[0u16];
-            target[1u16] = source[1u16];
-            target[2u16] = source[2u16];
-            target[3u16] = source[4u16];
+            let mut target = at(identity, (12 + (i + j) * entities::PACKED_ROWS) as i16);
+            target[0u16] = flags | (class << entities::CLASS_SHIFT);
+            target[1u16] = source[2u16];
+            target[2u16] = source[4u16];
             j += 1;
         }
         i += count;
@@ -426,7 +459,7 @@ pub fn load_life(
     }
     scene_lifecycle::Store {
         identities: entities::State {
-            row_words: 4,
+            row_words: entities::PACKED_ROWS,
             header: identity,
             rows: at(identity, 12),
             storage_capacity: DRIVING_ENTITY_CAPACITY,
@@ -448,35 +481,6 @@ pub fn load_life(
         enter: enter,
         leave: leave,
     }
-}
-pub fn live_peer(
-    components: &scenery_contact::Components,
-    object: u16,
-    actors: Array<driving::Car>,
-    ids: &entities::State,
-    world: &scene_world::World,
-    primary: u16,
-) -> Array<u16> {
-    let row = at(components.records, (object * 8) as i16);
-    let properties = at(world.properties, (object * 16) as i16);
-    if (row[0u16] == 1 || row[0u16] == 3)
-        && attitude::get(properties, 3) != fix32::zero()
-        && attitude::get(properties, 4).lo_bits() & 2 != 0
-    {
-        let peer = attitude::get(at(components.state, row[1u16] as i16), 4);
-        let kind = entities::handle_kind(ids, peer);
-        let index = entities::handle(ids, peer);
-        if index.hi_bits() == 0 {
-            if kind == 2 && index.lo_bits() < 3 {
-                return actors[index.lo_bits()].attitude;
-            }
-            if kind == 1 && index.lo_bits() < world.count {
-                return at(world.colliders, (index.lo_bits() * 60 + 8) as i16);
-            }
-        }
-        halt(0x7f19);
-    }
-    actors[primary].attitude
 }
 fn compare_block(
     actual: Array<u16>,
@@ -506,48 +510,65 @@ fn selected_list(
     store: &scene_lifecycle::Store,
     index: u16,
 ) -> ordered::List {
-    let mut items = runtime.ticks.order.items;
-    let mut count = runtime.ticks.order.count;
+    let mut list = &runtime.ticks.order;
     if index == 1 {
-        items = runtime.queues.notifications.items;
-        count = runtime.queues.notifications.count;
+        list = &runtime.queues.notifications;
     }
     if index == 2 {
-        items = runtime.queues.destruction.items;
-        count = runtime.queues.destruction.count;
+        list = &runtime.queues.destruction;
     }
     if index == 3 {
-        items = runtime.ordinary.items;
-        count = runtime.ordinary.count;
+        list = &runtime.ordinary;
     }
     if index == 4 {
-        items = runtime.special.items;
-        count = runtime.special.count;
+        list = &runtime.special;
     }
     if index == 5 {
-        items = store.free_objects.items;
-        count = store.free_objects.count;
+        list = &store.free_objects;
     }
     if index == 6 {
-        items = store.lap_objects.items;
-        count = store.lap_objects.count;
+        list = &store.lap_objects;
     }
     if index == 7 {
-        items = store.signs.items;
-        count = store.signs.count;
+        list = &store.signs;
     }
     if index == 8 {
-        items = store.enter.items;
-        count = store.enter.count;
+        list = &store.enter;
     }
     if index == 9 {
-        items = store.leave.items;
-        count = store.leave.count;
+        list = &store.leave;
     }
     ordered::List {
-        items: items,
-        count: count,
-        capacity: count,
+        items: list.items,
+        count: list.count,
+        capacity: list.capacity,
+    }
+}
+fn compare_live_list(list: &ordered::List, asset: AssetBytes, offset: fix32, scratch: Array<u16>) {
+    if !ordered::is_packed(list) {
+        compare_block(list.items, asset, offset, list.count * 2, scratch);
+        return;
+    }
+    let mut position = 0u16;
+    while position < list.count {
+        let mut chunk = list.count - position;
+        if chunk > 32 {
+            chunk = 32;
+        }
+        read(
+            scratch,
+            asset,
+            offset + fix32::from_words(position * 2, 0),
+            chunk * 2,
+        );
+        let mut i = 0u16;
+        while i < chunk {
+            if list.items[position + i] != scratch[i * 2] || scratch[i * 2 + 1] != 0 {
+                halt(0x7f29);
+            }
+            i += 1;
+        }
+        position += chunk;
     }
 }
 pub struct ExpectedScene {
@@ -785,13 +806,7 @@ pub fn check_live(
             halt(0x7f29);
         }
         cursor += 1;
-        compare_block(
-            list.items,
-            asset,
-            base + fix32::from_words(cursor, 0),
-            list.count * 2,
-            scratch,
-        );
+        compare_live_list(&list, asset, base + fix32::from_words(cursor, 0), scratch);
         cursor += list.count * 2;
         if read_dseg_page(3) != saved {
             unsafe {

@@ -25,7 +25,7 @@ pub fn run(
     let record = controls.as_array();
     let gun = storage.gun.as_array();
     let body = unsafe { Ptr::from_addr(0xc000 + car_runtime::BODY_WORD).as_u16_array() };
-    let states: Buf<u16, 798> = Buf::new([0; 798]);
+    let states = car_rows::core();
     let state = states.as_array();
     let events: Buf<u16, 3> = Buf::new([0; 3]);
     let incoming = read_dseg_page(3);
@@ -49,11 +49,18 @@ pub fn run(
             angle: c.angle,
         },
     };
-    let deform_data_ptr = try_malloc(DRIVING_DEFORM_WORDS);
-    if deform_data_ptr.addr() == 0 {
+    let deform_header_words = DRIVING_DEFORM_COUNT * 40;
+    if deform_header_words > DRIVING_DEFORM_WORDS {
+        halt(0x7f82);
+    }
+    let deform_flag_words = DRIVING_DEFORM_WORDS - deform_header_words;
+    let deform_data_ptr = try_malloc(deform_header_words);
+    let deform_flags_ptr = try_malloc(deform_flag_words);
+    if deform_data_ptr.addr() == 0 || deform_flags_ptr.addr() == 0 {
         halt(0x7f82);
     }
     let deform_data = unsafe { deform_data_ptr.as_u16_array() };
+    let deform_flags = unsafe { deform_flags_ptr.as_u16_array() };
     let mut deform = unsafe {
         storage
             .surface_views
@@ -67,10 +74,12 @@ pub fn run(
         halt(0x7f82);
     }
 
-    let active_scene = scene_query::Scene::begin(driving_scene(asset_set));
+    let mut active_scene = scene_query::Scene::begin(driving_scene(asset_set));
     if !active_scene.valid {
         halt(0x7f63);
     }
+    let tick_methods: Buf<u16, 32> = Buf::new([0; 32]);
+    active_scene.prepare_ticks(tick_methods.as_array(), 32);
     let scene = &active_scene;
     read(
         meta,
@@ -78,18 +87,34 @@ pub fn run(
         fix32::from_words(asset_set * 24, 0),
         24,
     );
-    let present: Buf<u16, 3> = Buf::new([meta[5u16], meta[6u16], 0]);
+    let present = car_rows::present();
+    let mut active = present.as_array();
+    if DRIVING_RACE {
+        let mut i = 0u16;
+        while i < DRIVING_CAR_LIMIT {
+            active[i] = 1;
+            i += 1;
+        }
+    } else {
+        active[0u16] = meta[5u16];
+        active[1u16] = meta[6u16];
+    }
     let mut attitude_config = c.attitude;
     attitude_config[4u16] = driving_orthogonal(asset_set) as u16;
     if meta[21u16] != 0 {
-        if !load_live(
-            live,
-            storage.records.as_array(),
-            driving_initial_scenery(asset_set),
-        ) {
+        if !DRIVING_RACE
+            && !load_live(
+                live,
+                storage.records.as_array(),
+                driving_initial_scenery(asset_set),
+            )
+        {
             halt(0x7f11);
         }
         scenery.count = scenery.fixed_count;
+        if DRIVING_RACE {
+            scenery.count = live[2u16];
+        }
         if scene.load_world(scenery) != 0 {
             halt(0x7f12);
         }
@@ -104,32 +129,39 @@ pub fn run(
         deform_data,
         DRIVING_DEFORM,
         fix32::zero(),
-        DRIVING_DEFORM_WORDS,
+        deform_header_words,
     );
-    let mut flag_cursor = DRIVING_DEFORM_COUNT * 40;
+    read(
+        deform_flags,
+        DRIVING_DEFORM,
+        fix32::from_words(deform_header_words, 0),
+        deform_flag_words,
+    );
+    let mut flag_cursor = 0u16;
     let mut surface_index = 0u16;
     while surface_index < DRIVING_DEFORM_COUNT {
         let row = at(deform_data, (surface_index * 40) as i16);
         if row[0u16] >= scenery.fixed_count
             || row[3u16] != 0
-            || row[4u16] != flag_cursor
+            || row[4u16] != deform_header_words + flag_cursor
             || row[1u16] != row[2u16]
-            || flag_cursor > DRIVING_DEFORM_WORDS
-            || row[2u16] > DRIVING_DEFORM_WORDS - flag_cursor
+            || flag_cursor > deform_flag_words
+            || row[2u16] > deform_flag_words - flag_cursor
             || row[38u16] != 0
         {
             halt(0x7f82);
         }
-        flag_cursor += row[2u16];
         deform[surface_index] = deform_contact::component(
             deform_data,
+            at(deform_flags, flag_cursor as i16),
             scenery,
             surface_index,
             empty_records.as_array(),
         );
+        flag_cursor += row[2u16];
         surface_index += 1;
     }
-    if flag_cursor != DRIVING_DEFORM_WORDS {
+    if flag_cursor != deform_flag_words {
         halt(0x7f82);
     }
     let motion_page = DRIVING_MOTION.first_sector() >> 8;
@@ -165,27 +197,9 @@ pub fn run(
         fix32::from_words(DRIVING_ACTORS.first_sector() >> 8, bank.used),
     );
 
-    let cars: Buf<driving::Car, 3> = Buf::new([
-        car(state, gun, at(cfg, 685), 0),
-        car(
-            at(state, 266),
-            unsafe { gun.as_ptr().add(DRIVING_GUN_WORDS as i16).as_i16_array() },
-            at(cfg, 685),
-            1,
-        ),
-        car(
-            at(state, 532),
-            unsafe {
-                gun.as_ptr()
-                    .add((DRIVING_GUN_WORDS * 2) as i16)
-                    .as_i16_array()
-            },
-            at(cfg, 685),
-            2,
-        ),
-    ]);
+    let cars = car_rows::cars(state, gun, at(cfg, 685));
     let mut actors = cars.as_array();
-    let auxiliary: Buf<u16, 108> = Buf::new([0; 108]);
+    let auxiliary = car_rows::auxiliary();
     let aux = auxiliary.as_array();
     let current_slot: Buf<u16, 2> = Buf::new([0; 2]);
     copy(current_slot.as_array(), at(meta, 16), 2);
@@ -205,7 +219,7 @@ pub fn run(
         actors: no_actors.as_array(),
         actor_count: 0,
         cars: actors,
-        car_count: 2,
+        car_count: if DRIVING_RACE { DRIVING_CAR_LIMIT } else { 2 },
         slots: at(meta, 7),
         symbols: unsafe { Ptr::from_addr(0).as_u16_array() },
         models: catalog.models,
@@ -257,6 +271,12 @@ pub fn run(
         }
         car.blast = at(row, 5);
         car.marker = at(aux, (car_index * 36 + 32) as i16);
+        car.collision_profile = binding.as_array();
+        car.body_mesh = at(body, (car_index * DRIVING_MESH_WORDS) as i16);
+        car.body_vertices = DRIVING_BODY_VERTICES;
+        car.body_faces = DRIVING_BODY_FACES;
+        car.body_page = DRIVING_PICKUP_EFFECTS.first_sector() >> 8;
+        car.turret_mesh = player_world::combat(car_index);
         car_index += 1;
     }
     if !scene_meshes::open_arena_page(&mut state.resources, motion_page) {
@@ -401,17 +421,19 @@ pub fn run(
         surface_index += 1;
     }
 
-    let geometry: Buf<object_query::Tank, 3> = Buf::new([
-        object_query::tank_zero(),
-        object_query::tank_zero(),
-        object_query::tank_zero(),
-    ]);
+    let geometry = car_rows::geometry();
     let mut geo = geometry.as_array();
     let lines = unsafe { Ptr::from_addr(0x8000 + IMPACT_LINES_WORD).as_u16_array() };
     let tail: Buf<u16, 16> = Buf::new([0; 16]);
     let batches =
         unsafe { Ptr::from_addr(0x8000 + IMPACT_BATCHES_WORD).as_array::<impact::Batch>() };
+    let spark_rows = frame_output::spark_initial();
+    let mut visual_rows = Ptr::from_addr(0);
+    if frame_output::SPARKS_LIVE {
+        visual_rows = spark_rows.as_array().as_ptr();
+    }
     let mut impacts = impact::State {
+        visuals: visual_rows,
         page: DRIVING_ACTORS.first_sector() >> 8,
         batches: batches,
         next: fix32::zero(),
@@ -469,7 +491,7 @@ pub fn run(
     if 14934 + DRIVING_SYMBOL_WORDS + 238 + 780 + 63 > 16383 {
         halt(0x7f4f);
     }
-    let prefix_cores: Buf<u16, 150> = Buf::new([0; 150]);
+    let prefix_cores = car_rows::prefix_core();
     let cores = prefix_cores.as_array();
     let prefix_config: Buf<u16, 12> = Buf::new([0; 12]);
     if driving_has_prefix(asset_set) {
@@ -496,29 +518,7 @@ pub fn run(
             12,
         );
     }
-    let prefixes: Buf<prefix::State, 3> = Buf::new([
-        prefix::State {
-            core: cores,
-            spin: at(cores, 20),
-            boost: actors[0u16].boost,
-            boost_control: at(cores, 38),
-            auxiliary: actors[0u16].ground.auxiliary.as_array(),
-        },
-        prefix::State {
-            core: at(cores, 50),
-            spin: at(cores, 70),
-            boost: actors[1u16].boost,
-            boost_control: at(cores, 88),
-            auxiliary: actors[1u16].ground.auxiliary.as_array(),
-        },
-        prefix::State {
-            core: at(cores, 100),
-            spin: at(cores, 120),
-            boost: actors[2u16].boost,
-            boost_control: at(cores, 138),
-            auxiliary: actors[2u16].ground.auxiliary.as_array(),
-        },
-    ]);
+    let prefixes = car_rows::prefixes(actors, cores);
     let mut prefix_shared = prefix::Shared {
         view: at(prefix_data, 100),
         camera: at(prefix_data, 130),
@@ -602,7 +602,7 @@ pub fn run(
         };
         vehicle_boot::construct(actors, prefixes.as_array(), c, &complete, &models);
     }
-    let route_fields: Buf<u16, 90> = Buf::new([0; 90]);
+    let route_fields = car_rows::racer();
     let mine_fields: Buf<u16, 66> = Buf::new([0; 66]);
     let explosion_fields: Buf<u16, 100> = Buf::new([0; 100]);
     let mut player = player_world::load(
@@ -617,6 +617,11 @@ pub fn run(
     player.angle = c.angle;
     player.drive = c.drive;
     player.body = body;
+    car_index = 0;
+    while car_index < 3 {
+        actors[car_index].body_selection = player.body_selection.as_array();
+        car_index += 1;
+    }
     player.auxiliary = aux;
     player.prefixes = cores;
     complete.hit_fields = player.hit_fields.as_array();
@@ -635,6 +640,21 @@ pub fn run(
     player.weapons.directory = at(storage.records.as_array(), 1);
     player.weapons.quads = view_of(&mut pickups.quads);
     player.weapons.lines = view_of(&mut effects.pool);
+    if driving_has_snapshot(asset_set) {
+        let mut saved_state = reference(
+            driving_snapshot(asset_set),
+            fix32::zero(),
+            DRIVING_STATE_VALUES * 2,
+        );
+        frame_check::restore_snapshot(
+            actors,
+            aux,
+            &player,
+            &mut impacts,
+            &mut effects,
+            &mut saved_state,
+        );
+    }
     let mut complete_offset = fix32::zero();
     let mut pickup_offset = fix32::zero();
 
@@ -694,6 +714,31 @@ pub fn run(
         }
     }
 
+    let race = car_rows::replay();
+    if DRIVING_RACE {
+        recorded_race::load(
+            &race,
+            &mut state,
+            &mut player,
+            &mut complete,
+            &mut impacts,
+            &mut effects,
+        );
+        read(c.spring, DRIVING_REPLAY_PROFILES, fix32::zero(), 695);
+        recorded_race::fragments(&mut state, &pickups, DRIVING_REPLAY_FRAGMENTS, false);
+        if DRIVING_VERIFY != 0 {
+            recorded_race::check(&mut state, &player, &mut impacts, &mut effects, DRIVING_REPLAY_BEFORE);
+            recorded_race::check_scene(&state, scenery, scene, live, DRIVING_REPLAY_BEFORE);
+            recorded_race::check_weapons(&player.weapons, scenery.count, DRIVING_REPLAY_WEAPONS);
+        }
+    }
+
+    // The qualification peers share one model. Both profiles point to its
+    // existing backing words, including the mutable steering and grip fields.
+    let profiles: Buf<driving::Config, 2> = Buf::new([
+        level_init::config_view(c.spring, c.sine, c.angle),
+        level_init::config_view(c.spring, c.sine, c.angle),
+    ]);
     let mut output = frame_output::Renderer::new(1024);
     let mut runtime = game_update::Runtime {
         parents: view_of(&mut state),
@@ -710,8 +755,8 @@ pub fn run(
         camera: prefix_camera.as_array(),
         prefix_config: prefix_config.as_array(),
         prefixes: prefixes.as_array(),
+        profiles: profiles.as_array(),
         events: events.as_array(),
-        binding: binding.as_array(),
         peer_controls: peer_controls.as_array(),
         catalog_scratch: catalog_scratch.as_array(),
         inverse_cosine: unsafe { addr_of(&DRIVING_INVERSE_COSINE).as_i16_array() },
@@ -735,6 +780,18 @@ pub fn run(
     if DRIVING_VERIFY != 0 {
         frames += driving_finish_frames();
     }
+    // Bind collision and damage to the level owners. Finish takeover
+    // refreshes these views at the exact point where ownership changes.
+    let vehicles = car_rows::contacts(actors, &player, aux);
+    let mut peers = tank_response::World {
+        geometry: geo,
+        vehicles: vehicles.as_array(),
+        slots: at(meta, 7),
+        present: present.as_array(),
+        geometry_count: state.car_count,
+        vehicle_count: state.car_count,
+        hit: integer::from_i16(-1),
+    };
     while frame < frames {
         let finish_tick = DRIVING_VERIFY != 0 && frame >= meta[20u16];
         let first_finish = frame == meta[20u16];
@@ -866,29 +923,26 @@ pub fn run(
                 }
             }
         }
-        let vehicles: Buf<tank_response::Vehicle, 3> = Buf::new([
-            collision_car(&mut actors[0u16], &player, 0, aux),
-            collision_car(&mut actors[1u16], &player, 1, at(aux, 36)),
-            collision_car(&mut actors[2u16], &player, 2, at(aux, 72)),
-        ]);
-        let mut peers = tank_response::World {
-            geometry: geo,
-            vehicles: vehicles.as_array(),
-            slots: at(meta, 7),
-            present: present.as_array(),
-            geometry_count: state.car_count,
-            vehicle_count: state.car_count,
-            hit: integer::from_i16(-1),
-        };
+        peers.hit = integer::from_i16(-1);
         let update = game_update::Frame {
             input: record,
+            decisions: race.commands.as_array(),
             ordered: meta[21u16] & 1 != 0 && !direct_finish,
             finishing: finish_tick,
         };
         game_update::tick(&mut runtime, c, scene, scenery, &update, &mut peers);
 
         mark(3);
-        if DRIVING_VERIFY != 0 {
+        if DRIVING_SPARK_CHECK {
+            frame_check::check_spark_rows(spark_rows.as_array());
+        }
+        if DRIVING_VERIFY != 0 && DRIVING_RACE {
+            recorded_race::check(&mut state, &player, &mut impacts, &mut effects, DRIVING_REPLAY_EXPECTED);
+            recorded_race::check_scene(&state, scenery, scene, live, DRIVING_REPLAY_EXPECTED);
+            recorded_race::check_weapons(&player.weapons, scenery.count, DRIVING_REPLAY_WEAPONS_AFTER);
+            check_pickup_flights(&pickups, DRIVING_REPLAY_FLIGHTS, 0);
+            recorded_race::fragments(&mut state, &pickups, DRIVING_REPLAY_FRAGMENTS_AFTER, true);
+        } else if DRIVING_VERIFY != 0 {
             if finish_tick {
                 if driving_finish_compare(frame - meta[20u16]) {
                     let checkpoint = finish_check::Checkpoint {
@@ -1003,7 +1057,7 @@ pub fn run(
         unsafe {
             addr_of(&DRIVING_CHECKS).write(0, DRIVING_CHECKS + 1);
         }
-        output.draw(frame);
+        frame_output::draw(&mut output, frame, spark_rows.as_array());
         frame += 1;
         serial += 1;
     }
@@ -1039,5 +1093,6 @@ pub fn run(
         halt(0x7f06);
     }
     free(deform_data_ptr);
+    free(deform_flags_ptr);
     serial
 }

@@ -12,6 +12,11 @@ pub struct Routes {
     pub count: u16,
     pub ranges: Array<u16>,
     pub items: Array<u16>,
+    // Adjacent cell ranges are contiguous and the complete list fits 32767 IDs.
+    pub packed_ranges: bool,
+    // Fixed-world atlas. Address zero retains the full ordered search.
+    pub hints: Array<u16>,
+    pub hint_page: u16,
 }
 pub struct Car {
     // checkpoint presence/entity, passed, completed, records3, score,
@@ -19,6 +24,7 @@ pub struct Car {
     pub route: Array<u16>,
     // elapsed, signed i16 laps, driving flag; shared with race_clock.
     pub race: Array<u16>,
+    pub limit_laps: bool,
 }
 pub struct Query {
     pub position: Array<u16>,
@@ -36,61 +42,198 @@ pub struct Frame {
     pub dt: fix32,
     pub limit: fix32,
 }
+#[inline]
 fn n(v: i16) -> fix32 {
-    integer::from_i16(v)
+    fix32::from_words(v as u16, (v >> 15) as u16)
 }
+#[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
-    attitude::get(v, i)
+    fix32::load_words(v, i * 2)
 }
+#[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
-    attitude::put(v, i, x);
+    fix32::store_words(v, i * 2, x);
 }
+#[inline]
 fn at(v: Array<u16>, w: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(w as i16).as_u16_array() }
 }
+#[inline]
 fn abs(v: fix32) -> fix32 {
     if v < n(0) {
         return -v;
     }
     v
 }
+#[inline]
 fn above(a: fix32, b: fix32) -> bool {
     a.hi_bits() > b.hi_bits() || (a.hi_bits() == b.hi_bits() && a.lo_bits() > b.lo_bits())
 }
+#[inline]
 fn exhausted(used: fix32, limit: fix32) -> bool {
     !above(limit, used)
 }
 fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
-    if entities::handle_kind(ids, entity) != 1 {
+    let identity = entities::binding(ids, entity);
+    if identity.kind != 1 {
         return n(-4);
     }
-    let id = entities::handle(ids, entity);
+    let id = identity.index;
     if id.hi_bits() != 0 || id.lo_bits() >= r.count || g(at(r.points, id.lo_bits() * 14), 0) == n(0)
     {
         return n(-4);
     }
     id
 }
+fn hint(table: Array<u16>, cell: u16, x: fix32, z: fix32, shift_x: u16, shift_z: u16) -> u16 {
+    let root = table[cell];
+    if root & 32768 != 0 {
+        return root & 255;
+    }
+    let tx = integer::sar(x, shift_x - 5).lo_bits() & 31;
+    let tz = integer::sar(z, shift_z - 5).lo_bits() & 31;
+    let tile = tx + tz * 32;
+    let packed = table[root + 8 + (tile >> 2)];
+    let code = (packed >> ((tile & 3) * 4)) & 15;
+    (table[root + (code >> 1)] >> ((code & 1) * 8)) & 255
+}
 pub fn search(r: &Routes, world: &scene_world::World, ids: &entities::State, q: &Query) -> fix32 {
     let mut current = at(r.points, 0);
     if !q.nearest {
         let id = point(r, ids, q.current);
-        if id < n(0) {
+        if id < fix32::zero() {
             return id;
         }
         current = at(r.points, id.lo_bits() * 14);
     }
-    if q.limit == n(0) {
-        return n(-1);
+    if q.limit == fix32::zero() {
+        return fix32::from_words(65535, 65535);
     }
-    let gx = integer::sar(g(q.position, 0) - g(r.header, 0), g(r.header, 2).lo_bits());
-    let gz = integer::sar(g(q.position, 2) - g(r.header, 1), g(r.header, 3).lo_bits());
+    let px = g(q.position, 0);
+    let pz = g(q.position, 2);
+    let relative_x = px - g(r.header, 0);
+    let relative_z = pz - g(r.header, 1);
+    let shift_x = g(r.header, 2).lo_bits();
+    let shift_z = g(r.header, 3).lo_bits();
+    let gx = integer::sar(relative_x, shift_x);
+    let gz = integer::sar(relative_z, shift_z);
     let rx = g(r.header, 4);
     let rz = g(r.header, 5);
-    let end_z = gz + rz;
-    let end_x = gx + rx;
-    let mut z = gz - rz;
-    let mut used = n(0);
+    // For in-grid centers and radii 0..7, at most 240 grid steps and
+    // 32767 items are charged. One high word of budget proves no early exit.
+    // On that path all cells of a row contribute one contiguous item span.
+    let zero = fix32::zero();
+    let last = fix32::from_words(7, 0);
+    let packed = r.packed_ranges
+        && q.limit.hi_bits() != 0
+        && gx >= zero
+        && gx <= last
+        && gz >= zero
+        && gz <= last
+        && rx >= zero
+        && rx <= last
+        && rz >= zero
+        && rz <= last;
+    let mut certified = 255u16;
+    if packed && !q.nearest && r.hints.as_ptr().addr() != 0 {
+        let previous = read_dseg_page(3);
+        if r.hint_page != previous {
+            unsafe {
+                write_dseg_page(3, r.hint_page);
+            }
+        }
+        certified = hint(
+            r.hints,
+            gx.lo_bits() + (gz.lo_bits() << 3),
+            relative_x,
+            relative_z,
+            shift_x,
+            shift_z,
+        );
+        if r.hint_page != previous {
+            unsafe {
+                write_dseg_page(3, previous);
+            }
+        }
+    }
+    if certified == 254 {
+        return missing(q);
+    }
+    if certified < 254
+        && certified < world.fixed_count
+        && certified < world.count
+        && certified < r.count
+    {
+        let raw = at(world.colliders, certified * 60);
+        let dx = (px - g(raw, 1)).abs();
+        let dz = (pz - g(raw, 3)).abs();
+        let minimum = if dx < dz { dx } else { dz };
+        let distance = dx + dz - minimum * fix32::from_words(32768, 0);
+        return publish(q, current, at(r.points, certified * 14), raw, distance);
+    }
+    scan(
+        r,
+        world,
+        q,
+        current,
+        &GridScan {
+            x: gx,
+            z: gz,
+            radius_x: rx,
+            radius_z: rz,
+            packed,
+        },
+    )
+}
+
+struct GridScan {
+    x: fix32,
+    z: fix32,
+    radius_x: fix32,
+    radius_z: fix32,
+    packed: bool,
+}
+
+// The certified lookup needs neither the collider scratch row nor the
+// fallback scan's live cursor, work counter and nearest-distance state.
+#[inline(never)]
+fn scan(
+    r: &Routes,
+    world: &scene_world::World,
+    q: &Query,
+    current: Array<u16>,
+    grid: &GridScan,
+) -> fix32 {
+    let px = g(q.position, 0);
+    let py = g(q.position, 1);
+    let pz = g(q.position, 2);
+    let current_progress = if q.nearest {
+        fix32::zero()
+    } else {
+        g(current, 1)
+    };
+    let zero = fix32::zero();
+    let last = fix32::from_words(7, 0);
+    let packed = grid.packed;
+    let mut end_z = grid.z + grid.radius_z;
+    let mut end_x = grid.x + grid.radius_x;
+    let mut start_x = grid.x - grid.radius_x;
+    let mut z = grid.z - grid.radius_z;
+    if packed {
+        if z < zero {
+            z = zero;
+        }
+        if end_z > last {
+            end_z = last;
+        }
+        if start_x < zero {
+            start_x = zero;
+        }
+        if end_x > last {
+            end_x = last;
+        }
+    }
+    let mut used = fix32::zero();
     let mut best = 65535u16;
     let mut distance = fix32::from_words(40960, 15);
     let collider: Buf<u16, 60> = Buf::new([0; 60]);
@@ -98,94 +241,106 @@ pub fn search(r: &Routes, world: &scene_world::World, ids: &entities::State, q: 
     let delta: Buf<u16, 6> = Buf::new([0; 6]);
     let d = delta.as_array();
     while z <= end_z {
-        if exhausted(used, q.limit) {
-            return n(-3);
+        if !packed {
+            if exhausted(used, q.limit) {
+                return fix32::from_words(65533, 65535);
+            }
+            used = used + fix32::from_words(1, 0);
         }
-        used = used + n(1);
-        if z >= n(0) && z < n(8) {
-            let mut x = gx - rx;
+        if z >= fix32::zero() && z < fix32::from_words(8, 0) {
+            let mut x = start_x;
             while x <= end_x {
-                if exhausted(used, q.limit) {
-                    return n(-3);
+                if !packed {
+                    if exhausted(used, q.limit) {
+                        return fix32::from_words(65533, 65535);
+                    }
+                    used = used + fix32::from_words(1, 0);
                 }
-                used = used + n(1);
-                if x >= n(0) && x < n(8) {
+                if x >= fix32::zero() && x < fix32::from_words(8, 0) {
                     let cell = x.lo_bits() + z.lo_bits() * 8;
                     let start = r.ranges[cell * 2];
-                    let count = r.ranges[cell * 2 + 1];
+                    let mut count = r.ranges[cell * 2 + 1];
+                    if packed {
+                        let last_cell = (end_x.lo_bits() + z.lo_bits() * 8) * 2;
+                        count = r.ranges[last_cell] + r.ranges[last_cell + 1] - start;
+                    }
                     let mut index = 0u16;
                     while index < count {
-                        if exhausted(used, q.limit) {
-                            return n(-3);
+                        if !packed {
+                            if exhausted(used, q.limit) {
+                                return fix32::from_words(65533, 65535);
+                            }
+                            used = used + fix32::from_words(1, 0);
                         }
-                        used = used + n(1);
                         let id = g(r.items, start + index);
                         index += 1;
                         if id.hi_bits() != 0 || id.lo_bits() >= r.count {
-                            return n(-4);
+                            return fix32::from_words(65532, 65535);
                         }
                         let row = at(r.points, id.lo_bits() * 14);
-                        if g(row, 0) == n(0) {
-                            return n(-4);
+                        if g(row, 0) == fix32::zero() {
+                            return fix32::from_words(65532, 65535);
                         }
-                        if g(row, 1) == n(-1) {
+                        let progress = g(row, 1);
+                        if progress == fix32::from_words(65535, 65535) {
                             continue;
                         }
                         let object = id.lo_bits();
                         if object < world.fixed_count {
                             if object >= world.count {
-                                return n(-4);
+                                return fix32::from_words(65532, 65535);
                             }
                             raw = at(world.colliders, object * 60);
                         } else {
                             raw = collider.as_array();
                             if !scene_world::load_collider(world, object, raw) {
-                                return n(-4);
+                                return fix32::from_words(65532, 65535);
                             }
                         }
-                        let mut axis = 0u16;
-                        let mut far = false;
-                        while axis < 3 {
-                            p(d, axis, g(q.position, axis) - g(raw, 1 + axis));
-                            if (q.nearest || axis != 1)
-                                && abs(g(d, axis)) >= fix32::from_words(22528, 2)
-                            {
-                                far = true;
-                            }
-                            axis += 1;
-                        }
-                        if far {
+                        let dx = px - g(raw, 1);
+                        let dz = pz - g(raw, 3);
+                        let ax = abs(dx);
+                        let az = abs(dz);
+                        let cutoff = fix32::from_words(22528, 2);
+                        if ax >= cutoff || az >= cutoff {
                             continue;
                         }
-                        let mut value = n(0);
+                        let mut value = fix32::zero();
                         if q.nearest {
+                            let dy = py - g(raw, 2);
+                            if abs(dy) >= cutoff {
+                                continue;
+                            }
+                            p(d, 0, dx);
+                            p(d, 1, dy);
+                            p(d, 2, dz);
                             value = collision::distance(d);
                         } else {
-                            if g(raw, 29) == n(0) {
-                                return n(-4);
+                            if g(raw, 29) == fix32::zero() {
+                                return fix32::from_words(65532, 65535);
                             }
                             let basis = at(raw, 26);
-                            let dx = g(d, 0);
-                            let dz = g(d, 2);
-                            if integer::mul(g(basis, 8), dz) + integer::mul(g(basis, 6), dx) >= n(0)
+                            if fmul_lo32(g(basis, 8), dz) + fmul_lo32(g(basis, 6), dx)
+                                >= fix32::zero()
                             {
                                 continue;
                             }
-                            let mut width = n(0);
-                            if g(row, 5) != n(0) && g(row, 1) - g(current, 1) != n(1) {
-                                width =
-                                    integer::mul(dx, g(basis, 0)) + integer::mul(g(basis, 2), dz);
+                            let mut width = fix32::zero();
+                            if g(row, 5) != fix32::zero()
+                                && progress - current_progress != fix32::from_words(1, 0)
+                            {
+                                width = fmul_lo32(dx, g(basis, 0)) + fmul_lo32(g(basis, 2), dz);
                             }
-                            if width != n(0) && abs(width) >= integer::sar(g(row, 6), 1) {
+                            if width != fix32::zero()
+                                && abs(width) >= (g(row, 6) * fix32::from_words(32768, 0))
+                            {
                                 continue;
                             }
-                            let ax = abs(dx);
-                            let az = abs(dz);
                             let mut minimum = ax;
                             if az < minimum {
                                 minimum = az;
                             }
-                            value = az - integer::sar(minimum, 1) + ax;
+                            value = az - (minimum * fix32::from_words(32768, 0)) + ax;
                         }
                         if (q.nearest && above(distance, value)) || (!q.nearest && value < distance)
                         {
@@ -194,75 +349,111 @@ pub fn search(r: &Routes, world: &scene_world::World, ids: &entities::State, q: 
                         }
                     }
                 }
-                x = x + n(1);
+                if packed {
+                    break;
+                }
+                x = x + fix32::from_words(1, 0);
             }
         }
-        z = z + n(1);
+        z = z + fix32::from_words(1, 0);
     }
     if best == 65535 {
-        p(q.result, 0, n(0));
-        let mut value = n(-1);
-        if q.nearest {
-            value = n(0);
-        }
-        p(q.result, 1, value);
-        return n(0);
+        return missing(q);
     }
     let row = at(r.points, best * 14);
     if best < world.fixed_count {
         if best >= world.count {
-            return n(-4);
+            return fix32::from_words(65532, 65535);
         }
         raw = at(world.colliders, best * 60);
     } else {
         raw = collider.as_array();
         if !scene_world::load_collider(world, best, raw) {
-            return n(-4);
+            return fix32::from_words(65532, 65535);
         }
     }
+    publish(q, current, row, raw, distance)
+}
+
+fn missing(q: &Query) -> fix32 {
+    p(q.result, 0, fix32::zero());
+    let value = if q.nearest {
+        fix32::zero()
+    } else {
+        fix32::from_words(65535, 65535)
+    };
+    p(q.result, 1, value);
+    fix32::zero()
+}
+
+fn publish(
+    q: &Query,
+    current: Array<u16>,
+    row: Array<u16>,
+    raw: Array<u16>,
+    distance: fix32,
+) -> fix32 {
     let mut value = g(raw, 0);
     if !q.nearest {
-        if g(row, 4) != n(0) {
-            value = integer::mul(q.lap + n(1), fix32::from_words(16384, 156)) - distance;
-            if g(current, 2) == n(2) {
-                return n(-5);
+        if g(row, 4) != fix32::zero() {
+            value = fmul_lo32(
+                q.lap + fix32::from_words(1, 0),
+                fix32::from_words(16384, 156),
+            ) - distance;
+            if g(current, 2) == fix32::from_words(2, 0) {
+                return fix32::from_words(65531, 65535);
             }
             let target = g(current, 3);
-            if g(current, 2) == n(0) || target != g(raw, 0) {
+            if g(current, 2) == fix32::zero() || target != g(raw, 0) {
                 value = value - fix32::from_words(16384, 156);
             }
         } else {
-            value = integer::mul(
-                g(row, 1) + integer::mul(q.lap, n(50)),
+            value = fmul_lo32(
+                g(row, 1) + fmul_lo32(q.lap, fix32::from_words(50, 0)),
                 fix32::from_words(8192, 3),
             ) - distance;
-            if g(current, 1) < g(row, 1) - n(2) {
+            if g(current, 1) < g(row, 1) - fix32::from_words(2, 0) {
                 value = value - fix32::from_words(16384, 156);
             }
         }
     }
-    p(q.result, 0, n(1));
+    p(q.result, 0, fix32::from_words(1, 0));
     p(q.result, 1, value);
-    n(0)
+    fix32::zero()
 }
 // Shared checkpoint plane test. The caller resolves the link and collider;
 // geometry is readonly and this query consumes no RNG.
 pub fn inside_gate(raw: Array<u16>, position: Array<u16>, width: fix32) -> bool {
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
-    let d = delta.as_array();
-    let mut axis = 0u16;
-    while axis < 3 {
-        let value = g(position, axis) - g(raw, 1 + axis);
-        if abs(value) >= fix32::from_words(51200, 0) {
-            return false;
-        }
-        p(d, axis, value);
-        axis += 1;
+    let radius = fix32::from_words(51200, 0);
+    let x = g(position, 0) - g(raw, 1);
+    if abs(x) >= radius {
+        return false;
     }
-    if g(raw, 29) != n(0) {
-        collision::transform(d, at(raw, 26), d, true);
+    let y = g(position, 1) - g(raw, 2);
+    if abs(y) >= radius {
+        return false;
     }
-    g(d, 2) > n(0) && abs(g(d, 0)) < integer::sar(width, 1)
+    let z = g(position, 2) - g(raw, 3);
+    if abs(z) >= radius {
+        return false;
+    }
+    let half = width * fix32::from_words(32768, 0);
+    if g(raw, 29) == n(0) {
+        return z > n(0) && abs(x) < half;
+    }
+    // The inverse Q12 transform is only consumed in X and Z. Preserve
+    // the wrapped dot products and arithmetic shift used by collision.
+    let shift = fix32::from_words(16, 0);
+    let local_z = (fmul_lo32(g(raw, 19), x)
+        + fmul_lo32(g(raw, 20), y)
+        + fmul_lo32(g(raw, 21), z)) * shift;
+    if local_z <= n(0) {
+        return false;
+    }
+    let local_x = (fmul_lo32(g(raw, 13), x)
+        + fmul_lo32(g(raw, 14), y)
+        + fmul_lo32(g(raw, 15), z)) * shift;
+    abs(local_x) < half
 }
 pub fn cross(
     r: &Routes,
@@ -293,18 +484,22 @@ pub fn cross(
         return next_id;
     }
     let row = at(r.points, next_id.lo_bits() * 14);
-    let collider: Buf<u16, 60> = Buf::new([0; 60]);
-    let mut raw = collider.as_array();
     let object = next_id.lo_bits();
-    if object < world.fixed_count {
+    let width = g(row, 6);
+    let inside = if object < world.fixed_count {
         if object >= world.count {
             return n(-4);
         }
-        raw = at(world.colliders, object * 60);
-    } else if !scene_world::load_collider(world, object, raw) {
-        return n(-4);
-    }
-    if !inside_gate(raw, position, g(row, 6)) {
+        inside_gate(at(world.colliders, object * 60), position, width)
+    } else {
+        let collider: Buf<u16, 60> = Buf::new([0; 60]);
+        let raw = collider.as_array();
+        if !scene_world::load_collider(world, object, raw) {
+            return n(-4);
+        }
+        inside_gate(raw, position, width)
+    };
+    if !inside {
         p(result, 0, n(0));
         return n(0);
     }
@@ -324,7 +519,10 @@ pub fn cross(
         p(car.race, 0, n(0));
         p(car.route, 3, completed + n(1));
     }
-    p(car.race, 1, n((g(car.race, 1) + n(1)).lo_bits() as i16));
+    let lap = g(car.race, 1);
+    if !car.limit_laps || lap < n(3) {
+        p(car.race, 1, n((lap + n(1)).lo_bits() as i16));
+    }
     let mut value = n(0);
     if events {
         value = n(1);

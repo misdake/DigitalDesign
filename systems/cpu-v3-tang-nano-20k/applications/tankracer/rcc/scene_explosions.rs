@@ -1,8 +1,8 @@
 //! Explosion factory on shared identities, collision rows, ticks and component banks.
 use crate::dsl_rt::*;
 use crate::{
-    attitude, entities, explosion, explosion_blasts, integer, ordered, projectile, scene_creation,
-    scene_lifecycle, scene_query, scene_world,
+    attitude, driving, entities, explosion, explosion_blasts, integer, ordered, projectile,
+    scene_creation, scene_lifecycle, scene_query, scene_world,
 };
 pub struct Spawn {
     pub class: fix32,
@@ -24,6 +24,7 @@ pub struct Tick {
     pub sine: Array<i16>,
     pub simulation: bool,
     pub vehicles: Array<Vehicle>,
+    pub live: Array<driving::Car>,
     pub vehicle_count: u16,
 }
 pub struct HitVehicle {
@@ -46,6 +47,7 @@ pub struct WeaponSpawn {
     pub world_point: Array<u16>,
     pub velocity: Array<u16>,
     pub vehicles: Array<HitVehicle>,
+    pub vehicle_first: u16,
     pub vehicle_count: u16,
 }
 pub struct MineSpawn {
@@ -110,7 +112,7 @@ pub fn clear_blast_owner(
     }
     n(0)
 }
-fn update(
+pub fn update(
     scene: &scene_query::Scene,
     store: &mut scene_lifecycle::Store,
     runtime: &mut scene_world::Runtime,
@@ -149,12 +151,7 @@ fn update(
         );
     }
     let origin: Buf<u16, 6> = Buf::new([0; 6]);
-    let mut words = origin.as_array();
-    let mut axis = 0u16;
-    while axis < 6 {
-        words[axis] = position[axis];
-        axis += 1;
-    }
+    vec3::store_words(origin.as_array(), 0, vec3::load_words(position, 0));
     unsafe {
         write_dseg_page(
             3,
@@ -176,15 +173,28 @@ fn update(
     if g(state.core, 8) != n(0) {
         let owner = g(state.core, 9);
         let mut i = 0u16;
-        while i < tick.vehicle_count {
-            let car = &tick.vehicles[i];
-            if car.present && car.entity == owner {
-                frame.has_owner_pose = true;
-                frame.owner_basis = car.basis;
-                frame.owner_position = car.position;
-                break;
+        if tick.live.as_ptr().addr() != 0 {
+            while i < tick.vehicle_count {
+                let car = &tick.live[i];
+                if car.entity == owner {
+                    frame.has_owner_pose = true;
+                    frame.owner_basis = car.attitude;
+                    frame.owner_position = at(car.motion, 18);
+                    break;
+                }
+                i += 1;
             }
-            i += 1;
+        } else {
+            while i < tick.vehicle_count {
+                let car = &tick.vehicles[i];
+                if car.present && car.entity == owner {
+                    frame.has_owner_pose = true;
+                    frame.owner_basis = car.basis;
+                    frame.owner_position = car.position;
+                    break;
+                }
+                i += 1;
+            }
         }
         if !frame.has_owner_pose {
             unsafe {
@@ -370,10 +380,11 @@ pub fn spawn(
         (seed.lo_bits() >> 4) | (seed.hi_bits() << 12),
         seed.hi_bits() >> 4,
     );
-    if entities::handle_kind(&store.identities, entity) != 1 {
+    let binding = entities::binding(&store.identities, entity);
+    if binding.kind != 1 {
         return n(-4);
     }
-    let id = entities::handle(&store.identities, entity);
+    let id = binding.index;
     if id.hi_bits() != 0 || id.lo_bits() >= world.count {
         return n(-4);
     }
@@ -392,16 +403,7 @@ pub fn spawn(
     if ordered::append(&mut runtime.special, id) != 0 {
         return n(-4);
     }
-    let collider: Buf<u16, 60> = Buf::new([0; 60]);
-    if !scene_world::load_collider(world, index, collider.as_array()) {
-        return n(-1);
-    }
-    let mut i = 0u16;
-    while i < 3 {
-        p(collider.as_array(), 1 + i, g(start.position, i));
-        i += 1;
-    }
-    if !scene_world::store_collider(world, index, collider.as_array()) {
+    if !scene_world::store_collider_position(world, index, start.position) {
         return n(-1);
     }
     if index >= weapons.object_capacity || scene_creation::component_kind(weapons, index) != 3 {
@@ -425,12 +427,13 @@ pub fn spawn(
     }
     let data = weapons.explosion_world;
     let mut selected = 15u16;
-    let replacing = g(data, 0) >= n(15);
-    if g(data, 0) < n(15) {
-        p(data, 0, g(data, 0) + n(1));
-        i = 0;
+    let count = fix32::load_words(data, 0);
+    let replacing = count >= fix32::from_words(15, 0);
+    let mut i = 0u16;
+    if !replacing {
+        fix32::store_words(data, 0, count + fix32::from_words(1, 0));
         while i < 15 {
-            if g(at(data, 10 + i * 6), 0) == n(0) {
+            if fix32::load_words(data, 10 + i * 6) == fix32::zero() {
                 selected = i;
                 break;
             }
@@ -438,12 +441,12 @@ pub fn spawn(
         }
     } else {
         selected = 0;
+        let mut oldest = fix32::load_words(data, 14);
         i = 1;
         while i < 15 {
-            if before(
-                g(at(data, 10 + i * 6), 2),
-                g(at(data, 10 + selected * 6), 2),
-            ) {
+            let stamp = fix32::load_words(data, 14 + i * 6);
+            if before(stamp, oldest) {
+                oldest = stamp;
                 selected = i;
             }
             i += 1;
@@ -453,10 +456,11 @@ pub fn spawn(
             return n(-1);
         }
         let old_entity = g(old, 1);
-        if entities::handle_kind(&store.identities, old_entity) != 1 {
+        let old_binding = entities::binding(&store.identities, old_entity);
+        if old_binding.kind != 1 {
             return n(-1);
         }
-        let old_id = entities::handle(&store.identities, old_entity);
+        let old_id = old_binding.index;
         let removed = ordered::remove_first(&mut runtime.special, old_id, store.limit);
         if removed != 0 {
             if removed == 3 {
@@ -524,10 +528,11 @@ pub fn spawn_weapon(
     if entity < n(0) {
         return entity;
     }
-    if entities::handle_kind(&store.identities, entity) != 1 {
+    let binding = entities::binding(&store.identities, entity);
+    if binding.kind != 1 {
         return n(-4);
     }
-    let id = entities::handle(&store.identities, entity);
+    let id = binding.index;
     if id.hi_bits() != 0
         || id.lo_bits() >= weapons.object_capacity
         || scene_creation::component_kind(weapons, id.lo_bits()) != 3
@@ -625,10 +630,12 @@ pub fn spawn_weapon(
         }
     }
     if request.has_contact {
-        if request.vehicle >= request.vehicle_count {
+        if request.vehicle < request.vehicle_first
+            || request.vehicle - request.vehicle_first >= request.vehicle_count
+        {
             return n(-4);
         }
-        let car = &request.vehicles[request.vehicle];
+        let car = &request.vehicles[request.vehicle - request.vehicle_first];
         if !car.present {
             return n(-4);
         }
@@ -682,10 +689,11 @@ pub fn spawn_mine(
     if entity < n(0) {
         return entity;
     }
-    if entities::handle_kind(&store.identities, entity) != 1 {
+    let binding = entities::binding(&store.identities, entity);
+    if binding.kind != 1 {
         return n(-4);
     }
-    let id = entities::handle(&store.identities, entity);
+    let id = binding.index;
     if id.hi_bits() != 0
         || id.lo_bits() >= weapons.object_capacity
         || scene_creation::component_kind(weapons, id.lo_bits()) != 3

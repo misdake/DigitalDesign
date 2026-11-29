@@ -11,33 +11,20 @@ fn part(
     upper: u16,
 ) -> tank_hit::Part {
     let model = at(player.hit_model.as_array(), (index * 7) as i16);
-    let geometry = player_world::combat(index);
-    let body = at(player.body, (index * DRIVING_MESH_WORDS) as i16);
+    let geometry = car.turret_mesh;
     let revision = at(
         player.hit_fields.as_array(),
         (index * 24 + 12 + upper * 4) as i16,
     );
-    let mut selected = player.body_selection.as_array();
+    let mut selected = car.body_selection;
     let mut pose = at(car.attitude, 18);
-    let mut mesh = damage::Mesh {
-        present: model[1u16] != 0,
-        page: player.weapons.effect_page,
-        vertices: unsafe { body.as_ptr().add(4).as_i16_array() },
-        vertex_count: DRIVING_BODY_VERTICES,
-        indices: at(body, (4 + DRIVING_BODY_VERTICES * 3) as i16),
-        normals: unsafe {
-            body.as_ptr()
-                .add((4 + DRIVING_BODY_VERTICES * 3 + DRIVING_BODY_FACES * 3) as i16)
-                .as_i16_array()
-        },
-        face_count: DRIVING_BODY_FACES,
-    };
+    let mut mesh = body_damage(car, model[1u16] != 0);
     if upper != 0 {
         selected = geometry;
-        pose = ptr(0xc000 + car_runtime::CAR_WORD + index * car_runtime::CAR_WORDS);
+        pose = car.effects;
         mesh = damage::Mesh {
             present: model[3u16] != 0,
-            page: player.weapons.effect_page,
+            page: car.body_page,
             vertices: unsafe { geometry.as_ptr().add(4).as_i16_array() },
             vertex_count: model[4u16],
             indices: at(geometry, (4 + model[4u16] * 3) as i16),
@@ -71,7 +58,7 @@ fn car(
     parts: Array<tank_hit::Part>,
     index: u16,
 ) -> scene_projectile_impact::HitVehicle {
-    let effects = ptr(0xc000 + car_runtime::CAR_WORD + index * car_runtime::CAR_WORDS);
+    let effects = car.effects;
     let prefix = at(player.prefixes, (index * 50) as i16);
     let fields = at(player.hit_fields.as_array(), (index * 24) as i16);
     let external = attitude::get(effects, 459);
@@ -109,9 +96,15 @@ pub fn apply(
     cup: u16,
     tuning_offset: u16,
 ) -> fix32 {
-    if !impact.action[0u16].has_contact {
+    let action = &impact.action[0u16];
+    if !action.has_contact {
         return integer::from_i16(0);
     }
+    let target = action.contact.vehicle;
+    if target.hi_bits() != 0 || target.lo_bits() >= state.car_count {
+        return integer::from_i16(-4);
+    }
+    let index = target.lo_bits();
     let tuning: Buf<u16, 25> = Buf::new([0; 25]);
     read(
         tuning.as_array(),
@@ -119,37 +112,16 @@ pub fn apply(
         fix32::from_words(tuning_offset, 0),
         25,
     );
-    let parts: Buf<tank_hit::Part, 6> = Buf::new([
-        part(player, &state.cars[0u16], 0, 0),
-        part(player, &state.cars[0u16], 0, 1),
-        part(player, &state.cars[1u16], 1, 0),
-        part(player, &state.cars[1u16], 1, 1),
-        part(player, &state.cars[2u16], 2, 0),
-        part(player, &state.cars[2u16], 2, 1),
+    let source = &state.cars[index];
+    let parts: Buf<tank_hit::Part, 2> = Buf::new([
+        part(player, source, index, 0),
+        part(player, source, index, 1),
     ]);
-    let mut rows = parts.as_array();
-    let upper = unsafe {
-        view_of(&mut rows[2u16])
-            .as_ptr()
-            .as_array::<tank_hit::Part>()
-    };
-    let cars: Buf<scene_projectile_impact::HitVehicle, 3> = Buf::new([
-        car(player, &state.cars[0u16], parts.as_array(), 0),
-        car(player, &state.cars[1u16], upper, 1),
-        car(
-            player,
-            &state.cars[2u16],
-            unsafe {
-                view_of(&mut rows[4u16])
-                    .as_ptr()
-                    .as_array::<tank_hit::Part>()
-            },
-            2,
-        ),
-    ]);
+    let mut victim = car(player, source, parts.as_array(), index);
     let damage = scene_projectile_impact::Damage {
-        cars: cars.as_array(),
-        count: state.car_count,
+        cars: view_of(&mut victim),
+        first: index,
+        count: 1,
         shell: tuning.as_array(),
         homer: at(tuning.as_array(), 17),
         cup,

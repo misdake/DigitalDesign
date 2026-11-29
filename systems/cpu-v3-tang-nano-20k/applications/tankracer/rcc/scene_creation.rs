@@ -5,6 +5,8 @@ use crate::{
     scene_lifecycle, scene_query, scene_world, spatial,
 };
 
+static ZERO_WORDS: Buf<u16, 31> = Buf::new([0; 31]);
+
 pub struct Weapons {
     // Kind (0 absent, 1 projectile, 2 mine, 3 explosion, 4 UFO), then pool slot.
     // Stride 2 owns a dense directory. Stride 8 borrows component columns 1/2;
@@ -105,8 +107,8 @@ fn enter(
     if status != 0 {
         return error(status);
     }
-    let collider: Buf<u16, 60> = Buf::new([0; 60]);
-    if !scene_world::load_collider(world, id.lo_bits(), collider.as_array()) {
+    let placement: Buf<u16, 7> = Buf::new([0; 7]);
+    if !scene_world::load_collider_placement(world, id.lo_bits(), placement.as_array()) {
         return n(-1);
     }
     let mut row = at(store.records, id.lo_bits() * 8);
@@ -114,9 +116,9 @@ fn enter(
     let inserted = spatial::insert(
         &mut world.grid,
         id,
-        at(collider.as_array(), 2),
+        placement.as_array(),
         row[3u16] & 2 != 0,
-        collider[56u16],
+        placement[6u16],
     );
     if inserted.status != 0 {
         return error(inserted.status);
@@ -130,43 +132,53 @@ fn enter(
 // word 1 is signed sort position; words 2..4 are optional mesh presence/ID.
 // Remaining words retain visibility/emitter data for the factory stages.
 // Payloads are 610 projectile words, eighteen mine, 676 explosion or 56 UFO words.
+const PROJECTILE_WORDS: u16 = 640;
+const MINE_WORDS: u16 = 48;
+const EXPLOSION_WORDS: u16 = 706;
+const UFO_WORDS: u16 = 86;
+const PROJECTILES_PER_PAGE: u16 = 25;
+const MINES_PER_PAGE: u16 = 341;
+const EXPLOSIONS_PER_PAGE: u16 = 23;
+const UFOS_PER_PAGE: u16 = 190;
+
 pub fn stride(kind: u16) -> u16 {
     if kind == 1 {
-        return 640;
+        return PROJECTILE_WORDS;
     }
     if kind == 3 {
-        return 706;
+        return EXPLOSION_WORDS;
     }
     if kind == 4 {
-        return 86;
+        return UFO_WORDS;
     }
-    48
+    MINE_WORDS
 }
 pub fn slots(kind: u16) -> u16 {
     if kind == 1 {
-        return 25;
+        return PROJECTILES_PER_PAGE;
     }
     if kind == 3 {
-        return 23;
+        return EXPLOSIONS_PER_PAGE;
     }
     if kind == 4 {
-        return 190;
+        return UFOS_PER_PAGE;
     }
-    341
+    MINES_PER_PAGE
 }
 pub fn page(weapons: &Weapons, kind: u16, slot: u16) -> u16 {
-    let mut first = weapons.mine_page;
+    // Keep each divisor constant so RCC can lower the quotient to MUL16.
     if kind == 1 {
-        first = weapons.projectile_page;
+        return weapons.projectile_page + slot / PROJECTILES_PER_PAGE;
     }
     if kind == 3 {
-        first = weapons.explosion_page;
+        return weapons.explosion_page + slot / EXPLOSIONS_PER_PAGE;
     }
     if kind == 4 {
-        first = weapons.ufo_page;
+        return weapons.ufo_page + slot / UFOS_PER_PAGE;
     }
-    first + slot / slots(kind)
+    weapons.mine_page + slot / MINES_PER_PAGE
 }
+#[inline]
 pub fn component_kind(weapons: &Weapons, id: u16) -> u16 {
     if weapons.directory_stride == 8 {
         let components = unsafe { weapons.directory.as_ptr().add(-1).as_u16_array() };
@@ -183,12 +195,44 @@ pub fn record(weapons: &Weapons, id: u16, segment: u16) -> Array<u16> {
     if segment == 2 {
         base = 0x8000;
     }
-    at(
-        unsafe { Ptr::from_addr(base).as_u16_array() },
-        (slot % slots(kind)) * stride(kind),
-    )
+    let offset = if kind == 1 {
+        (slot % PROJECTILES_PER_PAGE) * PROJECTILE_WORDS
+    } else if kind == 3 {
+        (slot % EXPLOSIONS_PER_PAGE) * EXPLOSION_WORDS
+    } else if kind == 4 {
+        (slot % UFOS_PER_PAGE) * UFO_WORDS
+    } else {
+        (slot % MINES_PER_PAGE) * MINE_WORDS
+    };
+    unsafe { Ptr::from_addr(base + offset).as_u16_array() }
 }
-fn insert(weapons: &Weapons, id: u16, kind: u16) -> fix32 {
+// Avoid allocating and evicting full cache lines of a recycled record.
+// The caller keeps the weapon bank selected until the entire clear completes.
+pub fn clear_weapon_words(mut row: Array<u16>, words: u16) {
+    let mut i = 0u16;
+    if words >= 128 {
+        let pointer = row.as_ptr();
+        while (pointer.addr() + i) & 15 != 0 {
+            row[i] = 0;
+            i += 1;
+        }
+        let address = addr_of(&ZERO_WORDS).addr();
+        let zero = Ptr::from_addr((address + 15) & 65520);
+        while words - i >= 16 {
+            unsafe {
+                dcache_line_copy(zero, pointer.add(i as i16));
+            }
+            i += 16;
+        }
+        dcache_wait();
+    }
+    while i < words {
+        row[i] = 0;
+        i += 1;
+    }
+}
+
+pub fn insert(weapons: &Weapons, id: u16, kind: u16) -> fix32 {
     if id >= weapons.object_capacity || component_kind(weapons, id) != 0 {
         return n(-1);
     }
@@ -215,11 +259,7 @@ fn insert(weapons: &Weapons, id: u16, kind: u16) -> fix32 {
         while slot < count {
             let mut row = at(raw, slot * size);
             if row[0u16] == 0 {
-                let mut i = 0u16;
-                while i < size {
-                    row[i] = 0;
-                    i += 1;
-                }
+                clear_weapon_words(row, size);
                 row[0u16] = id + 1;
                 if kind == 3 {
                     attitude::put(at(row, 30), 6, n(-1));
@@ -372,24 +412,7 @@ fn initialize(
     }
     let index = id.lo_bits();
     if method.id == 40 {
-        let collider: Buf<u16, 60> = Buf::new([0; 60]);
-        if !scene_world::load_collider(world, index, collider.as_array()) {
-            return n(-1);
-        }
-        let mut raw = collider.as_array();
-        let mut i = 0u16;
-        while i < 9 {
-            let mut value = n(0);
-            if i == 0 || i == 4 || i == 8 {
-                value = n(4096);
-            }
-            attitude::put(at(raw, 8), i, value);
-            attitude::put(at(raw, 26), i, value);
-            i += 1;
-        }
-        raw[58u16] = 1;
-        raw[59u16] = 0;
-        if !scene_world::store_collider(world, index, raw) {
+        if !scene_world::reset_collider_orientation(world, index) {
             return n(-1);
         }
         return n(0);

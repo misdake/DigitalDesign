@@ -38,7 +38,7 @@ fn main(){
  let count=input[1002u16];let mut frame=0u16;
  while frame<count{
   let c=at(input,1003+frame*9);let op=c[0u16];let dt=g(at(c,2),0);let number=g(at(c,4),0);let entity=g(at(c,6),0);let mut status=n(0);
-  let cars=projectile_sweep::Cars{records:records.as_array(),count:3,slots:at(input,992),present:input[1001u16]!=0};
+  let cars=projectile_sweep::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},bounds:unsafe{Ptr::from_addr(0).as_u16_array()},effects_page:65535,records:records.as_array(),count:3,slots:at(input,992),present:input[1001u16]!=0};
   let mut action=projectile_flight::zero();
   if op==0{status=projectile::launch(&state,&pose,&owner,c[1u16],&ctx);if status==n(0){projectile::sprite(&state,&ctx);}}
   else if op==1{status=projectile_trail::emit(&state,&pose,&ctx,dt);if status==n(0){status=projectile_trail::fade(&state,dt);}}

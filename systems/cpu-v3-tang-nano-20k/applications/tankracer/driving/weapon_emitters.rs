@@ -7,6 +7,8 @@ pub const GUARD_WORD: u16 = 12084;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }
+#[inline]
+#[link_cseg = "frame"]
 pub fn contains(object: u16) -> bool {
     object == 81 || object == 112 || object == 113 || object == 114 || object == 115
 }
@@ -52,6 +54,11 @@ pub fn tick(
     frame: Array<u16>,
     entity: fix32,
 ) -> fix32 {
+    let index = scene_lifecycle::object(&state.lifetime, entity);
+    if index < fix32::zero() {
+        return index;
+    }
+    let object = index.lo_bits();
     let h = player.context_header.as_array();
     let resources = at(player.projectile_params.as_array(), 38);
     let previous = read_dseg_page(3);
@@ -60,22 +67,18 @@ pub fn tick(
     }
     let camera: Buf<u16, 6> = Buf::new([0; 6]);
     copy(camera.as_array(), ptr(0xc000 + 10174), 6);
-    let empty = scene_emitter::Record {
-        object: 0,
-        present: false,
-        data: ptr(0),
-    };
-    let records: Buf<scene_emitter::Record, 5> = Buf::new([empty; 5]);
-    let mut rows = records.as_array();
-    let mut i = 0u16;
-    while i < 5 {
-        rows[i] = scene_emitter::Record {
-            object: ptr(0xc000 + OBJECT_WORD)[i],
-            present: true,
-            data: ptr(0xc000 + STATE_WORD + i * 50),
-        };
-        i += 1;
+    let index = if object == 81 { 0u16 } else { object - 111 };
+    if index >= 5 || ptr(0xc000 + OBJECT_WORD)[index] != object {
+        unsafe {
+            write_dseg_page(3, previous);
+        }
+        return integer::from_i16(-1);
     }
+    let record: Buf<scene_emitter::Record, 1> = Buf::new([scene_emitter::Record {
+        object,
+        present: true,
+        data: ptr(0xc000 + STATE_WORD + index * 50),
+    }]);
     let status = scene_emitter::dispatch(
         scene,
         &mut state.lifetime,
@@ -89,8 +92,8 @@ pub fn tick(
             camera: camera.as_array(),
             player: at(state.cars[state.slots[0u16]].motion, 18),
             player_present: true,
-            records: records.as_array(),
-            count: 5,
+            records: record.as_array(),
+            count: 1,
             resources_present: true,
             material: attitude::get(resources, 0),
             class: fix32::from_words(h[5u16], 0),

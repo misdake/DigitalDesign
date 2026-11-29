@@ -207,6 +207,15 @@ pub fn activate(
     attitude::put(state.header, 0, n(0));
     n(0)
 }
+#[inline]
+fn trunc_q12(value: fix32) -> fix32 {
+    // Keep the legacy wrapping magnitude and sign, including INT_MIN.
+    let reduced = value.abs() * fix32::from_words(16, 0);
+    if value < fix32::zero() {
+        return -reduced;
+    }
+    reduced
+}
 fn vertex(
     mesh: &Mesh,
     index: u16,
@@ -219,29 +228,32 @@ fn vertex(
     }
     let mut points = mesh.vertices;
     let base = index * 3;
-    let mut i = 0u16;
-    while i < 3 {
-        points[base + i] = ((points[base + i] as u16) + attitude::get(step, i).lo_bits()) as i16;
-        i += 1;
-    }
-    let vx = integer::from_i16(points[base]) - attitude::get(center, 0);
-    let vy = integer::from_i16(points[base + 1]) - attitude::get(center, 1);
-    let vz = integer::from_i16(points[base + 2]) - attitude::get(center, 2);
-    let c = attitude::get(rotation, 0);
-    let s = attitude::get(rotation, 1);
-    let x = integer::trunc_shift(integer::mul(c, vx) - integer::mul(s, vz), 12);
-    let z = integer::trunc_shift(integer::mul(c, vz) + integer::mul(s, vx), 12);
-    let c = attitude::get(rotation, 2);
-    let s = attitude::get(rotation, 3);
-    let y = integer::trunc_shift(integer::mul(c, vy) + integer::mul(s, z), 12);
-    let z = integer::trunc_shift(integer::mul(c, z) - integer::mul(s, vy), 12);
-    let c = attitude::get(rotation, 4);
-    let s = attitude::get(rotation, 5);
-    let result_x = integer::trunc_shift(integer::mul(c, x) - integer::mul(s, y), 12);
-    let result_y = integer::trunc_shift(integer::mul(c, y) + integer::mul(s, x), 12);
-    points[base] = (attitude::get(center, 0) + result_x).lo_bits() as i16;
-    points[base + 1] = (attitude::get(center, 1) + result_y).lo_bits() as i16;
-    points[base + 2] = (attitude::get(center, 2) + z).lo_bits() as i16;
+    // Translation wraps through each signed i16 vertex lane before rotation.
+    // These intermediate coordinates are local and only the final row is stored.
+    let px = fix32::load_words(center, 0);
+    let py = fix32::load_words(center, 2);
+    let pz = fix32::load_words(center, 4);
+    let tx = (points[base] as u16 + step[0u16]) as i16;
+    let ty = (points[base + 1] as u16 + step[1u16]) as i16;
+    let tz = (points[base + 2] as u16 + step[2u16]) as i16;
+    let vx = integer::from_i16(tx) - px;
+    let vy = integer::from_i16(ty) - py;
+    let vz = integer::from_i16(tz) - pz;
+    let c = fix32::load_words(rotation, 0);
+    let s = fix32::load_words(rotation, 2);
+    let x = trunc_q12(fmul_lo32(c, vx) - fmul_lo32(s, vz));
+    let z = trunc_q12(fmul_lo32(c, vz) + fmul_lo32(s, vx));
+    let c = fix32::load_words(rotation, 4);
+    let s = fix32::load_words(rotation, 6);
+    let y = trunc_q12(fmul_lo32(c, vy) + fmul_lo32(s, z));
+    let z = trunc_q12(fmul_lo32(c, z) - fmul_lo32(s, vy));
+    let c = fix32::load_words(rotation, 8);
+    let s = fix32::load_words(rotation, 10);
+    let result_x = trunc_q12(fmul_lo32(c, x) - fmul_lo32(s, y));
+    let result_y = trunc_q12(fmul_lo32(c, y) + fmul_lo32(s, x));
+    points[base] = (px + result_x).lo_bits() as i16;
+    points[base + 1] = (py + result_y).lo_bits() as i16;
+    points[base + 2] = (pz + z).lo_bits() as i16;
     true
 }
 // Returns 0 active, 1 complete, or the original negative error. All views remain
@@ -250,11 +262,11 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
     if frame.limit == n(0) {
         return n(-1);
     }
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
+    let delta: Buf<u16, 3> = Buf::new([0; 3]);
     let center: Buf<u16, 6> = Buf::new([0; 6]);
     let rotation: Buf<u16, 12> = Buf::new([0; 12]);
     let turn = rotation.as_array();
-    let step = delta.as_array();
+    let mut step = delta.as_array();
     let pivot = center.as_array();
     let mut flags = mesh.flags;
     let mut i = 0u16;
@@ -322,11 +334,9 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                 }
                 j = 0;
                 while j < 3 {
-                    attitude::put(
-                        step,
-                        j,
-                        integer::trunc_shift(integer::mul(attitude::get(face, j), frame.dt), 11),
-                    );
+                    step[j] =
+                        integer::trunc_shift(integer::mul(attitude::get(face, j), frame.dt), 11)
+                            .lo_bits();
                     if mesh.center_lengths[j] == 65535 || i >= mesh.center_lengths[j] {
                         return n(-1);
                     }
@@ -350,8 +360,9 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     }
                     let angle = integer::mul(frame.dt, attitude::get(face, 3 + axis));
                     let index = (angle.lo_bits() & 65532) >> 2;
-                    attitude::put(turn, j * 2, trig_lookup::index(frame.sine, 4096 + index));
-                    attitude::put(turn, j * 2 + 1, trig_lookup::index(frame.sine, index));
+                    let angles = trig_lookup::pair(frame.sine, 4096 + index, index);
+                    attitude::put(turn, j * 2, integer::from_i16(angles.lo_bits() as i16));
+                    attitude::put(turn, j * 2 + 1, integer::from_i16(angles.hi_bits() as i16));
                     j += 1;
                 }
                 j = 0;
@@ -374,8 +385,7 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                 j = 0;
                 while j < 3 {
                     let index = j * mesh.center_stride + i;
-                    centers[index] =
-                        ((centers[index] as u16) + attitude::get(step, j).lo_bits()) as i16;
+                    centers[index] = (centers[index] as u16 + step[j]) as i16;
                     j += 1;
                 }
             }

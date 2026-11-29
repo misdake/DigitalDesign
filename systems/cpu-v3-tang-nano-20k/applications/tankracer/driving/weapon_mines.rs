@@ -57,20 +57,17 @@ pub fn tick(
 ) -> fix32 {
     let header = player.context_header.as_array();
     let resources = player.mine_params.as_array();
-    let vehicles: Buf<scene_mines::Vehicle, 3> = Buf::new([
-        scene_mines::Vehicle {
+    let empty = scene_mines::Vehicle { present: false, position: ptr(0) };
+    let vehicles: Buf<scene_mines::Vehicle, 8> = Buf::new([empty; 8]);
+    let mut rows = vehicles.as_array();
+    let mut i = 0u16;
+    while i < state.car_count {
+        rows[i] = scene_mines::Vehicle {
             present: true,
-            position: at(state.cars[0u16].motion, 6),
-        },
-        scene_mines::Vehicle {
-            present: true,
-            position: at(state.cars[1u16].motion, 6),
-        },
-        scene_mines::Vehicle {
-            present: state.car_count > 2,
-            position: at(state.cars[2u16].motion, 6),
-        },
-    ]);
+            position: at(state.cars[i].motion, 6),
+        };
+        i += 1;
+    }
     let mut placement = scene_mines::Placement {
         owner: fix32::zero(),
         position: ptr(0),
@@ -142,7 +139,7 @@ pub fn contact(
             write_dseg_page(3, player.weapons.effect_page);
         }
         let car = &state.cars[own];
-        let effects = ptr(0xc000 + car_runtime::CAR_WORD + own * car_runtime::CAR_WORDS);
+        let effects = car.effects;
         let external = g(effects, 459);
         let mut basis = car.attitude;
         if external == integer::from_i16(2) {

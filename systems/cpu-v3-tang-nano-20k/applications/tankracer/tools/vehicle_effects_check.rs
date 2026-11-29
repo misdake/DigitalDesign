@@ -25,7 +25,7 @@ fn main(){
  let previous=read_dseg_page(2);let previous3=read_dseg_page(3);unsafe{write_dseg_page(2,138);write_dseg_page(3,137);}
  let s=ptr(0x8000);let capture=at(s,1558);
  let banks:Buf<impact::Batch,4>=Buf::new([impact::batch_zero(),impact::batch_zero(),impact::batch_zero(),impact::batch_zero()]);
- let mut impacts=impact::State{page:65535,batches:banks.as_array(),next:fix32::zero()};restore(&mut impacts,capture);
+ let mut impacts=impact::State{visuals:Ptr::from_addr(0),page:65535,batches:banks.as_array(),next:fix32::zero()};restore(&mut impacts,capture);
  let mut vehicle=impact::Vehicle{entity:fix32::zero(),cooldown:at(s,1556),contacts:s,contact_stride:3,forward:fix32::zero(),basis:s,has_basis:false};
  let sine:Buf<u16,4>=Buf::new([45056,320,40960,0]);let angle:Buf<u16,4>=Buf::new([45376,5,514,0]);
  let offsets:Buf<u16,12>=Buf::new([0,0,0,0,2000,0,0,0,0,0,63536,65535]);
@@ -38,7 +38,7 @@ fn main(){
   let f=ptr(0x3000+frame*158);let op=g(f,0).lo_bits();let mut status=fix32::zero();
   vehicle.entity=g(f,14);vehicle.forward=g(f,13);vehicle.contacts=at(f,48);vehicle.basis=at(f,140);vehicle.has_basis=g(f,12)!=fix32::zero();context.frame=g(f,15);
   if op==0 || op==5{
-   status=vehicle_smoke::step(s,&vehicle_smoke::Input{dt:g(f,1),player:g(f,2)!=fix32::zero(),special:g(f,3)!=fix32::zero(),velocity:at(f,32),lateral:g(f,4),slip:g(f,5),penetration:g(f,6),materials:at(f,44),contacts:at(f,48),contact_stride:3,corners:at(f,72),corner_stride:1,turret:at(f,80),body:at(f,104)},ptr(0x2400),&mut impacts,&mut vehicle,&mut context);
+   status=vehicle_smoke::step(s,&vehicle_smoke::Input{live:ptr(0),dt:g(f,1),player:g(f,2)!=fix32::zero(),special:g(f,3)!=fix32::zero(),velocity:at(f,32),lateral:g(f,4),slip:g(f,5),penetration:g(f,6),materials:at(f,44),contacts:at(f,48),contact_stride:3,corners:at(f,72),corner_stride:1,turret:at(f,80),body:at(f,104)},ptr(0x2400),&mut impacts,&mut vehicle,&mut context);
   }
   if op==1 || (op==5 && status==fix32::zero()){
    status=vehicle_debris::step(at(s,350),&owners,g(f,9).lo_bits(),&vehicle_debris::Input{dt:g(f,1),player:g(f,2)!=fix32::zero(),position:at(f,38),velocity:at(f,32),has_plane:g(f,7),plane_distance:g(f,8),materials:at(f,44),contacts:at(f,48),contact_stride:6,camera_position:at(f,128),camera_forward:at(f,134)},&debris_context);
@@ -134,11 +134,9 @@ fn main(){
                     }
                     checked += 1;
                 }
-                assert!(
-                    memory[138 * 16384 + 4134..139 * 16384]
-                        .iter()
-                        .all(|v| *v == 0x79ab)
-                );
+                assert!(memory[138 * 16384 + 4134..139 * 16384]
+                    .iter()
+                    .all(|v| *v == 0x79ab));
                 for (i, v) in kinds.iter().enumerate() {
                     assert_eq!(memory[0x2480 + i], v.as_i64().unwrap() as u16);
                 }

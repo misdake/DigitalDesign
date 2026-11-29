@@ -1,6 +1,8 @@
 //! Player preparation over the persistent car, scene and weapon owners.
 #![link_cseg = "world"]
 use super::*;
+const PLAYER_CONTEXT_WORD: u16 = 10000;
+
 pub const BLAST_WORD: u16 = 16000;
 pub const TAIL_WORD: u16 = 8234;
 pub const COMBAT_WORD: u16 = 15320;
@@ -9,10 +11,13 @@ pub struct Player {
     pub context: AssetBytes,
     // Immutable, frequently used parameters stay valid across both DSEG windows.
     pub context_header: Buf<u16, 60>,
+    pub route_ranges_packed: bool,
+    pub route_hints: Array<u16>,
+    pub route_hint_page: u16,
     pub projectile_params: Buf<u16, 61>,
     pub mine_params: Buf<u16, 18>,
     pub explosion_params: Buf<u16, 44>,
-    pub collision_bounds: Buf<u16, 28>,
+    pub collision_bounds: Buf<u16, 112>,
     pub slide_materials: Buf<u16, 10>,
     pub weapons: scene_creation::Weapons,
     pub fields: Array<u16>,
@@ -22,8 +27,8 @@ pub struct Player {
     pub ambient_word: u16,
     pub ambient_sounds: u16,
     pub context_end: u16,
-    pub hit_fields: Buf<u16, 72>,
-    pub hit_model: Buf<u16, 21>,
+    pub hit_fields: Buf<u16, 192>,
+    pub hit_model: Buf<u16, 56>,
     pub body: Array<u16>,
     pub body_selection: Buf<u16, 4>,
     pub auxiliary: Array<u16>,
@@ -61,7 +66,7 @@ fn n(value: i16) -> fix32 {
     integer::from_i16(value)
 }
 fn section(h: Array<u16>, index: u16) -> Array<u16> {
-    ptr(0xc000 + 10000 + h[8 + index * 2])
+    ptr(0xc000 + PLAYER_CONTEXT_WORD + h[8 + index * 2])
 }
 pub fn load(
     case: u16,
@@ -74,10 +79,13 @@ pub fn load(
     let mut result = Player {
         context: driving_player_context(case),
         context_header: Buf::new([0; 60]),
+        route_ranges_packed: false,
+        route_hints: ptr(0),
+        route_hint_page: 65535,
         projectile_params: Buf::new([0; 61]),
         mine_params: Buf::new([0; 18]),
         explosion_params: Buf::new([0; 44]),
-        collision_bounds: Buf::new([0; 28]),
+        collision_bounds: Buf::new([0; 112]),
         slide_materials: Buf::new([0; 10]),
         fields,
         inventory: ptr(0),
@@ -86,10 +94,8 @@ pub fn load(
         ambient_word: 0,
         ambient_sounds: 0,
         context_end: 0,
-        hit_fields: Buf::new([0; 72]),
-        hit_model: Buf::new([
-            1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        ]),
+        hit_fields: Buf::new([0; 192]),
+        hit_model: Buf::new([0; 56]),
         body: ptr(0),
         body_selection: Buf::new([0; 4]),
         auxiliary: ptr(0),
@@ -134,6 +140,13 @@ pub fn load(
             mine_count: at(mines, 64),
         },
     };
+    let mut model = result.hit_model.as_array();
+    let mut word = 0u16;
+    while word < 4 {
+        model[word] = 1;
+        model[7 + word] = 1;
+        word += 1;
+    }
     // The lower meshes share this immutable source header, including after cloning.
     read(
         result.body_selection.as_array(),
@@ -158,7 +171,7 @@ pub fn load(
         || h[1u16] != 5
         || h[2u16] != world.fixed_count
         || h[42u16] < 60
-        || h[42u16] >= DRIVING_LIFE_ENTER_OFFSET - 10000
+        || h[42u16] >= DRIVING_LIFE_ENTER_OFFSET - PLAYER_CONTEXT_WORD
     {
         halt(0x7f61);
     }
@@ -222,7 +235,41 @@ pub fn load(
     result.base_words = h[45u16];
     result.expected_offset = fix32::from_words(result.base_words, 0);
     let saved = spatial::select(&world.grid);
-    read_mapped(ptr(0xc000 + 10000), result.context, 0, h[42u16]);
+    read_mapped(
+        ptr(0xc000 + PLAYER_CONTEXT_WORD),
+        result.context,
+        0,
+        h[42u16],
+    );
+    if h[13u16] == 128 && h[15u16] & 1 == 0 {
+        let ranges = section(h, 2);
+        let length = h[15u16] / 2;
+        let mut end = 0u16;
+        let mut cell = 0u16;
+        while cell < 64 {
+            let start = ranges[cell * 2];
+            let count = ranges[cell * 2 + 1];
+            if start != end || count > length - end {
+                break;
+            }
+            end += count;
+            cell += 1;
+        }
+        result.route_ranges_packed = cell == 64 && end == length;
+    }
+    let route_words = DRIVING_ROUTE_HINTS.byte_len_lo >> 1;
+    if result.route_ranges_packed && route_words >= 64 {
+        let sector = DRIVING_ROUTE_HINTS.first_sector;
+        let word = (sector & 255) << 6;
+        if DRIVING_ROUTE_HINTS.byte_len_hi != 0
+            || DRIVING_ROUTE_HINTS.byte_len_lo & 1 != 0
+            || route_words > 16384 - word
+        {
+            halt(0x7f61);
+        }
+        result.route_hints = ptr(0xc000 + word);
+        result.route_hint_page = sector >> 8;
+    }
     scene_ambient_world::load(&mut result, h);
     scene_flock_world::load();
     unsafe {
@@ -353,10 +400,10 @@ pub fn load(
         fix32::from_words(cursor, 0),
         4,
     );
-    if mine_header[0u16] != 0
-        || mine_header[1u16] != 0
-        || mine_header[2u16] != 0
+    if mine_header[1u16] != 0
         || mine_header[3u16] != 0
+        || mine_header[2u16] > result.weapons.mine_order.capacity
+        || (!DRIVING_RACE && (mine_header[0u16] != 0 || mine_header[2u16] != 0))
     {
         halt(0x7f64);
     }
@@ -368,9 +415,42 @@ pub fn load(
     weapon_ufos::load(&result, h);
     weapon_emitters::load(&result, h);
     scene_trains::load(&result, h);
+    let initial = driving_player(case);
+    if DRIVING_RACE {
+        let saved = spatial::select(&world.grid);
+        let ambient = 0xc000 + result.ambient_word;
+        let ambient_offset = cursor + 68 + 86 + 250 + 120;
+        read_mapped(ptr(ambient + 4), initial, ambient_offset, 2);
+        read_mapped(ptr(ambient + 3), initial, ambient_offset + 2, 1);
+        read_mapped(
+            ptr(ambient + 6 + result.ambient_sounds * 10),
+            initial,
+            ambient_offset + 4,
+            426,
+        );
+        unsafe {
+            write_dseg_page(3, saved);
+        }
+    }
     let saved_ufo = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, result.weapons.effect_page);
+    }
+    if DRIVING_RACE {
+        read_mapped(ptr(0xc000 + 10468), initial, 70, 54);
+        read_mapped(ptr(0xc000 + BLAST_WORD), initial, 297, 374);
+        read_mapped(
+            ptr(0xc000 + weapon_emitters::STATE_WORD),
+            initial,
+            cursor + 68 + 86,
+            250,
+        );
+        read_mapped(
+            ptr(0xc000 + scene_trains::STATE_WORD),
+            initial,
+            cursor + 68 + 86 + 250,
+            120,
+        );
     }
     read_mapped(
         ptr(0xc000 + weapon_ufos::COUNT_WORD),
@@ -403,7 +483,22 @@ pub fn load(
         fix32::from_words(h[34u16], 0),
         100,
     );
+    if DRIVING_RACE {
+        read(explosion, initial, fix32::from_words(197, 0), 100);
+    }
     p(at(mines, 64), 0, fix32::zero());
+    if DRIVING_RACE {
+        copy(at(mines, 64), mine_header.as_array(), 2);
+        result.weapons.mine_order.count = mine_header[2u16];
+        if mine_header[2u16] != 0 {
+            read(
+                mines,
+                initial,
+                fix32::from_words(cursor + 4, 0),
+                mine_header[2u16] * 2,
+            );
+        }
+    }
     result.weapons.world_class = h[4u16];
     let incoming = read_dseg_page(3);
     let mut bank = 0u16;
@@ -492,16 +587,8 @@ pub fn tank_input(car: &driving::Car, player: &Player, frame: Array<u16>, mut ou
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
     }
-    p(
-        out,
-        28,
-        g(ptr(0xc000 + car_runtime::INPUT_WORD + car.owner * 26), 4),
-    );
-    copy(
-        at(out, 38),
-        ptr(0xc000 + car_runtime::METADATA_WORD + 2 + car.owner * 28),
-        14,
-    );
+    p(out, 28, g(car.input, 4));
+    copy(at(out, 38), at(car.metadata, 2), 14);
     unsafe {
         write_dseg_page(3, saved);
     }
@@ -534,10 +621,10 @@ pub fn prepare(
     let mut actors = state.cars;
     let car = &mut actors[own];
     copy(camera.as_array(), ptr(0xc000 + 10174), 6);
-    let fields = ptr(0xc000 + car_runtime::INPUT_WORD + own * 26);
-    let stored = ptr(0xc000 + car_runtime::METADATA_WORD + 2 + own * 28);
+    let fields = car.input;
+    let stored = at(car.metadata, 2);
     let core = at(complete.prefixes, (own * 50) as i16);
-    let effects = ptr(0xc000 + car_runtime::CAR_WORD + own * car_runtime::CAR_WORDS);
+    let effects = car.effects;
     let aux = at(complete.auxiliary, (own * 36) as i16);
     let tables = projectile::Tables {
         sine: player.sine,
@@ -594,26 +681,31 @@ pub fn prepare(
         bounds: ptr(0),
         radius: fix32::zero(),
     };
-    let targets: Buf<projectile_sweep::Car, 3> = Buf::new([empty; 3]);
+    let targets: Buf<projectile_sweep::Car, 8> = Buf::new([empty; 8]);
     let mut rows = targets.as_array();
+    // Control only dispatches Fire for a set fire key. Even when firing,
+    // target selection only reads these rows for homing projectile kinds.
+    let weapon = g(at(player.inventory, (own * 4) as i16), 0);
     let mut i = 0u16;
-    while i < state.car_count {
-        let c = &state.cars[i];
-        let e = ptr(0xc000 + car_runtime::CAR_WORD + i * car_runtime::CAR_WORDS);
-        rows[i] = projectile_sweep::Car {
-            entity: c.entity,
-            present: true,
-            disabled: g(at(e, 950), 0) != fix32::zero(),
-            visible: c.visible,
-            ai_disabled: false,
-            position: at(c.motion, 18),
-            basis: c.attitude,
-            turret: e,
-            velocity: c.motion,
-            bounds: at(bounds, (c.profile * 14) as i16),
-            radius: g(at(bounds, (c.profile * 14) as i16), 6),
-        };
-        i += 1;
+    if command & 128 != 0 && (weapon == n(3) || weapon == n(10)) {
+        while i < state.car_count {
+            let c = &state.cars[i];
+            let e = c.effects;
+            rows[i] = projectile_sweep::Car {
+                entity: c.entity,
+                present: true,
+                disabled: g(at(e, 950), 0) != fix32::zero(),
+                visible: c.visible,
+                ai_disabled: false,
+                position: at(c.motion, 18),
+                basis: c.attitude,
+                turret: e,
+                velocity: c.motion,
+                bounds: at(bounds, (c.profile * 14) as i16),
+                radius: g(at(bounds, (c.profile * 14) as i16), 6),
+            };
+            i += 1;
+        }
     }
     let shot: Buf<u16, 3> = Buf::new([0; 3]);
     let mut fire = scene_fire::Fire {
@@ -635,6 +727,9 @@ pub fn prepare(
         boost_feedback: at(complete.prepared[0u16].boost, 12),
         spin_shared: complete.prepared[0u16].spin,
         cars: projectile_sweep::Cars {
+            live: unsafe { Ptr::from_addr(0).as_array::<driving::Car>() },
+            bounds: ptr(0),
+            effects_page: 65535,
             records: targets.as_array(),
             count: state.car_count,
             slots: state.slots,
@@ -692,6 +787,7 @@ pub fn prepare(
             route: player_route::Car {
                 route: routes,
                 race: at(routes, 22),
+                limit_laps: false,
             },
             brake: player_control::Brake {
                 saved_turn: at(fields, 4),
@@ -726,6 +822,9 @@ pub fn prepare(
             count: h[11u16] / 14,
             ranges: section(h, 2),
             items: section(h, 3),
+            packed_ranges: player.route_ranges_packed,
+            hints: player.route_hints,
+            hint_page: player.route_hint_page,
         },
         route_count: h[3u16],
         route_page: world.grid.page,

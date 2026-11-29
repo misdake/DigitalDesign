@@ -16,7 +16,7 @@ fn main(){
  let mut frame=0u16;let count=pointer(0x240)[0u16];
  while frame<count{
   let control=pointer(0x250+frame*44);
-  let status=vehicle_pose::update(&state,pointer(0x200),control,&vehicle_pose::Environment{timer:attitude::get(at(control,8),0).lo_bits(),values:at(control,8)},unsafe{sine.as_array().as_ptr().as_i16_array()},unsafe{angle.as_array().as_ptr().as_i16_array()});
+  let status=vehicle_pose::update(&state,pointer(0x200),control,&vehicle_pose::Environment{timer:attitude::get(at(control,8),0).lo_bits(),values:at(control,8),recoil:attitude::get(at(control,8),6),pitch:attitude::get(at(control,8),7)},unsafe{sine.as_array().as_ptr().as_i16_array()},unsafe{angle.as_array().as_ptr().as_i16_array()});
   if read_dseg_page(2)!=120 || read_dseg_page(3)!=119{halt(0x7e80);}
   attitude::put(out,0,status);copy(at(out,2),s,208);
   unsafe{Ptr::from_addr(0xff).write(0,frame+1);}frame+=1;

@@ -365,6 +365,35 @@ pub fn step(
     1
 }
 
+// A rejected broad phase has no shape, impulse or RNG work. Keep the
+// original ordered slot checks and publish the same zero velocity delta.
+pub fn no_candidate(own: u16, own_slot: u16, active: bool, world: &World) -> fix32 {
+    if own >= world.geometry_count || own >= world.vehicle_count || world.present[own] == 0 {
+        return n(-1);
+    }
+    if active {
+        let mut slot = 0u16;
+        while slot < 9 {
+            let other = world.slots[slot];
+            if other != 65535 && slot != own_slot {
+                if other == own
+                    || other >= world.geometry_count
+                    || other >= world.vehicle_count
+                    || world.present[other] == 0
+                {
+                    return n(-1);
+                }
+            }
+            slot += 1;
+        }
+    }
+    let delta = world.vehicles[own].delta;
+    fix32::store_words(delta, 0, fix32::zero());
+    fix32::store_words(delta, 2, fix32::zero());
+    fix32::store_words(delta, 4, fix32::zero());
+    fix32::zero()
+}
+
 // The live car runtime: slot alias validation precedes candidate geometry;
 // disabled/hidden self skips the query, and delta commits only after success.
 pub fn cars(

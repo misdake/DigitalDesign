@@ -1,13 +1,15 @@
 //! Non-AI middle-distance Tank update over caller-owned vehicle fields.
 use crate::dsl_rt::*;
 use crate::{
-    attitude, car_effects, collision, drive, ground, impact, integer, pickup_light, prefix, spin,
-    temporary, terrain, track_effects, vehicle_debris, vehicle_pose, vehicle_shield,
+    attitude, car_effects, collision, drive, ground, impact, integer, pickup_light, prefix,
+    sampling, spin, temporary, terrain, track_effects, vehicle_debris, vehicle_pose,
+    vehicle_shield,
 };
 // These views bind the same fields used by the full physical update. The
 // contact and suspension strides allow either packed rows or the live owner.
 pub struct State {
     pub poses: vehicle_pose::State,
+    pub packed_attitude: Array<u16>,
     pub previous: Array<u16>,
     pub velocity: Array<u16>,
     pub angular: Array<u16>,
@@ -104,12 +106,22 @@ fn power(state: &State, c: Array<u16>, dt: fix32) {
         ),
         n(3),
     );
-    p(s, 0, drive::damp_force(oldx, force, c, 41, dt));
-    p(s, 1, drive::rate(g(s, 1), g(c, 32), dt));
+    p(
+        s,
+        0,
+        drive::damp_force(oldx, force.lo_bits() as i16, c, 41, dt),
+    );
+    p(s, 1, integer::rate_step(g(s, 1), g(c, 32), dt));
     p(
         s,
         2,
-        drive::damp_force(oldz, drive::gain(g(c, 20), c, 96), c, 20, dt),
+        drive::damp_force(
+            oldz,
+            drive::gain(g(c, 20), c, 96).lo_bits() as i16,
+            c,
+            20,
+            dt,
+        ),
     );
     p(angular, 0, drive::damp(g(angular, 0), c, 38, dt));
     p(angular, 2, drive::damp(g(angular, 2), c, 38, dt));
@@ -121,7 +133,7 @@ fn power(state: &State, c: Array<u16>, dt: fix32) {
     } else {
         track = drive::damp_force(
             g(state.track_speed, 0),
-            drive::gain(g(c, 23), c, 96),
+            drive::gain(g(c, 23), c, 96).lo_bits() as i16,
             c,
             23,
             dt,
@@ -248,9 +260,15 @@ pub fn step(
     }
     let vector: Buf<u16, 6> = Buf::new([0; 6]);
     let v = vector.as_array();
-    collision::transform(v, state.poses.tracks, sample, false);
+    let y = sampling::axis(
+        state.poses.tracks,
+        1,
+        g(sample, 0),
+        g(sample, 1),
+        g(sample, 2),
+    );
     p(sample, 3, g(state.poses.body_position, 0));
-    p(sample, 4, g(v, 1) + g(state.poses.tracks, 10));
+    p(sample, 4, y);
     p(sample, 5, g(state.poses.body_position, 2));
     p(state.pivot, 0, n(0));
     p(state.pivot, 1, n(0));
@@ -371,7 +389,11 @@ pub fn step(
         copy(state.velocity, at(response.as_array(), 6), 6);
         return n(-1);
     }
-    copy(state.previous, state.poses.physical_position, 6);
+    vec3::store_words(
+        state.previous,
+        0,
+        vec3::load_words(state.poses.physical_position, 0),
+    );
     let mut i = 0u16;
     while i < 3 {
         p(
@@ -384,11 +406,6 @@ pub fn step(
     }
     // Attitude is a source-local transaction; failed normalization retains only
     // the earlier ground alignment and integrated physical position.
-    let attitude_state: Buf<u16, 58> = Buf::new([0; 58]);
-    let a = attitude_state.as_array();
-    copy(a, state.poses.reference, 18);
-    copy(at(a, 18), state.poses.body_basis, 24);
-    copy(at(a, 42), state.angular, 6);
     let controls: Buf<u16, 3> = Buf::new([0; 3]);
     let mut c = controls.as_array();
     p(c, 0, dt);
@@ -396,21 +413,48 @@ pub fn step(
     c[2u16] = (input.number.lo_bits() % 10 + (input.number.hi_bits() % 10) * 6) % 10;
     let flags: Buf<u16, 1> = Buf::new([0; 1]);
     let tuning: Buf<u16, 5> = Buf::new([0, 0, 0, 0, input.numerics]);
-    if !attitude::step(
-        a,
-        tuning.as_array(),
-        c,
-        context.sine,
-        context.angle,
-        flags.as_array(),
-    ) {
-        return n(-2);
+    if state.packed_attitude.as_ptr().addr() != 0 {
+        // The pivot was cleared above and both acceleration gains are zero.
+        if !attitude::step_with_rollback(
+            state.packed_attitude,
+            tuning.as_array(),
+            c,
+            context.sine,
+            context.angle,
+            flags.as_array(),
+        ) {
+            return n(-2);
+        }
+    } else {
+        let attitude_state: Buf<u16, 58> = Buf::new([0; 58]);
+        let a = attitude_state.as_array();
+        copy(a, state.poses.reference, 18);
+        copy(at(a, 18), state.poses.body_basis, 24);
+        copy(at(a, 42), state.angular, 6);
+        if !attitude::step(
+            a,
+            tuning.as_array(),
+            c,
+            context.sine,
+            context.angle,
+            flags.as_array(),
+        ) {
+            return n(-2);
+        }
+        copy(state.poses.body_basis, at(a, 18), 24);
+        copy(state.angular, at(a, 42), 6);
     }
-    copy(state.poses.body_basis, at(a, 18), 24);
-    copy(state.angular, at(a, 42), 6);
-    copy(state.poses.body_position, state.poses.physical_position, 6);
-    copy(state.poses.reference, state.poses.body_basis, 18);
-    copy(state.poses.base_position, state.poses.physical_position, 6);
+    vec3::store_words(
+        state.poses.body_position,
+        0,
+        vec3::load_words(state.poses.physical_position, 0),
+    );
+    vehicle_pose::copy_basis(state.poses.reference, state.poses.body_basis);
+    vec3::store_words(
+        state.poses.base_position,
+        0,
+        vec3::load_words(state.poses.physical_position, 0),
+    );
     let mut sum = n(0);
     i = 0;
     while i < 4 {
@@ -436,35 +480,21 @@ pub fn step(
         } else if i >= 4 {
             part = at(state.poses.attachments, (i - 4) * 24);
         }
-        let origin = state.poses.body_position;
-        copy(part, state.poses.body_basis, 18);
-        collision::transform(at(part, 18), part, at(pose, 6 + i * 6), false);
-        let mut axis = 0u16;
-        while axis < 3 {
-            let mut offset = g(origin, axis);
-            if i == 3 {
-                offset = g(at(state.poses.turret, 18), axis);
-            }
-            p(part, 9 + axis, g(part, 9 + axis) + offset);
-            axis += 1;
-        }
+        let origin = if i == 3 {
+            at(state.poses.turret, 18)
+        } else {
+            state.poses.body_position
+        };
+        vehicle_pose::copy_basis(part, state.poses.body_basis);
+        vehicle_pose::translate(at(part, 18), part, at(pose, 6 + i * 6), origin);
         i += 1;
     }
-    collision::transform(
+    vehicle_pose::translate(
         state.poses.bottom_position,
         state.poses.body_basis,
         at(pose, 42),
-        false,
+        state.poses.body_position,
     );
-    i = 0;
-    while i < 3 {
-        p(
-            state.poses.bottom_position,
-            i,
-            g(state.poses.bottom_position, i) + g(state.poses.body_position, i),
-        );
-        i += 1;
-    }
     let spray = state.spray;
     if g(spray, 2) != n(0) {
         i = 0;

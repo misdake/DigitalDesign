@@ -88,12 +88,10 @@ fn record(pool: &mut Pool, handle: fix32) -> Array<u16> {
     }
 }
 fn write(mut out: Array<u16>, points: Array<u16>, colors: Array<u16>) {
+    let scale = fix32::from_words(8192, 0);
+    vec3::store_words(out, 0, vec3::load_words(points, 0) * scale);
+    vec3::store_words(out, 6, vec3::load_words(points, 6) * scale);
     let mut i = 0u16;
-    while i < 6 {
-        attitude::put(out, i, integer::sar(attitude::get(points, i), 3));
-        i += 1;
-    }
-    i = 0;
     while i < 4 {
         out[12 + i] = colors[i];
         i += 1;
@@ -152,6 +150,30 @@ pub fn update(pool: &mut Pool, handle: fix32, points: Array<u16>, colors: Array<
     write(out, points, colors);
     restore(saved);
     0
+}
+// Values are captured before selecting the mapped destination page.
+pub fn update_endpoints(pool: &mut Pool, handle: fix32, start: vec3, end: vec3, colors: vec2) -> u16 {
+    if !valid(handle) {
+        return 1;
+    }
+    let saved = select(pool);
+    let out = record(pool, handle);
+    write_endpoints(out, start, end, colors);
+    restore(saved);
+    0
+}
+#[inline]
+fn write_endpoints(out: Array<u16>, start: vec3, end: vec3, colors: vec2) {
+    let scale = fix32::from_words(8192, 0);
+    vec3::store_words(out, 0, start * scale);
+    vec3::store_words(out, 6, end * scale);
+    vec2::store_words(out, 12, colors);
+}
+// The impact batch selected the pool page and owns this ordinary line.
+#[inline]
+pub fn update_mapped_endpoints(pool: &Pool, index: u16, start: vec3, end: vec3, colors: vec2) {
+    let out = unsafe { pool.lines.as_ptr().add((index * 16) as i16).as_u16_array() };
+    write_endpoints(out, start, end, colors);
 }
 pub fn release(pool: &mut Pool, handle: fix32) -> u16 {
     if !valid(handle) {

@@ -1,7 +1,12 @@
 //! Damage/traction smoke; severe slip synchronously emits into the live impact pool.
 use crate::dsl_rt::*;
+use crate::track_effects::trunc_scale;
 use crate::{attitude, collision, impact, integer, random};
+pub const MASK_UNKNOWN: u16 = 32768;
+const SLOT_MASK: u16 = 32767;
+
 pub struct Input {
+    pub live: Array<u16>,
     pub dt: fix32,
     pub player: bool,
     pub special: bool,
@@ -39,9 +44,6 @@ fn abs(v: fix32) -> fix32 {
 fn narrow(v: fix32) -> fix32 {
     n(v.lo_bits() as i16)
 }
-fn word(v: fix32) -> fix32 {
-    fix32::from_words(v.lo_bits(), 0)
-}
 fn rotation(seed: Array<u16>) -> fix32 {
     let v = random::next(g(seed, 0));
     p(seed, 0, v);
@@ -58,7 +60,7 @@ fn velocity(row: Array<u16>, input: &Input, rising: bool) {
         axis += 1;
     }
 }
-fn ordinary(row: Array<u16>, input: &Input, side: u16, life: fix32, seed: Array<u16>) {
+fn ordinary(row: Array<u16>, input: &Input, side: u16, life: fix32, seed: Array<u16>) -> bool {
     velocity(row, input, false);
     let mut value = narrow(life);
     p(row, 6, value);
@@ -83,6 +85,47 @@ fn ordinary(row: Array<u16>, input: &Input, side: u16, life: fix32, seed: Array<
     }
     p(row, 9, direction);
     p(row, 10, n(1));
+    value > n(0)
+}
+
+// Rebuild the derived mask after a canonical row load or an inactive update.
+pub fn live_mask(state: Array<u16>) -> u16 {
+    let mut mask = 0u16;
+    let mut slot = 0u16;
+    while slot < 15 {
+        let at = 32 + slot * 22;
+        let high = state[at + 1] as i16;
+        if high > 0 || (high == 0 && state[at] != 0) {
+            mask |= 1u16 << slot;
+        }
+        slot += 1;
+    }
+    mask
+}
+
+#[inline]
+fn first_slot(mut mask: u16) -> u16 {
+    let mut slot = 0u16;
+    if mask & 255 == 0 {
+        slot = 8;
+        mask >>= 8;
+    }
+    if mask & 15 == 0 {
+        slot += 4;
+        mask >>= 4;
+    }
+    if mask & 3 == 0 {
+        slot += 2;
+        mask >>= 2;
+    }
+    slot + ((mask & 1) == 0) as u16
+}
+
+#[inline]
+fn remember(mut live: Array<u16>, slot: u16) {
+    if live.as_ptr().addr() != 0 {
+        live[0u16] |= 1u16 << slot;
+    }
 }
 // Header: timer, unsigned side, force, count, damage2, sockets2, damage timers2.
 // Then fifteen [position3,velocity3,life,size,rotation,direction,expanding] rows.
@@ -103,61 +146,79 @@ pub fn step(
         force = integer::decay(integer::rate_step(force, n(800), input.dt), 10, input.dt);
     }
     p(state, 2, force);
-    p(state, 3, n(0));
-    let mut free = 65535u16;
+    let left_damage = g(state, 4) != fix32::zero();
+    let right_damage = g(state, 5) != fix32::zero();
+    let dt = input.dt;
+    let life_step = dt.lo_bits() << 1;
+    let size_step = fmul_lo32(dt, fix32::from_words(15, 0)).lo_bits();
+    let spin_step = fmul_lo32(dt, fix32::from_words(40, 0)).lo_bits();
+    let drag = fix32::from_words(940, 0);
+    let shift10 = fix32::from_words(64, 0);
+    let shift8 = fix32::from_words(256, 0);
+    let mut cache = input.live;
+    let persistent = cache.as_ptr().addr() != 0;
+    let mut live = MASK_UNKNOWN;
+    if persistent {
+        live = cache[0u16];
+    }
+    if live == MASK_UNKNOWN {
+        live = live_mask(state);
+    }
+    let mut vacant = SLOT_MASK ^ live;
+    let mut surviving = live;
+    let mut count = 0u16;
+    while live != 0 {
+        let slot = first_slot(live);
+        let bit = 1u16 << slot;
+        live ^= bit;
+        let row = at(state, 20 + slot * 22);
+        count += 1;
+        let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), drag), shift10);
+        let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), drag), shift10);
+        let vy = fix32::load_words(row, 8) + fix32::from_words(20, 0);
+        fix32::store_words(row, 6, vx);
+        fix32::store_words(row, 10, vz);
+        fix32::store_words(row, 8, vy);
+        let x = fix32::load_words(row, 0) + trunc_scale(fmul_lo32(vx, dt), shift8);
+        let y = fix32::load_words(row, 2) + trunc_scale(fmul_lo32(vy, dt), shift8);
+        let z = fix32::load_words(row, 4) + trunc_scale(fmul_lo32(vz, dt), shift8);
+        fix32::store_words(row, 0, x);
+        fix32::store_words(row, 2, y);
+        fix32::store_words(row, 4, z);
+        let life = (row[12u16] - life_step) as i16;
+        p(row, 6, n(life));
+        if life <= 0 {
+            surviving ^= bit;
+        }
+        if g(row, 10) != fix32::zero() {
+            p(row, 7, fix32::from_words(row[14u16] + size_step, 0));
+        }
+        let mut angle = spin_step;
+        if g(row, 9) != fix32::zero() {
+            angle = 0u16 - angle;
+        }
+        p(row, 8, fix32::from_words(row[16u16] + angle, 0));
+    }
+    if persistent {
+        cache[0u16] = surviving;
+    }
+    // Vacancies come from the incoming mask. Expired rows open next tick.
     let mut damaged0 = 65535u16;
     let mut damaged1 = 65535u16;
-    let mut i = 0u16;
-    while i < 15 {
-        let row = at(state, 20 + i * 22);
-        if g(row, 6) < n(1) {
-            if g(state, 4) != n(0) && damaged0 == 65535 {
-                damaged0 = i;
-            } else if g(state, 5) != n(0) && damaged1 == 65535 {
-                damaged1 = i;
-            } else if free == 65535 {
-                free = i;
-            }
-            i += 1;
-            continue;
-        }
-        p(state, 3, g(state, 3) + n(1));
-        p(
-            row,
-            3,
-            integer::trunc_shift(integer::mul(g(row, 3), n(940)), 10),
-        );
-        p(
-            row,
-            5,
-            integer::trunc_shift(integer::mul(g(row, 5), n(940)), 10),
-        );
-        p(row, 4, g(row, 4) + n(20));
-        let mut axis = 0u16;
-        while axis < 3 {
-            p(
-                row,
-                axis,
-                g(row, axis) + integer::trunc_shift(integer::mul(g(row, 3 + axis), input.dt), 8),
-            );
-            axis += 1;
-        }
-        p(
-            row,
-            6,
-            narrow(g(row, 6) - narrow(integer::mul(input.dt, n(2)))),
-        );
-        if g(row, 10) != n(0) {
-            p(row, 7, word(g(row, 7) + integer::mul(input.dt, n(15))));
-        }
-        let mut angle = integer::mul(input.dt, n(40));
-        if g(row, 9) != n(0) {
-            angle = -angle;
-        }
-        p(row, 8, word(g(row, 8) + angle));
-        i += 1;
+    let mut free = 65535u16;
+    if left_damage && vacant != 0 {
+        damaged0 = first_slot(vacant);
+        vacant ^= 1u16 << damaged0;
     }
-    p(state, 0, g(state, 0) + input.dt);
+    if right_damage && vacant != 0 {
+        damaged1 = first_slot(vacant);
+        vacant ^= 1u16 << damaged1;
+    }
+    if vacant != 0 {
+        free = first_slot(vacant);
+    }
+    p(state, 3, fix32::from_words(count, 0));
+    p(state, 0, g(state, 0) + dt);
     p(state, 8, g(state, 8) + input.dt);
     p(state, 9, g(state, 9) + input.dt);
     let mut body = 0u16;
@@ -177,6 +238,7 @@ pub fn step(
                 velocity(row, input, true);
                 p(row, 8, rotation(c.seed));
                 p(row, 6, n(2048));
+                remember(cache, slot);
                 p(row, 7, n(5600));
                 let socket = g(state, 6 + body);
                 if socket.hi_bits() != 0 || socket.lo_bits() >= 6 {
@@ -216,13 +278,15 @@ pub fn step(
         if value > fix32::from_words(35000, 0) {
             side = 1;
         }
-        ordinary(
+        if ordinary(
             row,
             input,
             side,
             integer::trunc_shift(abs(value) - fix32::from_words(35000, 0), 5),
             c.seed,
-        );
+        ) {
+            remember(cache, free);
+        }
         p(state, 0, n(0));
         if !input.player
             || (side == 1 && value < fix32::from_words(64465, 1))
@@ -275,7 +339,9 @@ pub fn step(
     if magnitude < n(1) {
         life = integer::trunc_shift(force - fix32::from_words(2304, 61), 11);
     }
-    ordinary(row, input, side.lo_bits(), life, c.seed);
+    if ordinary(row, input, side.lo_bits(), life, c.seed) {
+        remember(cache, free);
+    }
     p(state, 0, n(0));
     n(0)
 }

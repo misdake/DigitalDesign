@@ -8,6 +8,12 @@ immutable views; the effect's turret-Z offset belongs to the live car.
 `ground::World` owns the shared seed, sixteen route-noise values and the scoped
 collision mapping. Geometry results are computed by the target each tick.
 
+Contact computation updates the authoritative sampling and spring rows in place.
+A 294-word local undo image preserves their entry values. Successful updates
+publish directly; sampling or auxiliary-query errors restore both rows and the
+entry RNG. Shared effect-slot writes and deformable writes retain their original
+publication boundary. Powertrain errors occur after contact publication.
+
 The normal qualification owner binds two persistent cars to contiguous control
 buffers and separate gun/body meshes. Each car has its own cooldown, collision
 timer, velocity deltas and damage flags. The cars share one terrain/noise context,
@@ -320,12 +326,22 @@ Quad 160's span across two line records, rejected handles and full-pool early
 returns. Raw driving trajectories export vehicle bindings with their initial
 state; full physical trajectories keep their existing bindings and answers.
 
-The four impact batches follow the lines at word 14000. Each current target
-record occupies 211 words, ending at word 14844. A typed `Ptr::as_array::<Batch>()`
-view addresses these nested records directly; initialization writes each row
-in place. Loading checks the compiled row stride against the remaining bank
-capacity before writing. The layout is private to the target program; canonical
-reference captures keep their original serialized representation.
+The four impact batches begin at word 4608 of the actor bank. Each batch
+uses 281 words, including seven private words per particle for cached direction
+and eligibility. Loading checks the stride against the bank guard at word 5887.
+Canonical reference captures keep the same format and rebuild the cache on load.
+
+Ordinary spark lines with shared angles and speed use one cached Q16 direction
+to project both endpoints. The source makes a Q12 horizontal product and
+truncates it before the vertical product. With a signed 16-bit radius and Q12
+factors bounded by 4096, coefficient quantization contributes at most half a
+raw unit. The original stages truncate less than two units in total and the
+target floors less than one, so the integral error is at most three raw units
+per coordinate. The line pool stores coordinates in units of eight, giving at
+most one unit of published error. Base positions near the signed wrap boundary
+take the staged path. The first two slots and the exhaustion/overflow handles
+use the staged projection to preserve their alias behavior. Pool markers,
+colors, particle motion, lifetime and RNG retain exact checks.
 
 `impact::State.page` selects DSEG2 for a complete emit/tick and restores it on
 every return. Vehicle/context views remain resident outside that window. Lines
@@ -336,6 +352,12 @@ lines plus batches, including early and partially committed failures.
 
 Scene loading, queries and scenery ticks select the property/grid page. Grid
 insert/remove operations restore the incoming page on success and failure.
+Level loading resolves immutable class Tick descriptors in resident memory.
+The cache holds up to 32 classes in 64 bytes. Other slots and descriptors
+outside the packed word's range use the ordinary class table decoder.
+Large weapon records clear aligned 16-word spans with LCOPY from a resident
+zero line. Scalar writes cover the head and tail of a large record and all
+words of a small record. DWAIT completes line copies before publication.
 Single Fall/Bounce terrain calls borrow DSEG3 and restore the caller's stage;
 the four-contact car sampler keeps its existing grouped terrain binding.
 For an empty directory entry or a point outside the map, `ground::World::bind`
@@ -544,6 +566,14 @@ Progress uses the original forward-plane and hairpin tests, signed XZ metric,
 linked-point score correction and lap scaling. An unresolved next binding is
 an error only when the original query actually needs that binding. Outputs
 are committed on successful queries, including the original no-match result.
+
+For the authored progress route, the packer subdivides each root cell into
+32×32 tiles and certifies the ordered winner or a proven miss over the full
+tile. Each root stores a constant result or sixteen byte-sized outcomes
+indexed by packed four-bit codes. The table lives in a dedicated read-only
+DSEG3 page. A certified waypoint still uses the live current progress and
+the same score computation. Nearest, budget-limited and uncertified queries
+retain the ordered search.
 
 `Car` binds 44 bytes of player-route state and the shared 12-byte racer row.
 `cross` uses the published pre-movement position, commits checkpoint/passed
@@ -1283,3 +1313,140 @@ fixture: kind 3 places a peer mine using its current position, and kind 4 invoke
 the selected entity's Deactivate interface. Neither event supplies collision or
 simulation answers. The initial component image and mine order are empty; later
 records are checked against the original factory and class methods.
+
+## Recorded vehicle states
+
+`bench-tankracer-driving --scope recording --recording FILE --sample-stride N`
+accepts a raw or gzip TRR2 input. The reference replays every update, verifies
+all named diagnostics, then extracts selected player physics, damaged geometry,
+noise, RNG and impact-pool state. Current input is ENGLAND, vehicle 1, scene
+revision 5. Hidden, disabled and deformable-attached samples are reported separately.
+
+Each selected state starts an independent vehicle-core trajectory. It recomputes
+terrain queries, suspension, powertrain, ground response, attitude and body/track
+poses. Scene/tank response dispatch, enclosing race updates and the other seven
+cars retain their separate qualifications. These samples do not claim full-race
+lockstep. Ordinary tick controls and clamped physical dt are retained; short
+continuations repeat the selected physical control.
+
+Initial car fields, noise and RNG are restored before timing. The recorded path
+also restores live line/impact batches and damaged body vertices/normals from a
+separate initial-state asset. Post-update answers remain comparison-only.
+`contact-transaction` in the physics checker tests early sampling rejection,
+late effect-slot rejection and auxiliary-query rejection. Contact/spring/RNG
+state rolls back while already published external effect writes remain visible.
+
+## Whole-world frame qualification
+
+`bench-tankracer-driving --scope world --steps 1 --case 4` constructs ENGLAND
+and executes one complete ordered world frame. Both non-AI tanks, scene actors,
+shared effects, weapon dispatch and Stop/drain use the ordinary level runtime.
+The cold-start qualifier accepts a single frame; the other world cases retain
+their short coverage sequences. World asset generation selects world probes
+before running fixtures, so unrelated multi-frame probes do not constrain this
+qualification. Answers check vehicles, clock, scene ownership, geometry, effects
+and shared RNG after the update.
+
+The same options on `tankracer-replay` build the runtime without qualification
+assertions. `tankracer-driving-loop-profile --frame-setup` starts timing after
+the input row is installed and includes clock/camera preparation, ordered world
+updates and Stop/drain. Camera input reads and authored events are included;
+loading, result checks, rendering and presentation are outside. Without this
+option the existing update-only measurement boundary is retained. The report
+records its boundary, backend and artifact identity. The authored two-tank
+cold-start case advances the countdown by 1000 ms and uses a 100 ms physics step.
+
+Use `native ... --frame-setup --sim-start` with the profiler to benchmark a
+restored race state. It runs the instruction simulator to the first measured
+boundary, then resumes the cycle model from the architectural checkpoint and
+the same physical memory. The checkpoint requires a quiet GPU and display
+boundary. The cycle model starts with cold caches and records the source PC,
+segment registers, instruction count and memory digest. The per-frame report
+includes the lowest observed stack pointer in logical words.
+
+Use the instruction profiler with `--frame-setup --segments-only --call-graph`
+and pass the report to `tools/driving_call_graph.py ARTIFACT OUTPUT --replay LABEL PROFILE`.
+The graph joins linked callsites and replay counts with each body's instruction
+words, reserved stack frame and GPR/FPU spill areas. Cross-segment stubs are
+resolved to their destination bodies. Static edges include startup and branches
+outside the capture. Spill areas are allocator reservations measured in words.
+
+## Recorded race frame boundaries
+
+Set `TANKRACER_REFERENCE` to the Rust reference manifest and
+`TANKRACER_RECORDING` to a raw or gzip TRR2 file. Run
+`python tools/driving_assets.py --output DIRECTORY --recorded-frame SEQUENCE`
+from this application's directory to export a racing tick. The tool verifies
+the TRR2 diagnostics for the entire recording before publishing the frame JSON.
+It records the state before the frame, at the end of world dispatch and at the
+end of the Session tick. Each boundary includes all eight car IDs and racer
+slots, per-model physics profiles, ground contacts, damage, live scene state,
+weapon and effect pools, race clock and RNG. The data includes sparse pickup
+flight rows keyed by obstacle ID. The reference overlay records the source
+hashes and the hashes of the instrumented copies.
+
+The event trace retains the original dispatch order. An opponent path event
+identifies the branch after its visibility update. Each Tank event records
+the controls consumed at the Tank call, in scheduler order. The opponent
+decision boundary retains the controls for the next call. Shared random draws
+carry the source phase and are checked in order from the initial seed to the end
+seed. During replay, the recorded decisions supply inputs, while the simulation
+is responsible for physical and scene changes and their random calls.
+
+`tankracer-physics-check OUTPUT_DIRECTORY DIRECTORY/recorded-frame.json 600 recorded-rails`
+uses the same RCC core loader as the driving application. It restores the eight
+vehicle core rows in the instruction emulator and compares the far-driver
+position update and the loaded core/gun state.
+
+`bench-tankracer-driving --scope world --steps 1 --case 4 --race-frame DIRECTORY/recorded-frame.json`
+installs the recorded pre-update state and runs the ordinary ordered world
+update with all eight racers. The fixture loads the recorded weapon parameters
+and restores live projectiles, mines and explosions in the ordinary owner banks.
+Weapon creation uses the class assignments in the recorded method table.
+Broken pickups retain their resource slots, mutable geometry and face motion
+in the same owners used during an ordinary pickup update.
+The qualifier checks car cores, racer fields, inventory, race time, impact
+particles, shared RNG, scene membership, collider records, hit counts, mesh
+revisions and weapon rows around the update. The post-update check also reads
+the pickup flight rows and live fragment state.
+The world tests checkpoint crossing from each replayed opponent's updated
+base position before recalculating the route score. Replayed decisions
+supply controls, and the world advances checkpoints and lap records.
+The gate test keeps the three-axis distance rejection and evaluates only
+the two Q12 inverse rows used by the forward and width tests.
+Each recorded profile has 695 words, padded to 704. The level uses one
+aligned active profile filled at level load. The asset builder lists the cache
+lines that differ between cars or contain steering and grip fields written by
+the current car. LCOPY refreshes those lines when the selected row fits in one
+DSEG3 page. A page-crossing row uses the ordinary word reader. The copy
+completes before the previous DSEG3 mapping is restored.
+Qualify the completed frame in the instruction simulator before profiling its
+cycle cost.
+
+### Impact batch output
+
+A renderer can supply four resident rows of 16 words to the impact state.
+Word 0 is the native meshlet index, with 65535 marking an unused slot.
+Words 1–9 are the frozen row-major signed Q12 rotation. Words 10–15
+contain the current raw signed 32-bit contact position in X/Y/Z order,
+low word first, including the existing body offset for sprays.
+The row order matches the four gameplay impact slots.
+
+Each complete emission uses the first particle's existing random values for
+the template and roll. The four poses use 16 ms age intervals, clamped to
+the last pose until the original age exceeds 60 ms. Collision scatter uses
+the owner basis at emission. A partial allocation uses the ordinary line
+path. Slots 0 and 1 retain endpoint updates for their quad alias. Slots 2–99
+can retain the previously written display positions while the template owns
+their presentation. Allocation markers, colors, distances, cooldowns, ages,
+release timing and the shared RNG keep their existing update order.
+
+For an eight-car recording, add `--spark-qualification CLIP/spark-replay.json`
+to the single-frame qualifier. The clip is generated by `tools/spark_replay.py`
+from verified reference snapshots. It contains the birth, active ages and
+release of a directional spray. The qualifier compares the published meshlet
+and rotation exactly and bounds the raw center by intersecting the recorded
+line pool's quantization intervals. When a published batch retains ordinary
+display positions, only those positions in the expected image are taken from
+the before snapshot. Reused slots, pool markers, aliases and all other world
+fields keep the canonical comparison.

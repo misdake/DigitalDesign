@@ -12,6 +12,16 @@ pub struct Car {
     pub visible: bool,
     pub blast: Array<u16>,
     pub marker: Array<u16>,
+    pub effects: Array<u16>,
+    pub metadata: Array<u16>,
+    pub input: Array<u16>,
+    pub collision_profile: Array<u16>,
+    pub body_mesh: Array<u16>,
+    pub body_selection: Array<u16>,
+    pub turret_mesh: Array<u16>,
+    pub body_vertices: u16,
+    pub body_faces: u16,
+    pub body_page: u16,
     pub attitude: Array<u16>,
     pub suspension: Array<u16>,
     pub drive: Array<u16>,
@@ -47,6 +57,76 @@ fn copy(mut to: Array<u16>, from: Array<u16>, count: u16) {
     let mut i = 0u16;
     while i < count {
         to[i] = from[i];
+        i += 1;
+    }
+}
+fn core_at(data: Array<u16>, offset: u16) -> Array<u16> {
+    unsafe { data.as_ptr().add(offset as i16).as_u16_array() }
+}
+pub fn bind_core(state: Array<u16>, gun: Array<i16>, binding: Array<u16>, owner: u16) -> Car {
+    Car {
+        entity: fix32::zero(),
+        owner,
+        profile: owner,
+        slot: 0,
+        player: false,
+        visible: true,
+        blast: unsafe { Ptr::from_addr(0).as_u16_array() },
+        marker: unsafe { Ptr::from_addr(0).as_u16_array() },
+        effects: unsafe { Ptr::from_addr(0).as_u16_array() },
+        metadata: unsafe { Ptr::from_addr(0).as_u16_array() },
+        input: unsafe { Ptr::from_addr(0).as_u16_array() },
+        collision_profile: unsafe { Ptr::from_addr(0).as_u16_array() },
+        body_mesh: unsafe { Ptr::from_addr(0).as_u16_array() },
+        body_selection: unsafe { Ptr::from_addr(0).as_u16_array() },
+        turret_mesh: unsafe { Ptr::from_addr(0).as_u16_array() },
+        body_vertices: 0,
+        body_faces: 0,
+        body_page: 65535,
+        attitude: state,
+        suspension: core_at(state, 58),
+        drive: core_at(state, 146),
+        motion: core_at(state, 178),
+        boost: core_at(state, 210),
+        tracks: core_at(state, 218),
+        ground: ground::zero(),
+        articulation: Buf::new([0; 8]),
+        lean: Buf::new([0; 8]),
+        hull: Buf::new([0; 37]),
+        ready: false,
+        turret_z: fix32::zero(),
+        gun: gun,
+        gun_binding: binding,
+    }
+}
+pub fn load_core(car: &mut Car, init: Array<u16>, gun_words: u16) {
+    copy(car.attitude, init, 58);
+    copy(car.suspension, core_at(init, 58), 88);
+    copy(car.drive, core_at(init, 146), 32);
+    copy(car.motion, core_at(init, 178), 32);
+    copy(car.boost, core_at(init, 210), 8);
+    copy(car.tracks, core_at(init, 218), 48);
+    copy(
+        unsafe { view_of(&mut car.ground).as_ptr().as_u16_array() },
+        core_at(init, 266),
+        206,
+    );
+    copy(car.articulation.as_array(), core_at(init, 472), 8);
+    copy(car.lean.as_array(), core_at(init, 480), 8);
+    copy(car.hull.as_array(), core_at(init, 488), 24);
+    let mut hull = car.hull.as_array();
+    let mut i = 0u16;
+    while i < 12 {
+        hull[24 + i] = attitude::get(init, 256 + i).lo_bits();
+        i += 1;
+    }
+    hull[36u16] = attitude::get(init, 268).lo_bits();
+    car.ready = attitude::get(init, 269) != fix32::zero();
+    car.turret_z = attitude::get(init, 270);
+    let mut gun = car.gun;
+    i = 0;
+    while i < gun_words {
+        gun[i] = attitude::get(init, 271 + i).lo_bits() as i16;
         i += 1;
     }
 }
@@ -118,137 +198,194 @@ pub fn contact_and_power(
     c: &Config,
     world: &mut ground::World,
     f: Array<u16>,
+    events: Array<u16>,
+    surface: &mut deformation::Surface,
+) -> u16 {
+    if world.contact_geometry_proven
+        && (world.shield_page == 65535
+            || attitude::get(f, 2).lo_bits() & 255 < 2
+            || attitude::get(car.ground.effect.as_array(), 0) <= n(0))
+    {
+        return apply_contacts(car, c, world, f, events, surface);
+    }
+    contacts_with_undo(car, c, world, f, events, surface)
+}
+#[inline(never)]
+fn contacts_with_undo(
+    car: &mut Car,
+    c: &Config,
+    world: &mut ground::World,
+    f: Array<u16>,
+    events: Array<u16>,
+    surface: &mut deformation::Surface,
+) -> u16 {
+    // Update the authoritative rows directly. A bounded undo image retains the
+    // source's failure boundary without copying successful results back.
+    let undo: Buf<u16, 294> = Buf::new([0; 294]);
+    let backup = undo.as_array();
+    let saved = unsafe { view_of(&mut car.ground).as_ptr().as_u16_array() };
+    copy(backup, saved, 206);
+    copy(
+        unsafe { backup.as_ptr().add(206).as_u16_array() },
+        car.suspension,
+        88,
+    );
+    let seed = world.seed;
+    let status = apply_contacts(car, c, world, f, events, surface);
+    if status > 0 && status < 16 {
+        world.seed = seed;
+        copy(saved, backup, 206);
+        copy(
+            car.suspension,
+            unsafe { backup.as_ptr().add(206).as_u16_array() },
+            88,
+        );
+    }
+    status
+}
+fn apply_contacts(
+    car: &mut Car,
+    c: &Config,
+    world: &mut ground::World,
+    f: Array<u16>,
     mut events: Array<u16>,
     surface: &mut deformation::Surface,
 ) -> u16 {
-    // The original contact adapter commits sampling/response/RNG only on success.
-    let mut pending = ground::zero();
-    let saved = unsafe { view_of(&mut car.ground).as_ptr().as_u16_array() };
-    let candidate = unsafe { view_of(&mut pending).as_ptr().as_u16_array() };
-    copy(candidate, saved, 206);
-    attitude::put(
+    let pending = &mut car.ground;
+    fix32::store_words(
         pending.effect.as_array(),
-        4,
-        attitude::get(car.articulation.as_array(), 1),
+        8,
+        fix32::load_words(car.articulation.as_array(), 2),
     );
-    attitude::put(
+    fix32::store_words(
         pending.effect.as_array(),
-        5,
-        attitude::get(car.articulation.as_array(), 3),
+        10,
+        fix32::load_words(car.articulation.as_array(), 6),
     );
-    attitude::put(pending.effect.as_array(), 6, car.turret_z);
-    let response: Buf<u16, 88> = Buf::new([0; 88]);
-    let s = response.as_array();
-    copy(s, car.suspension, 88);
-    let environment: Buf<u16, 36> = Buf::new([0; 36]);
-    let e = environment.as_array();
-    copy(e, c.environment, 36);
-    let sample_env: Buf<u16, 20> = Buf::new([0; 20]);
-    let se = sample_env.as_array();
-    attitude::put(e, 0, attitude::get(f, 0));
-    attitude::put(e, 2, attitude::get(f, 2));
-    attitude::put(e, 5, attitude::get(car.motion, 9));
-    attitude::put(e, 6, attitude::get(car.motion, 11));
-    attitude::put(se, 0, attitude::get(f, 0));
-    attitude::put(se, 1, attitude::get(f, 26));
-    attitude::put(se, 2, attitude::get(f, 2));
-    attitude::put(se, 3, attitude::get(f, 29));
-    let local = unsafe { se.as_ptr().add(8).as_u16_array() };
-    copy(local, c.auxiliary, 12);
+    fix32::store_words(pending.effect.as_array(), 12, car.turret_z);
+    let s = car.suspension;
+    let dt = fix32::load_words(f, 0);
+    let sample_frame = ground::SampleFrame {
+        dt,
+        number: f[52u16],
+        player: fix32::load_words(f, 4),
+        force_surface: fix32::load_words(f, 58) != fix32::zero(),
+        auxiliary: c.auxiliary,
+    };
     let mut i = 0u16;
     while i < 4 {
-        pending.points[i].travel = attitude::get(s, i * 6 + 3);
+        pending.points[i].travel = fix32::load_words(s, (i * 6 + 3) * 2);
         i += 1;
     }
-    let before = world.seed;
-    let mut status = ground::sample(&mut pending, world, car.tracks, c.sampling, se, surface);
+    let mut status = ground::sample(
+        pending,
+        world,
+        car.tracks,
+        c.sampling,
+        &sample_frame,
+        surface,
+    );
     if status != 0 {
-        world.seed = before;
         return status;
     }
+    let mut contact_mask = 0u16;
     i = 0;
     while i < 4 {
-        attitude::put(s, i * 6, pending.points[i].kind);
-        attitude::put(s, i * 6 + 1, pending.points[i].gap);
+        let point = &pending.points[i];
+        vec2::store_words(s, i * 12, vec2::new(point.kind, point.gap));
+        if point.kind == fix32::zero() || point.kind == fix32::from_words(1, 0) {
+            contact_mask |= 1u16 << i;
+        }
         i += 1;
     }
     i = 0;
     while i < 2 {
-        attitude::put(s, 34 + i, pending.auxiliary[i].kind);
-        attitude::put(s, 36 + i, pending.auxiliary[i].cached);
+        fix32::store_words(s, (34 + i) * 2, pending.auxiliary[i].kind);
+        fix32::store_words(s, (36 + i) * 2, pending.auxiliary[i].cached);
         i += 1;
     }
-    attitude::put(s, 24, attitude::get(car.attitude, 21));
-    attitude::put(s, 25, attitude::get(car.attitude, 23));
-    attitude::put(s, 31, attitude::get(car.motion, 1));
-    attitude::put(s, 32, attitude::get(car.motion, 4));
-    suspension::prepare(s, c.spring, events);
-    let flags = suspension::conditions(e);
+    fix32::store_words(s, 48, fix32::load_words(car.attitude, 42));
+    fix32::store_words(s, 50, fix32::load_words(car.attitude, 46));
+    fix32::store_words(s, 62, fix32::load_words(car.motion, 2));
+    fix32::store_words(s, 64, fix32::load_words(car.motion, 8));
+    // Both computations use the original spring travel before response.
+    // The authored profiles duplicate the four load coefficients.
+    if fix32::load_words(c.sampling, 22) == fix32::load_words(c.spring, 34)
+        && fix32::load_words(c.sampling, 24) == fix32::load_words(c.spring, 36)
+        && fix32::load_words(c.sampling, 26) == fix32::load_words(c.spring, 38)
+        && fix32::load_words(c.sampling, 28) == fix32::load_words(c.spring, 40)
+    {
+        suspension::prepare_contacts(s, c.spring, events, contact_mask, pending.load);
+    } else {
+        suspension::prepare(s, c.spring, events);
+    }
+    let response = suspension::response(
+        c.spring,
+        c.environment,
+        f,
+        core_at(car.motion, 18),
+        pending.airborne != fix32::zero(),
+    );
+    let mut travel_sum = fix32::zero();
     i = 0;
     while i < 4 {
-        let force = suspension::force(s, c.spring, e, i, flags, events);
+        let force = suspension::force(s, &response, i, events);
         let side = i / 2;
-        if force <= n(0) && attitude::get(s, 36 + side) == n(0) {
-            status = ground::auxiliary(&mut pending, world, car.tracks, se, side);
+        if force <= fix32::zero() && fix32::load_words(s, (36 + side) * 2) == fix32::zero() {
+            status = ground::auxiliary(pending, world, car.tracks, &sample_frame, side);
             if status >= 2 {
-                world.seed = before;
                 return status;
             }
-            attitude::put(s, 34 + side, pending.auxiliary[side].kind);
-            attitude::put(s, 36 + side, n(1));
+            fix32::store_words(s, (34 + side) * 2, pending.auxiliary[side].kind);
+            fix32::store_words(s, (36 + side) * 2, fix32::from_words(1, 0));
             events[0u16] |= 1u16 << side;
         }
-        suspension::contact(
+        let travel = suspension::contact(
             s,
             i * 6,
             c.spring,
             force,
-            attitude::get(f, 0),
-            attitude::get(s, 34 + side),
+            &response,
+            fix32::load_words(s, (34 + side) * 2),
         );
-        attitude::put(s, 29, attitude::get(s, 29) + attitude::get(s, i * 6 + 3));
-        pending.points[i].travel = attitude::get(s, i * 6 + 3);
+        travel_sum = travel_sum + travel;
+        pending.points[i].travel = travel;
         i += 1;
     }
-    suspension::complete(s, e, events);
+    fix32::store_words(s, 58, travel_sum);
+    suspension::complete(s, dt, events);
     i = 0;
     while i < 2 {
-        pending.auxiliary[i].kind = attitude::get(s, 34 + i);
-        pending.auxiliary[i].cached = attitude::get(s, 36 + i);
+        pending.auxiliary[i].kind = fix32::load_words(s, (34 + i) * 2);
+        pending.auxiliary[i].cached = fix32::load_words(s, (36 + i) * 2);
         i += 1;
     }
-    copy(car.suspension, s, 88);
-    car.ground = pending;
-    attitude::put(
+    fix32::store_words(
         car.articulation.as_array(),
-        1,
-        attitude::get(car.ground.effect.as_array(), 4),
+        2,
+        fix32::load_words(car.ground.effect.as_array(), 8),
     );
-    attitude::put(
+    fix32::store_words(
         car.articulation.as_array(),
-        3,
-        attitude::get(car.ground.effect.as_array(), 5),
+        6,
+        fix32::load_words(car.ground.effect.as_array(), 10),
     );
-    car.turret_z = attitude::get(car.ground.effect.as_array(), 6);
-    attitude::put(car.attitude, 21, attitude::get(s, 24));
-    attitude::put(car.attitude, 23, attitude::get(s, 25));
-    attitude::put(car.motion, 1, attitude::get(s, 31));
-    attitude::put(car.motion, 4, attitude::get(s, 32));
-    i = 0;
-    while i < 3 {
-        attitude::put(car.attitude, 26 + i, attitude::get(s, 41 + i));
-        i += 1;
-    }
-    attitude::put(car.motion, 12, attitude::get(s, 29));
-    attitude::put(car.motion, 13, attitude::get(s, 28));
-    attitude::put(car.drive, 15, car.ground.load);
-    attitude::put(f, 5, car.ground.material0);
-    attitude::put(f, 6, car.ground.material1);
-    attitude::put(f, 15, car.ground.airborne);
+    car.turret_z = fix32::load_words(car.ground.effect.as_array(), 12);
+    fix32::store_words(car.attitude, 42, fix32::load_words(s, 48));
+    fix32::store_words(car.attitude, 46, fix32::load_words(s, 50));
+    fix32::store_words(car.motion, 2, fix32::load_words(s, 62));
+    fix32::store_words(car.motion, 8, fix32::load_words(s, 64));
+    vec3::store_words(car.attitude, 52, vec3::load_words(s, 82));
+    fix32::store_words(car.motion, 24, fix32::load_words(s, 58));
+    fix32::store_words(car.motion, 26, fix32::load_words(s, 56));
+    fix32::store_words(car.drive, 30, car.ground.load);
+    fix32::store_words(f, 10, car.ground.material0);
+    fix32::store_words(f, 12, car.ground.material1);
+    fix32::store_words(f, 30, car.ground.airborne);
     i = 0;
     while i < 4 {
-        attitude::put(f, 7 + i, car.ground.points[i].kind);
-        attitude::put(f, 11 + i, car.ground.points[i].y);
+        fix32::store_words(f, (7 + i) * 2, car.ground.points[i].kind);
+        fix32::store_words(f, (11 + i) * 2, car.ground.points[i].y);
         i += 1;
     }
     status = vehicle::power_stage(
@@ -257,7 +394,7 @@ pub fn contact_and_power(
         car.motion,
         c.drive,
         f,
-        attitude::get(car.suspension, 30),
+        fix32::load_words(car.suspension, 60),
     );
     if status != 0 {
         return 16 + status;
@@ -269,11 +406,8 @@ pub fn integrate_and_pose(car: &mut Car, c: &Config, f: Array<u16>) -> u16 {
     if !vehicle::attitude_stage(car.attitude, car.drive, c.attitude, f, c.sine, c.angle) {
         return 7;
     }
-    let tuning: Buf<u16, 14> = Buf::new([0; 14]);
-    let cfg = tuning.as_array();
-    copy(cfg, c.body, 12);
-    attitude::put(cfg, 6, attitude::get(f, 0));
-    let status = body::articulate(car.articulation.as_array(), cfg, car.gun, car.gun_binding);
+    let dt = attitude::get(f, 0);
+    let status = body::articulate(car.articulation.as_array(), c.body, car.gun, car.gun_binding, dt);
     if status != 0 {
         return 32 + status;
     }
@@ -281,7 +415,8 @@ pub fn integrate_and_pose(car: &mut Car, c: &Config, f: Array<u16>) -> u16 {
         body::lean(
             car.lean.as_array(),
             unsafe { car.drive.as_ptr().add(26).as_u16_array() },
-            cfg,
+            c.body,
+            dt,
         );
     }
     let status = tracks(car, c);
@@ -297,5 +432,5 @@ pub fn finish(car: &mut Car, f: Array<u16>) {
     let contacts = unsafe { car.ground.points.as_array().as_ptr().add(6).as_u16_array() };
     body::hull_points(car.hull.as_array(), current, previous, contacts, 17, 4);
     car.ready = true;
-    vehicle::finish_rates(car.motion, attitude::get(f, 0));
+    vehicle::finish_rates(core_at(car.motion, 24), attitude::get(f, 0));
 }

@@ -1,6 +1,6 @@
 //! Live collider geometry and ordered memberships shared by updates and queries.
 use crate::dsl_rt::*;
-use crate::{attitude, collision, lifecycle, object_query, ordered, spatial};
+use crate::{attitude, integer, lifecycle, object_query, ordered, spatial};
 pub const DYNAMIC_ROWS: u16 = 215;
 pub struct Runtime {
     pub ticks: lifecycle::Ticks,
@@ -25,18 +25,19 @@ pub struct World {
     pub grid: spatial::Grid,
     pub deformables: ordered::List,
 }
-fn transfer(world: &World, index: u16, data: Array<u16>, properties: bool, write: bool) -> bool {
+fn transfer(
+    world: &World,
+    index: u16,
+    data: Array<u16>,
+    first: u16,
+    count: u16,
+    write: bool,
+) -> bool {
     if index >= world.count {
         return false;
     }
-    let mut count = 60u16;
     let mut row = world.colliders;
-    let mut offset = index * 60;
-    if properties {
-        count = 16;
-        row = world.properties;
-        offset = index * 16;
-    }
+    let mut offset = 0u16;
     let mut saved = 0u16;
     let mut dynamic = false;
     if index >= world.fixed_count {
@@ -52,24 +53,18 @@ fn transfer(world: &World, index: u16, data: Array<u16>, properties: bool, write
             }
         }
         row = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
-        offset = local * 76;
-        if properties {
-            offset += 60;
-        }
-    }
-    let mut i = 0u16;
-    let mut destination = data;
-    let mut rows = row;
-    if write {
-        while i < count {
-            rows[offset + i] = data[i];
-            i += 1;
-        }
+        offset = local * 76 + first;
+    } else if first >= 60 {
+        row = world.properties;
+        offset = index * 16 + (first - 60);
     } else {
-        while i < count {
-            destination[i] = row[offset + i];
-            i += 1;
-        }
+        offset = index * 60 + first;
+    }
+    let words = unsafe { row.as_ptr().add(offset as i16).as_u16_array() };
+    if write {
+        copy_words(words, data, count);
+    } else {
+        copy_words(data, words, count);
     }
     if dynamic && read_dseg_page(3) != saved {
         unsafe {
@@ -78,17 +73,81 @@ fn transfer(world: &World, index: u16, data: Array<u16>, properties: bool, write
     }
     true
 }
+
+fn copy_words(mut destination: Array<u16>, source: Array<u16>, count: u16) {
+    let from = source.as_ptr().addr() & 16383;
+    let to = destination.as_ptr().addr() & 16383;
+    let mut i = 0u16;
+    // Distinct virtual windows can map the same page. Retain forward word
+    // copies when a destination can overwrite a later source word.
+    if count >= 8
+        && from <= 16384 - count
+        && to <= 16384 - count
+        && (to <= from || to - from >= count)
+    {
+        while count - i >= 8 {
+            vec4::store_words(destination, i, vec4::load_words(source, i));
+            i += 8;
+        }
+    }
+    while i < count {
+        destination[i] = source[i];
+        i += 1;
+    }
+}
 pub fn load_collider(world: &World, index: u16, out: Array<u16>) -> bool {
-    transfer(world, index, out, false, false)
+    transfer(world, index, out, 0, 60, false)
+}
+// Snapshot XYZ and the low radius word before switching to the spatial grid.
+pub fn load_collider_placement(world: &World, index: u16, mut out: Array<u16>) -> bool {
+    if index >= world.count {
+        return false;
+    }
+    let mut words = world.colliders;
+    let mut saved = world.dynamic_page;
+    let first = if index < world.fixed_count {
+        index * 60
+    } else {
+        let local = index - world.fixed_count;
+        if local >= world.dynamic_capacity || local >= DYNAMIC_ROWS {
+            return false;
+        }
+        saved = read_dseg_page(3);
+        if saved != world.dynamic_page {
+            unsafe { write_dseg_page(3, world.dynamic_page) };
+        }
+        words = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+        local * 76
+    };
+    vec3::store_words(out, 0, vec3::load_words(words, first + 2));
+    out[6u16] = words[first + 56];
+    if saved != world.dynamic_page {
+        unsafe { write_dseg_page(3, saved) };
+    }
+    true
 }
 pub fn store_collider(world: &World, index: u16, data: Array<u16>) -> bool {
-    transfer(world, index, data, false, true)
+    transfer(world, index, data, 0, 60, true)
+}
+// XYZ occupies words 2..8 of a collider. Position must stay mapped across the write.
+pub fn store_collider_position(world: &World, index: u16, position: Array<u16>) -> bool {
+    transfer(world, index, position, 2, 6, true)
+}
+pub fn reset_collider_orientation(world: &World, index: u16) -> bool {
+    // Both bases are contiguous. The external flag is in the collider tail.
+    let identity: Buf<u16, 36> = Buf::new([
+        4096, 0, 0, 0, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 0, 0, 0, 4096, 0,
+        4096, 0, 0, 0, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 0, 0, 0, 4096, 0,
+    ]);
+    let external: Buf<u16, 2> = Buf::new([1, 0]);
+    transfer(world, index, identity.as_array(), 8, 36, true)
+        && transfer(world, index, external.as_array(), 58, 2, true)
 }
 pub fn load_properties(world: &World, index: u16, out: Array<u16>) -> bool {
-    transfer(world, index, out, true, false)
+    transfer(world, index, out, 60, 16, false)
 }
 pub fn store_properties(world: &World, index: u16, data: Array<u16>) -> bool {
-    transfer(world, index, data, true, true)
+    transfer(world, index, data, 60, 16, true)
 }
 // Source order selects the first hit. Every candidate reads current geometry;
 // moving, rotating or removing an earlier object is visible to the next query.
@@ -102,17 +161,17 @@ pub fn query(world: &World, q: &object_query::Query, out: &mut object_query::Hit
     if !q.deformable {
         row = spatial::candidates(&world.grid, q.start);
     }
+    if row.count == 0 {
+        return 0;
+    }
     let delta: Buf<u16, 6> = Buf::new([0; 6]);
     let d = delta.as_array();
-    let mut i = 0u16;
-    while i < 3 {
-        attitude::put(d, i, attitude::get(q.end, i) - attitude::get(q.start, i));
-        i += 1;
-    }
-    let length = collision::distance(d);
+    let segment = vec3::load_words(q.end, 0) - vec3::load_words(q.start, 0);
+    vec3::store_words(d, 0, segment);
+    let length = integer::distance_xyz(segment.x(), segment.y(), segment.z());
     let mut collider = object_query::collider_zero();
     let raw = unsafe { view_of(&mut collider).as_ptr().as_u16_array() };
-    i = 0;
+    let mut i = 0u16;
     while i < row.count {
         let id = attitude::get(row.items, i);
         if id.hi_bits() != 0 || id.lo_bits() >= world.count {

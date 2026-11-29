@@ -19,10 +19,10 @@ fn p(v:Array<u16>,i:u16,x:fix32){attitude::put(v,i,x);}
 fn main(){
  let s=ptr(0x100);let meta=ptr(0x180);let controls=ptr(0x4000);let out=ptr(0x5000);
  let mut base=ptr(0x2000);if meta[3u16]!=0{base=ptr(0xc000);}
- let routes=player_route::Routes{header:base,points:at(base,0x100),count:meta[2u16],ranges:at(base,0x1000),items:at(base,0x1100)};
+ let routes=player_route::Routes{header:base,points:at(base,0x100),count:meta[2u16],ranges:at(base,0x1000),items:at(base,0x1100),packed_ranges:meta[6u16]!=0,hints:ptr(0),hint_page:65535};
  let ids=entities::State{row_words:6,header:ptr(0x1000),rows:ptr(0x100c),storage_capacity:512};
  let world=scene_world::World{colliders:ptr(0x8000),properties:ptr(0),count:meta[1u16],fixed_count:meta[4u16],dynamic_page:121,dynamic_capacity:meta[5u16],grid:spatial::Grid{page:65535,origin:ptr(0),shift_x:0,shift_z:0,items:ptr(0),ranges:ptr(0)},deformables:ordered::List{items:ptr(0),count:0,capacity:0}};
- let car=player_route::Car{route:s,race:at(s,22)};let result=at(s,46);let mut frame=0u16;
+ let car=player_route::Car{route:s,race:at(s,22),limit_laps:false};let result=at(s,46);let mut frame=0u16;
  unsafe{write_dseg_page(2,120);write_dseg_page(3,119);}
  while frame<meta[0u16]{
   let c=at(controls,frame*20);let op=g(c,0).lo_bits();let position=at(c,4);let mut status=fix32::zero();
@@ -48,8 +48,26 @@ fn main(){
     let mut instructions = 0u64;
     let mut minimum_stack = u16::MAX;
     let mut route_bytes = 0;
-    for index in 0..cases.len() * 3 {
-        let case = &cases[index / 3];
+    let mut packed_cases = 0;
+    for index in 0..cases.len() * 6 {
+        let case = &cases[index / 6];
+        let ranges = values(&case["ranges"]);
+        let items = values(&case["items"]);
+        let mut end = 0;
+        let packed = ranges.len() == 128
+            && ranges.chunks_exact(2).all(|pair| {
+                if usize::from(pair[0]) != end {
+                    return false;
+                }
+                end += usize::from(pair[1]);
+                end <= items.len() / 2
+            })
+            && end == items.len() / 2;
+        let use_packed = index % 6 >= 3;
+        if use_packed && !packed {
+            continue;
+        }
+        packed_cases += usize::from(use_packed);
         let mut cpu = CpuV3Sim::default();
         cpu.set_boot_window(&code.words);
         let memory = cpu.physical_memory_mut();
@@ -110,6 +128,7 @@ fn main(){
         memory[0x183] = u16::from(banked);
         memory[0x184] = fixed as u16;
         memory[0x185] = (count - fixed) as u16;
+        memory[0x186] = u16::from(use_packed);
         let route_image = memory[base..base + 0x1800].to_vec();
         for (frame, c) in controls.iter().enumerate() {
             assert_eq!(c.as_array().unwrap().len(), 10);
@@ -193,7 +212,7 @@ fn main(){
             return Err(format!("player-route case {index}: instruction bound").into());
         }
     }
-    let report = json!({"cases":cases.len()*3,"source_cases":cases.len(),"collider_storage_variants":3,"calls":calls,"checked_u16_values":checked,"maximum_integer_error":0,"instruction_steps":instructions,"code_bytes":code.total_code_words()*2,"maximum_stack_bytes":(0x8000-usize::from(minimum_stack))*2,"minimum_stack_word":minimum_stack,"route_metadata_bytes":route_bytes,"player_route_bytes":44,"racer_bytes":12,"clock_bytes":12,"scope":data["scope"],"backend":"instruction, live ENGLAND collider/identity/route views without GPU competition"});
+    let report = json!({"cases":cases.len()*3+packed_cases,"packed_range_cases":packed_cases,"source_cases":cases.len(),"collider_storage_variants":3,"calls":calls,"checked_u16_values":checked,"maximum_integer_error":0,"instruction_steps":instructions,"code_bytes":code.total_code_words()*2,"maximum_stack_bytes":(0x8000-usize::from(minimum_stack))*2,"minimum_stack_word":minimum_stack,"route_metadata_bytes":route_bytes,"player_route_bytes":44,"racer_bytes":12,"clock_bytes":12,"scope":data["scope"],"backend":"instruction, live ENGLAND collider/identity/route views without GPU competition"});
     fs::write(
         output.join("player-route-report.json"),
         serde_json::to_vec_pretty(&report)?,

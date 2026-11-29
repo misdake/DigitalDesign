@@ -1,6 +1,6 @@
 //! Moving-car sweeps in original racer-slot order, retaining local/world hits.
 use crate::dsl_rt::*;
-use crate::{attitude, collision, integer, object_query};
+use crate::{attitude, collision, driving, integer, object_query};
 pub struct Car {
     pub entity: fix32,
     pub present: bool,
@@ -16,10 +16,69 @@ pub struct Car {
 }
 pub struct Cars {
     pub records: Array<Car>,
+    // Gameplay borrows the authoritative cars. Detached fixtures keep records.
+    // An in-range live candidate borrows the vehicle effects bank for its
+    // collision state, then returns to the projectile's DSEG3 component.
+    pub live: Array<driving::Car>,
+    pub bounds: Array<u16>,
+    pub effects_page: u16,
     pub count: u16,
     pub slots: Array<u16>,
     pub present: bool,
 }
+impl Cars {
+    pub fn has(&self, id: u16) -> bool {
+        id < self.count && (self.live.as_ptr().addr() != 0 || self.records[id].present)
+    }
+
+    pub fn position(&self, id: u16) -> Array<u16> {
+        if self.live.as_ptr().addr() != 0 {
+            return at(self.live[id].motion, 18);
+        }
+        self.records[id].position
+    }
+
+    pub fn entity(&self, id: u16) -> fix32 {
+        if self.live.as_ptr().addr() != 0 {
+            return self.live[id].entity;
+        }
+        self.records[id].entity
+    }
+
+    pub fn row(&self, id: u16) -> Car {
+        if self.live.as_ptr().addr() == 0 {
+            return self.records[id];
+        }
+        let car = &self.live[id];
+        let bounds = at(self.bounds, car.profile * 14);
+        let previous = read_dseg_page(3);
+        if previous != self.effects_page {
+            unsafe {
+                write_dseg_page(3, self.effects_page);
+            }
+        }
+        let disabled = fix32::load_words(car.effects, 950) != fix32::zero();
+        if previous != self.effects_page {
+            unsafe {
+                write_dseg_page(3, previous);
+            }
+        }
+        Car {
+            entity: car.entity,
+            present: true,
+            disabled,
+            visible: car.visible,
+            ai_disabled: false,
+            position: at(car.motion, 18),
+            basis: car.attitude,
+            turret: car.effects,
+            velocity: car.motion,
+            bounds,
+            radius: g(bounds, 6),
+        }
+    }
+}
+
 pub struct Hit {
     pub vehicle: fix32,
     pub world: object_query::SegmentHit,
@@ -34,11 +93,8 @@ fn g(v: Array<u16>, i: u16) -> fix32 {
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
 }
-fn abs(v: fix32) -> fix32 {
-    if v < n(0) {
-        return -v;
-    }
-    v
+fn at(words: Array<u16>, off: u16) -> Array<u16> {
+    unsafe { words.as_ptr().add(off as i16).as_u16_array() }
 }
 pub fn zero() -> Hit {
     Hit {
@@ -59,32 +115,33 @@ pub fn find(cars: &Cars, entity: fix32) -> u16 {
     }
     let mut i = 0u16;
     while i < cars.count {
-        if cars.records[i].present && cars.records[i].entity == entity {
+        if cars.has(i) && cars.entity(i) == entity {
             return i;
         }
         i += 1;
     }
     65535
 }
-pub fn query(old: Array<u16>, current: Array<u16>, dt: fix32, car: &Car, out: &mut Hit) -> fix32 {
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
+struct Segment {
+    old: Array<u16>,
+    current: Array<u16>,
+    delta: Array<u16>,
+    length: fix32,
+}
+fn in_range(segment: &Segment, position: Array<u16>, radius: fix32) -> bool {
+    let old = segment.old;
+    let length = segment.length;
+    (g(position, 0) - g(old, 0)).abs() - length < radius
+        && (g(position, 2) - g(old, 2)).abs() - length < radius
+        && (g(position, 1) - g(old, 1)).abs() - length < radius
+}
+fn query(segment: &Segment, dt: fix32, car: &Car, out: &mut Hit) -> fix32 {
+    let old = segment.old;
+    let current = segment.current;
     let mut i = 0u16;
-    while i < 3 {
-        p(delta.as_array(), i, g(current, i) - g(old, i));
-        i += 1;
-    }
-    let length = collision::distance(delta.as_array());
-    i = 0;
-    while i < 3 {
-        if abs(g(car.position, i) - g(old, i)) - length >= car.radius {
-            return n(0);
-        }
-        i += 1;
-    }
     let a: Buf<u16, 6> = Buf::new([0; 6]);
     let b: Buf<u16, 6> = Buf::new([0; 6]);
     let relative: Buf<u16, 6> = Buf::new([0; 6]);
-    i = 0;
     while i < 3 {
         p(relative.as_array(), i, g(old, i) - g(car.position, i));
         i += 1;
@@ -145,13 +202,17 @@ pub fn query(old: Array<u16>, current: Array<u16>, dt: fix32, car: &Car, out: &m
     }
     let normal: Buf<u16, 6> = Buf::new([0; 6]);
     collision::transform(normal.as_array(), car.basis, hit.normal.as_array(), false);
-    collision::normalize(delta.as_array());
+    let normalized: Buf<u16, 6> = Buf::new([0; 6]);
+    p(normalized.as_array(), 0, g(segment.delta, 0));
+    p(normalized.as_array(), 1, g(segment.delta, 1));
+    p(normalized.as_array(), 2, g(segment.delta, 2));
+    collision::normalize(normalized.as_array());
     let mut dot = n(0);
     i = 0;
     while i < 3 {
         dot = dot
             + integer::trunc_shift(
-                fmul_lo32(g(delta.as_array(), i), g(normal.as_array(), i)),
+                fmul_lo32(g(normalized.as_array(), i), g(normal.as_array(), i)),
                 12,
             );
         i += 1;
@@ -191,6 +252,19 @@ pub fn cars(
     if !cars.present {
         return n(0);
     }
+    // Every candidate tests the same segment. Keep its length independent
+    // of hit normalization so the original slot order can reject any candidate.
+    let delta: Buf<u16, 6> = Buf::new([0; 6]);
+    let v = delta.as_array();
+    p(v, 0, g(current, 0) - g(old, 0));
+    p(v, 1, g(current, 1) - g(old, 1));
+    p(v, 2, g(current, 2) - g(old, 2));
+    let segment = Segment {
+        old,
+        current,
+        delta: v,
+        length: collision::distance(v),
+    };
     let mut slot = 0u16;
     while slot < 9 {
         let id = cars.slots[slot];
@@ -198,15 +272,35 @@ pub fn cars(
             slot += 1;
             continue;
         }
-        if id >= cars.count || !cars.records[id].present {
-            return n(-4);
+        let mut status = fix32::zero();
+        if cars.live.as_ptr().addr() != 0 {
+            if id >= cars.count {
+                return n(-4);
+            }
+            let car = &cars.live[id];
+            if !(has_owner && car.entity == owner) {
+                let position = at(car.motion, 18);
+                let bounds = at(cars.bounds, car.profile * 14);
+                let radius = g(bounds, 6);
+                if in_range(&segment, position, radius) {
+                    let row = cars.row(id);
+                    if !row.disabled {
+                        status = query(&segment, frame.dt, &row, &mut frame.hit[0u16]);
+                    }
+                }
+            }
+        } else {
+            if !cars.has(id) {
+                return n(-4);
+            }
+            let car = &cars.records[id];
+            if !(has_owner && car.entity == owner)
+                && !car.disabled
+                && in_range(&segment, car.position, car.radius)
+            {
+                status = query(&segment, frame.dt, car, &mut frame.hit[0u16]);
+            }
         }
-        let car = &cars.records[id];
-        if (has_owner && car.entity == owner) || car.disabled {
-            slot += 1;
-            continue;
-        }
-        let status = query(old, current, frame.dt, car, &mut frame.hit[0u16]);
         if status != n(0) {
             if status == n(1) {
                 frame.hit[0u16].vehicle = fix32::from_words(id, 0);

@@ -22,16 +22,22 @@ pub fn fields(world: &SinglePlayer) -> Vec<u16> {
     out
 }
 pub fn capture(world: &SinglePlayer) -> Vec<u16> {
+    capture_for(world, [0, 1])
+}
+pub fn capture_for(world: &SinglePlayer, owners: [usize; 2]) -> Vec<u16> {
+    let cars = owners.map(|i| world.vehicles.entries[i].as_ref().unwrap());
     let mut out = vec![0u16; 2];
-    out.extend(fields(world));
-    for car in world.vehicles.entries[..2].iter().flatten() {
+    for car in cars {
+        out.extend(car_fields(car));
+    }
+    for car in cars {
         ints(&mut out, [car.inventory.weapon as i32]);
         out.extend([u16::from(car.inventory.ammo), 0]);
     }
     assert_eq!(out.len(), 70);
     super::projectile_snapshot::flight(&mut out, &world.objects.components.projectiles.flight);
     assert_eq!(out.len(), 124);
-    for car in world.vehicles.entries[..2].iter().flatten() {
+    for car in cars {
         out.extend([
             u16::from(car.horn_down),
             u16::from(car.horn_latched),
@@ -73,7 +79,7 @@ pub fn capture(world: &SinglePlayer) -> Vec<u16> {
         ],
     );
     assert_eq!(out.len(), 677);
-    for car in world.vehicles.entries[..2].iter().flatten() {
+    for car in cars {
         out.extend(car.hit_counts.into_iter().flatten().map(u16::from));
         for part in [
             tankracer_assets::config::Part::Body,
@@ -93,7 +99,7 @@ pub fn capture(world: &SinglePlayer) -> Vec<u16> {
         );
     }
     assert_eq!(out.len(), 725);
-    for car in world.vehicles.entries[..2].iter().flatten() {
+    for car in cars {
         if let Some(part) = &car.model.parts[tankracer_assets::config::Part::Turret.slot()] {
             let geometry = part.geometry();
             out.extend(geometry.vertices.iter().flatten().map(|v| *v as u16));
@@ -277,6 +283,38 @@ fn capture_flocks(out: &mut Vec<u16>, world: &SinglePlayer) {
     }
     assert_eq!(out.len() - start, 1188);
 }
+pub fn projectile_parameters(world: &SinglePlayer) -> Vec<u16> {
+    let p = world.objects.components.projectiles.resources.unwrap();
+    let mut out = Vec::with_capacity(61);
+    ints(&mut out, p.tuning.gravity);
+    ints(&mut out, p.tuning.speed);
+    ints(&mut out, p.tuning.elevation);
+    ints(&mut out, p.tuning.snap);
+    ints(&mut out, [p.tuning.homing_speed, p.tuning.seek_time, p.tuning.max_steer]);
+    ints(&mut out, p.main.map(|v| v as i32));
+    ints(&mut out, p.trail.map(|v| v as i32));
+    ints(&mut out, p.homing_tail);
+    out.push(p.cup as u16);
+    assert_eq!(out.len(), 61);
+    out
+}
+
+pub fn explosion_parameters(world: &SinglePlayer) -> Vec<u16> {
+    let components = &world.objects.components;
+    let e = components.explosion_resources;
+    let mut out = Vec::with_capacity(44);
+    ints(&mut out, [components.explosion_class.unwrap().0 as i32]);
+    ints(&mut out, [e.main as i32, e.smoke as i32, i32::from(e.small), e.damping as i32, i32::from(e.map_fog)]);
+    ints(&mut out, world.camera_basis.0);
+    let m = components.blasts.materials;
+    ints(&mut out, [i32::from(m.is_some()), m.map_or(0, |v| v.band as i32)]);
+    ints(&mut out, m.map_or([0; 3], |v| v.ring).map(|v| v as i32));
+    let crater = components.projectiles.resources.unwrap().crater;
+    ints(&mut out, [crater as i32, components.stamp_units]);
+    assert_eq!(out.len(), 44);
+    out
+}
+
 pub fn context(world: &SinglePlayer) -> Vec<u16> {
     let mut out = vec![0u16; 60];
     let c = &world.objects.components;
@@ -359,25 +397,7 @@ pub fn context(world: &SinglePlayer) -> Vec<u16> {
     section(&mut out, 6, &rcc_lifecycle_probe::lap_bindings(world));
     section(&mut out, 7, &rcc_lifecycle_probe::lap_backups(world));
     let p = c.projectiles.resources.unwrap();
-    data.clear();
-    ints(&mut data, p.tuning.gravity);
-    ints(&mut data, p.tuning.speed);
-    ints(&mut data, p.tuning.elevation);
-    ints(&mut data, p.tuning.snap);
-    ints(
-        &mut data,
-        [
-            p.tuning.homing_speed,
-            p.tuning.seek_time,
-            p.tuning.max_steer,
-        ],
-    );
-    ints(&mut data, p.main.map(|v| v as i32));
-    ints(&mut data, p.trail.map(|v| v as i32));
-    ints(&mut data, p.homing_tail);
-    data.push(p.cup as u16);
-    assert_eq!(data.len(), 61);
-    section(&mut out, 8, &data);
+    section(&mut out, 8, &projectile_parameters(world));
     out[40] = p.homing_mesh.index() as u16;
     out[41] = (p.homing_mesh.index() >> 16) as u16;
     let m = c.mines.resources.unwrap();
@@ -412,28 +432,7 @@ pub fn context(world: &SinglePlayer) -> Vec<u16> {
     section(&mut out, 13, &data);
     data = blasts(world);
     section(&mut out, 14, &data);
-    data.clear();
-    ints(&mut data, [c.explosion_class.unwrap().0 as i32]);
-    let e = c.explosion_resources;
-    ints(
-        &mut data,
-        [
-            e.main as i32,
-            e.smoke as i32,
-            i32::from(e.small),
-            e.damping as i32,
-            i32::from(e.map_fog),
-        ],
-    );
-    ints(&mut data, world.camera_basis.0);
-    let m = c.blasts.materials;
-    ints(
-        &mut data,
-        [i32::from(m.is_some()), m.map_or(0, |v| v.band as i32)],
-    );
-    ints(&mut data, m.map_or([0; 3], |v| v.ring).map(|v| v as i32));
-    ints(&mut data, [p.crater as i32, c.stamp_units]);
-    assert_eq!(data.len(), 44);
+    data = explosion_parameters(world);
     let hit = c.projectiles.shell_hit;
     for gain in [
         hit.player_turn,

@@ -221,6 +221,8 @@ pub fn restore(
     let env = vehicle_pose::Environment {
         timer: g(car.temporary_timer, 0).lo_bits(),
         values: car.environment,
+        recoil: g(car.environment, 6),
+        pitch: g(car.environment, 7),
     };
     let status = vehicle_pose::update(
         &car.pose,

@@ -1,5 +1,5 @@
 //! Query ordering, output transactions and page ownership through the actual RCC kernel.
-use cpu_v3::{CpuV3Sim, StepOutcome, rcc_backend};
+use cpu_v3::{rcc_backend, CpuV3Sim, StepOutcome};
 use rcc::frontend::{compile_program_named_checked, rustc_check::RustcCheck};
 use std::path::Path;
 
@@ -16,16 +16,37 @@ fn terrain_queries_preserve_order_errors_and_mapping() {
         &mut |name| {
             let name = name.rsplit('/').next().unwrap();
             if name == "trig_lookup" {
-                return Ok("use crate::dsl_rt::*;pub fn index(table:Array<i16>,at:u16)->fix32{halt(0x7cfe);}".to_owned());
+                return Ok(r#"use crate::dsl_rt::*;
+                    pub fn index(_table: Array<i16>, _at: u16) -> fix32 { halt(0x7cfe); }
+                    pub fn pair(_table: Array<i16>, _a: u16, _b: u16) -> fix32 { halt(0x7cfe); }
+                    pub fn steep_angle_limit(_table: Array<i16>) -> u16 { 0 }
+                "#
+                .to_owned());
             }
-            let path =
-                if ["damage","terrain","body","integer","sampling","ground","random","deformation","object_query","collision","driving","attitude","suspension","drive","vehicle"].contains(&name)
-                {
-                    root.join("applications/tankracer/rcc")
-                        .join(format!("{name}.rs"))
-                } else {
-                    root.join("rcc").join(format!("{name}.rs"))
-                };
+            let path = if [
+                "damage",
+                "terrain",
+                "body",
+                "integer",
+                "sampling",
+                "ground",
+                "random",
+                "deformation",
+                "object_query",
+                "collision",
+                "driving",
+                "attitude",
+                "suspension",
+                "drive",
+                "vehicle",
+            ]
+            .contains(&name)
+            {
+                root.join("applications/tankracer/rcc")
+                    .join(format!("{name}.rs"))
+            } else {
+                root.join("rcc").join(format!("{name}.rs"))
+            };
             std::fs::read_to_string(path).map_err(|e| e.to_string())
         },
     )
@@ -126,42 +147,42 @@ fn primary_branches(asset:AssetBytes){
  let tracks:Buf<u16,48>=Buf::new([4096,0,0,0,0,0,0,0,4096,0,0,0,0,0,0,0,4096,0,0,0,0,0,0,0,4096,0,0,0,0,0,0,0,4096,0,0,0,0,0,0,0,4096,0,0,0,0,0,0,0]);
  let config:Buf<u16,30>=Buf::new([0;30]);let mut c=config.as_array();c[2u16]=1;c[20u16]=3;
  sampling::put(c,11,n(100));sampling::put(c,12,n(2));sampling::put(c,13,n(5));sampling::put(c,14,n(1));
- let env:Buf<u16,20>=Buf::new([33,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);let e=env.as_array();
+ let mut e=ground::SampleFrame{dt:n(33),number:1,player:n(1),force_surface:false,auxiliary:c};
  let records:Buf<deformation::Record,1>=Buf::new([deformation::record_zero()]);
  let mut surface=deformation::disabled(c,records.as_array());
  let mut state=ground::zero();i=0;
  while i<4{state.points[i].local_x=n(8);state.points[i].local_y=n(4795);state.points[i].local_z=n(8);state.points[i].travel=n(10);i+=1;}
  let mut data=unsafe{Ptr::from_addr(0xc000).as_u16_array()};data[39u16]=1;
  let seed=world.seed;
- assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,e,&mut surface)==0);
+ assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,&e,&mut surface)==0);
  assert!(world.seed==seed && state.load==n(1108) && state.material0==n(1));
  assert!(state.points[0u16].gap==n(0) && state.points[0u16].raw_height==n(4792));
  assert!(state.special==n(4) && state.flagged==n(4) && state.has_extra==n(1));
  let origin:Buf<u16,6>=Buf::new([0;6]);let edges:Buf<u16,8>=Buf::new([55536,65535,10000,0,55536,65535,10000,0]);let mesh:Buf<i16,3>=Buf::new([0,10,0]);
  surface.origin=origin.as_array();surface.basis=tracks.as_array();surface.bounds=edges.as_array();surface.edges=edges.as_array();surface.cap=fix32::from_words(0,1);surface.vertices=mesh.as_array();surface.vertex_count=1;surface.record_count=1;surface.attached=true;surface.enabled=true;
- assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,e,&mut surface)==0);
+ assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,&e,&mut surface)==0);
  assert!(state.points[0u16].gap==n(-80) && state.points[0u16].raw_height==n(4792) && state.points[0u16].kind==n(0));
  assert!(world.seed==seed && surface.dirty==1 && records[0u16].state==n(2));
  surface.enabled=false;
- let effect=state.effect.as_array();sampling::put(effect,0,n(1));sampling::put(effect,1,n(20));sampling::put(effect,2,n(1));sampling::put(effect,4,n(300));sampling::put(effect,5,n(1800));sampling::put(effect,6,n(77));sampling::put(e,1,n(4));
- assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,e,&mut surface)==0);
+ let effect=state.effect.as_array();sampling::put(effect,0,n(1));sampling::put(effect,1,n(20));sampling::put(effect,2,n(1));sampling::put(effect,4,n(300));sampling::put(effect,5,n(1800));sampling::put(effect,6,n(77));e.number=4;
+ assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,&e,&mut surface)==0);
  assert!(world.seed==random::next(seed) && state.points[0u16].gap==n(-9));
  assert!(sampling::raw(effect,0)==n(-32) && sampling::raw(effect,2)==n(0));
  assert!(sampling::raw(effect,4)==n(200) && sampling::raw(effect,5)==n(900));
  assert!(sampling::raw(effect,6)==n(20) && state.clear_slot==n(1));
  let expired=world.seed;
- assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,e,&mut surface)==0);
+ assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,&e,&mut surface)==0);
  assert!(world.seed==expired && state.clear_slot==n(-1) && state.points[0u16].gap==n(0));
  data[39u16]=99;
- assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,e,&mut surface)==5 && state.load==n(0) && world.seed==expired);
+ assert!(ground::sample(&mut state,&mut world,tracks.as_array(),c,&e,&mut surface)==5 && state.load==n(0) && world.seed==expired);
  data[39u16]=1;
- let t=tracks.as_array();sampling::put(t,9,fix32::from_words(0,32768));sampling::put(t,21,fix32::from_words(0,32768));sampling::put(e,3,n(1));
- assert!(ground::sample(&mut state,&mut world,t,c,e,&mut surface)==0);
+ let t=tracks.as_array();sampling::put(t,9,fix32::from_words(0,32768));sampling::put(t,21,fix32::from_words(0,32768));e.force_surface=true;
+ assert!(ground::sample(&mut state,&mut world,t,c,&e,&mut surface)==0);
  assert!(state.points[0u16].kind==n(3) && state.points[0u16].raw_height==n(4792));
  assert!(state.points[0u16].surface==n(0) && state.points[0u16].gap==state.points[0u16].previous_gap);
  assert!(world.seed==expired && state.load==n(0));
  sampling::put(t,9,n(0));sampling::put(t,21,n(0));data[160u16]=65535;
- assert!(ground::sample(&mut state,&mut world,t,c,e,&mut surface)==0 && state.points[0u16].kind==n(4));
+ assert!(ground::sample(&mut state,&mut world,t,c,&e,&mut surface)==0 && state.points[0u16].kind==n(4));
  assert!(state.points[0u16].ny==n(4096));
  data[160u16]=1;data[39u16]=77;world.terrain.finish();
 }
@@ -175,7 +196,8 @@ fn rollback_branches(asset:AssetBytes){
  sampling::put(aux.as_array(),0,fix32::from_words(0,4));sampling::put(f.as_array(),0,n(33));sampling::put(f.as_array(),26,n(4));sampling::put(f.as_array(),27,n(1));
  sampling::put(dc.as_array(),47,n(1000));sampling::put(dc.as_array(),258,n(9000));sampling::put(dc.as_array(),259,n(1));
  sampling::put(a.as_array(),21,n(456));sampling::put(m.as_array(),4,n(777));sampling::put(s.as_array(),0,n(99));
- let mut car=driving::Car{entity:n(0),owner:0,profile:0,slot:0,player:true,visible:true,blast:unsafe{Ptr::from_addr(0).as_u16_array()},marker:unsafe{Ptr::from_addr(0).as_u16_array()},attitude:a.as_array(),suspension:s.as_array(),drive:d.as_array(),motion:m.as_array(),boost:b.as_array(),tracks:tracks.as_array(),ground:ground::zero(),articulation:Buf::new([0;8]),lean:Buf::new([0;8]),hull:Buf::new([0;37]),ready:false,turret_z:n(0),gun:unsafe{tracks.as_ptr().as_i16_array()},gun_binding:tracks.as_array()};
+ let mut car=driving::bind_core(a.as_array(),unsafe{tracks.as_ptr().as_i16_array()},tracks.as_array(),0);
+ car.player=true;car.suspension=s.as_array();car.drive=d.as_array();car.motion=m.as_array();car.boost=b.as_array();car.tracks=tracks.as_array();
  let mut i=0u16;while i<4 {car.ground.points[i].local_x=n(8);car.ground.points[i].local_y=n(4792);car.ground.points[i].local_z=n(8);car.ground.points[i].kind=n(55);i+=1;}
  sampling::put(car.ground.effect.as_array(),0,n(1));
  let config=driving::Config{spring:sc.as_array(),drive:dc.as_array(),attitude:cfg.as_array(),pose:cfg.as_array(),sampling:cfg.as_array(),auxiliary:aux.as_array(),environment:cfg.as_array(),body:cfg.as_array(),sine:unsafe{cfg.as_array().as_ptr().as_i16_array()},angle:unsafe{cfg.as_array().as_ptr().as_i16_array()}};

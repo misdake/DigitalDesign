@@ -117,7 +117,6 @@ pub fn cell(start: Array<u16>, origin: Array<u16>, shift_x: u16, shift_z: u16) -
 // 0 miss, 1 crossing, 2 inside, 3 arithmetic. A miss may publish point.
 pub fn segment_box(a: Array<u16>, b: Array<u16>, bounds: Array<u16>, out: &mut SegmentHit) -> u16 {
     let raw: Buf<u16, 6> = Buf::new([0; 6]);
-    let direction: Buf<u16, 6> = Buf::new([0; 6]);
     let sides: Buf<u16, 3> = Buf::new([2; 3]);
     let mut side = sides.as_array();
     let candidate: Buf<u16, 6> = Buf::new([0; 6]);
@@ -125,7 +124,6 @@ pub fn segment_box(a: Array<u16>, b: Array<u16>, bounds: Array<u16>, out: &mut S
     let mut i = 0u16;
     while i < 3 {
         p(raw.as_array(), i, g(b, i) - g(a, i));
-        p(direction.as_array(), i, g(raw.as_array(), i));
         if g(a, i) < g(bounds, i) {
             side[i] = 1;
             p(candidate.as_array(), i, g(bounds, i));
@@ -137,11 +135,14 @@ pub fn segment_box(a: Array<u16>, b: Array<u16>, bounds: Array<u16>, out: &mut S
         }
         i += 1;
     }
-    collision::normalize(direction.as_array());
     if inside {
         copy(out.point.as_array(), a);
         return 2;
     }
+    let direction: Buf<u16, 6> = Buf::new([0; 6]);
+    let motion = vec3::load_words(raw.as_array(), 0);
+    vec3::store_words(direction.as_array(), 0, motion);
+    collision::normalize(direction.as_array());
     let distances: Buf<u16, 6> = Buf::new([61440, 65535, 61440, 65535, 61440, 65535]);
     let d = distances.as_array();
     i = 0;
@@ -290,101 +291,130 @@ pub fn obstacle_candidate(
     delta: Array<u16>,
     length: fix32,
 ) -> u16 {
-    let mut i = 0u16;
-    let radius = fmul_lo32(object.radius + n(96), n(16));
-    let mut broad = true;
-    i = 0;
-    while i < 3 {
-        if abs(g(object.position.as_array(), i) - g(q.start, i)) - length >= radius {
-            broad = false;
-        }
-        i += 1;
+    if !q.deformable && object.entity == q.self_entity {
+        return 0;
     }
-    if broad && (q.deformable || object.entity != q.self_entity) {
-        let a: Buf<u16, 6> = Buf::new([0; 6]);
-        let b: Buf<u16, 6> = Buf::new([0; 6]);
-        relative(a.as_array(), q.start, object, q.deformable);
-        relative(b.as_array(), q.end, object, q.deformable);
-        let mut hit = segment_zero();
-        let mut code = segment_box(
-            a.as_array(),
-            b.as_array(),
-            object.bounds.as_array(),
-            &mut hit,
-        );
-        if code == 3 {
-            return 3;
+    let radius = fmul_lo32(
+        object.radius + fix32::from_words(96, 0),
+        fix32::from_words(16, 0),
+    );
+    let from = object.position.as_array();
+    let start = q.start;
+    if (fix32::load_words(from, 0) - fix32::load_words(start, 0)).abs() - length >= radius
+        || (fix32::load_words(from, 4) - fix32::load_words(start, 4)).abs() - length >= radius
+        || (fix32::load_words(from, 2) - fix32::load_words(start, 2)).abs() - length >= radius
+    {
+        return 0;
+    }
+    obstacle_hit(object, index, q, out, delta, radius)
+}
+
+// Only nearby candidates need the clipping and reverse-ray scratch.
+#[inline(never)]
+fn obstacle_hit(
+    object: &Collider,
+    index: u16,
+    q: &Query,
+    out: &mut Hit,
+    delta: Array<u16>,
+    radius: fix32,
+) -> u16 {
+    let a: Buf<u16, 6> = Buf::new([0; 6]);
+    let b: Buf<u16, 6> = Buf::new([0; 6]);
+    relative(a.as_array(), q.start, object, q.deformable);
+    relative(b.as_array(), q.end, object, q.deformable);
+    let mut hit = segment_zero();
+    let mut code = segment_box(
+        a.as_array(),
+        b.as_array(),
+        object.bounds.as_array(),
+        &mut hit,
+    );
+    if code == 3 {
+        return 3;
+    }
+    if !q.deformable && code == 2 {
+        let mut i = 0u16;
+        let direction: Buf<u16, 6> = Buf::new([0; 6]);
+        while i < 3 {
+            p(
+                direction.as_array(),
+                i,
+                g(b.as_array(), i) - g(a.as_array(), i),
+            );
+            i += 1;
         }
-        if !q.deformable && code == 2 {
-            let direction: Buf<u16, 6> = Buf::new([0; 6]);
+        if collision::distance(direction.as_array()) > n(0) {
+            collision::normalize(direction.as_array());
             i = 0;
             while i < 3 {
                 p(
-                    direction.as_array(),
+                    b.as_array(),
                     i,
-                    g(b.as_array(), i) - g(a.as_array(), i),
+                    g(a.as_array(), i)
+                        - fmul_lo32(g(direction.as_array(), i), integer::sar(radius, 11)),
                 );
                 i += 1;
             }
-            if collision::distance(direction.as_array()) > n(0) {
-                collision::normalize(direction.as_array());
-                i = 0;
-                while i < 3 {
-                    p(
-                        b.as_array(),
-                        i,
-                        g(a.as_array(), i)
-                            - fmul_lo32(g(direction.as_array(), i), integer::sar(radius, 11)),
-                    );
-                    i += 1;
-                }
-                code = segment_box(
-                    b.as_array(),
-                    a.as_array(),
-                    object.bounds.as_array(),
-                    &mut hit,
-                );
-                if code == 3 {
-                    return 3;
-                }
-            }
-        }
-        if q.deformable && code != 0 {
-            if code == 2 {
-                copy(hit.normal.as_array(), a.as_array());
-                collision::normalize(hit.normal.as_array());
-            }
-            set(out, index, object.entity, code);
-            copy(out.point.as_array(), hit.point.as_array());
-            copy(out.normal.as_array(), hit.normal.as_array());
-            return 1;
-        }
-        if !q.deformable
-            && code == 1
-            && world_hit(
+            code = segment_box(
+                b.as_array(),
+                a.as_array(),
+                object.bounds.as_array(),
                 &mut hit,
-                object.basis.as_array(),
-                object.position.as_array(),
-                delta,
-            )
-        {
-            set(out, index, object.entity, code);
-            copy(out.point.as_array(), hit.point.as_array());
-            copy(out.normal.as_array(), hit.normal.as_array());
-            return 1;
+            );
+            if code == 3 {
+                return 3;
+            }
         }
+    }
+    if q.deformable && code != 0 {
+        if code == 2 {
+            copy(hit.normal.as_array(), a.as_array());
+            collision::normalize(hit.normal.as_array());
+        }
+        set(out, index, object.entity, code);
+        copy(out.point.as_array(), hit.point.as_array());
+        copy(out.normal.as_array(), hit.normal.as_array());
+        return 1;
+    }
+    if !q.deformable
+        && code == 1
+        && world_hit(
+            &mut hit,
+            object.basis.as_array(),
+            object.position.as_array(),
+            delta,
+        )
+    {
+        set(out, index, object.entity, code);
+        copy(out.point.as_array(), hit.point.as_array());
+        copy(out.normal.as_array(), hit.normal.as_array());
+        return 1;
     }
     0
 }
 
 pub fn contains(tank: &Tank, point: Array<u16>) -> bool {
-    let local: Buf<u16, 6> = Buf::new([0; 6]);
-    relative(local.as_array(), point, &tank.collider, false);
-    let b = tank.overlap_bounds.as_array();
-    g(local.as_array(), 0) > g(b, 0)
-        && g(local.as_array(), 0) < g(b, 3)
-        && g(local.as_array(), 2) > g(b, 2)
-        && g(local.as_array(), 2) < g(b, 5)
+    let collider = &tank.collider;
+    let position = collider.position.as_array();
+    let matrix = collider.basis.as_array();
+    let bounds = tank.overlap_bounds.as_array();
+    let x = fix32::load_words(point, 0) - fix32::load_words(position, 0);
+    let y = fix32::load_words(point, 2) - fix32::load_words(position, 2);
+    let z = fix32::load_words(point, 4) - fix32::load_words(position, 4);
+    let q12 = fix32::from_words(16, 0);
+    let local_x = (fmul_lo32(fix32::load_words(matrix, 0), x)
+        + fmul_lo32(fix32::load_words(matrix, 2), y)
+        + fmul_lo32(fix32::load_words(matrix, 4), z))
+        * q12;
+    if local_x <= fix32::load_words(bounds, 0) || local_x >= fix32::load_words(bounds, 6) {
+        return false;
+    }
+    let local_z = (fmul_lo32(fix32::load_words(matrix, 12), x)
+        + fmul_lo32(fix32::load_words(matrix, 14), y)
+        + fmul_lo32(fix32::load_words(matrix, 16), z))
+        * q12;
+    local_z > fix32::load_words(bounds, 4) && local_z < fix32::load_words(bounds, 10)
 }
 pub fn overlap(a: &Tank, b: &Tank) -> bool {
     let mut i = 0u16;

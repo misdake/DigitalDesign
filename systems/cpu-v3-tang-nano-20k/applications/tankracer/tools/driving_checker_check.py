@@ -30,7 +30,8 @@ def main():
         ('second-car-cache-boundary', 'frames-0.bin', 60 + 3566 + 64, 0x8000 + 3566 + 64),
         ('seed-final-partial-block', 'frames-0.bin', 60 + values * 2 + 1, 0x7f05),
     ]
-    files = json.loads((assets / 'assets.json').read_text())['resources']
+    metadata = json.loads((assets / 'assets.json').read_text())
+    files = metadata['resources']
     if args.complete:
         complete=[r['file'] for r in files if re.fullmatch(r'complete-\d+\.bin',r['file'])]
         complete.sort(key=lambda name:int(name[9:-4]))
@@ -53,7 +54,7 @@ def main():
         if prefixes and cases[int(name[9:-4])]['name']=='complete-prepare':
             prefix='prefix-'+name[9:]
             mutations.append(('complete-expired-temporary',prefix,8,0x8000+8))
-    else:
+    elif metadata.get('qualification_scope') != 'recording':
         surfaces = [r['file'] for r in files if re.fullmatch(r'surfaces-\d+\.bin', r['file'])]
         surfaces.sort(key=lambda name: int(name[9:-4]))
         surface_values = artifact.constants['DRIVING_SURFACE_VALUES']['value']

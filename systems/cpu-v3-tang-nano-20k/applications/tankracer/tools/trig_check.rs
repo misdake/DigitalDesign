@@ -2,6 +2,108 @@
 use super::*;
 use cpu_v3_tang_nano_20k::boot;
 use rcc::frontend::static_assets::AssetBank;
+
+pub(super) fn angle_bounds(output: &Path) -> Result<Value, Box<dyn Error>> {
+    let code = compile(
+        "angle-bounds",
+        r#"fn main() {
+    let table = unsafe { Ptr::from_addr(0x2000).as_i16_array() };
+    let rows = unsafe { Ptr::from_addr(0x2200).as_u16_array() };
+    let count = unsafe { Ptr::from_addr(0x1ffe).read(0) };
+    let mut i = 0u16;
+    while i < count {
+        let row = i * 6;
+        let actual = attitude::angle(table, fix32::load_words(rows, row), fix32::load_words(rows, row + 2));
+        if actual != fix32::load_words(rows, row + 4) {
+            halt(0x7d02);
+        }
+        i += 1;
+    }
+    halt(0x600d);
+}"#,
+        output,
+    )?;
+    let edges = [
+        i32::MIN,
+        -i32::MAX,
+        -65537,
+        -65536,
+        -65535,
+        -257,
+        -256,
+        -255,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        255,
+        256,
+        257,
+        65535,
+        65536,
+        65537,
+        i32::MAX,
+    ];
+    let mut cases: Vec<_> = edges
+        .into_iter()
+        .flat_map(|a| edges.map(|b| (a, b)))
+        .collect();
+    let mut seed = 0x97c3_145b;
+    for _ in 0..2048 {
+        let a = random(&mut seed);
+        let b = random(&mut seed);
+        cases.extend([(a, b), (a >> 16, b >> 16), (a, a.saturating_add(1))]);
+    }
+    let mut steps = 0;
+    for batch in cases.chunks(1024) {
+        let mut input = vec![0u16; 512];
+        for i in 0..257 {
+            input[i] = (i * 31) as u16;
+        }
+        for &(num, den) in batch {
+            let expected = if num == i32::MIN || den == i32::MIN {
+                -1
+            } else {
+                let a = i64::from(num).abs();
+                let b = i64::from(den).abs();
+                let magnitude = if a == 0 {
+                    0
+                } else if b == 0 {
+                    16384
+                } else if a == b {
+                    8192
+                } else {
+                    let lower = a.min(b);
+                    let upper = a.max(b);
+                    let index = if upper < 65536 {
+                        lower * 256 / upper
+                    } else {
+                        lower / (upper >> 8)
+                    };
+                    assert!(index <= 256);
+                    if a > b {
+                        16384 - 31 * index
+                    } else {
+                        31 * index
+                    }
+                };
+                match (num < 0, den < 0) {
+                    (false, false) => magnitude as i32,
+                    (true, false) => -magnitude as i32,
+                    (false, true) => (32768 - magnitude) as i32,
+                    (true, true) => (magnitude - 32768) as i32,
+                }
+            };
+            input.extend(words(num));
+            input.extend(words(den));
+            input.extend(words(expected));
+        }
+        steps += sim(&code, &input, batch.len() as u16, 0x600d);
+    }
+    Ok(json!({"cases":cases.len(),"instruction_steps":steps,"maximum_integer_error":0}))
+}
+
 fn compile_asset(
     label: &str,
     body: &str,

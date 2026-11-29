@@ -217,8 +217,8 @@ fn activate_inner(
     }
     let x = attitude::get(object.collider, 1);
     let z = attitude::get(object.collider, 3);
-    map.bind(x, z);
-    let height = map.terrain.height(x, z);
+    let cell = map.bind(x, z);
+    let height = map.terrain.height_cell(cell, x, z);
     if height.status == 2 {
         return n(-2);
     }

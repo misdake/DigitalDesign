@@ -93,35 +93,12 @@ fn pose(car: &driving::Car, player: &player_world::Player) -> fix32 {
         &vehicle_pose::Environment {
             timer: g(env.as_array(), 0).lo_bits(),
             values: env.as_array(),
+            recoil: g(env.as_array(), 6),
+            pitch: g(env.as_array(), 7),
         },
         player.sine,
         player.angle,
     )
-}
-fn normalize(data: Array<u16>) {
-    let a = abs(g(data, 0));
-    let b = abs(g(data, 1));
-    let c = abs(g(data, 2));
-    let mut length = c + integer::sar(a, 2) + integer::sar(b, 2);
-    if b > a && b > c {
-        length = b + integer::sar(a, 2) + integer::sar(c, 2);
-    } else if a >= b && a > c {
-        length = a + integer::sar(b, 2) + integer::sar(c, 2);
-    }
-    if length <= n(0) {
-        return;
-    }
-    let mut i = 0u16;
-    while i < 3 {
-        let mut numerator = integer::mul(g(data, i), n(4096));
-        let mut denominator = length;
-        if length > fix32::from_words(0, 4) {
-            numerator = g(data, i);
-            denominator = integer::sar(length, 12);
-        }
-        p(data, i, integer::div(numerator, denominator));
-        i += 1;
-    }
 }
 fn far(
     state: &scene_parent::State,
@@ -164,7 +141,7 @@ fn far(
         p(d, i, g(row.as_array(), 1 + i) - g(at(car.motion, 18), i));
         i += 1;
     }
-    normalize(d);
+    collision::normalize(d);
     let h = ptr(0x8000 + finish_world::WORD);
     let mut speed = fix32::from_words(h[11u16], h[12u16]);
     let c = config(player);
@@ -410,17 +387,19 @@ pub fn before(
     }
     status
 }
-fn progress(
+pub fn progress(
     state: &scene_parent::State,
     world: &scene_world::World,
     player: &player_world::Player,
+    owner: u16,
+    replay_checkpoint: bool,
 ) -> fix32 {
     let h = player.context_header.as_array();
     let saved = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, world.grid.page);
     }
-    let fields = at(player.fields, 60);
+    let fields = at(player.fields, (owner * 30) as i16);
     let result: Buf<u16, 4> = Buf::new([0; 4]);
     let root = ptr(0xc000 + 10000);
     let route = player_route::Routes {
@@ -429,24 +408,47 @@ fn progress(
         count: h[11u16] / 14,
         ranges: at(root, h[12u16] as i16),
         items: at(root, h[14u16] as i16),
+        packed_ranges: player.route_ranges_packed,
+        hints: player.route_hints,
+        hint_page: player.route_hint_page,
     };
+    let position = at(state.cars[owner].motion, 18);
+    let output = result.as_array();
     let mut status = n(-4);
     if g(fields, 0) != n(0) {
+        status = n(0);
+        if replay_checkpoint {
+            let row = player_route::Car {
+                route: fields,
+                race: at(fields, 22),
+                limit_laps: true,
+            };
+            status = player_route::cross(
+                &route,
+                world,
+                &state.lifetime.identities,
+                &row,
+                position,
+                output,
+            );
+        }
+    }
+    if status == n(0) {
         status = player_route::search(
             &route,
             world,
             &state.lifetime.identities,
             &player_route::Query {
-                position: at(state.cars[2u16].motion, 18),
+                position,
                 current: g(fields, 1),
                 lap: g(fields, 12),
                 limit: state.lifetime.limit,
                 nearest: false,
-                result: result.as_array(),
+                result: output,
             },
         );
         if status == n(0) {
-            p(fields, 7, g(result.as_array(), 1));
+            p(fields, 7, g(output, 1));
         }
     }
     unsafe {
@@ -494,15 +496,7 @@ pub fn after(
             status =
                 finish_drive::controls(&view, &route, &state.lifetime.identities, world, &c, &f);
         } else {
-            let mut i = 0u16;
-            while i < 3 {
-                p(
-                    view.position,
-                    i,
-                    g(view.position, i) + integer::sar(integer::mul(g(car.motion, i), dt), 14),
-                );
-                i += 1;
-            }
+            finish_drive::advance_rail(view.position, view.velocity, dt);
             if g(ai(), 2).lo_bits() & 8 != 0 {
                 status = far(state, world, player, &route);
                 if status == n(0) {
@@ -516,6 +510,7 @@ pub fn after(
                 &player_route::Car {
                     route: fields,
                     race: at(fields, 22),
+                    limit_laps: true,
                 },
                 &route,
                 &state.lifetime.identities,
@@ -529,7 +524,7 @@ pub fn after(
     }
     effect_pool::restore(saved2);
     if status == n(0) && g(frame, 3) != n(0) {
-        status = progress(state, world, player);
+        status = progress(state, world, player, 2, false);
     }
     if status == n(0) {
         let turret = ptr(0xc000 + car_runtime::INPUT_WORD + 52);

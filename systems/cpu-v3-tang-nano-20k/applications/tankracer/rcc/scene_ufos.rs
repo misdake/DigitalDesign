@@ -15,8 +15,31 @@ pub struct Car {
 }
 pub struct Cars {
     pub records: Array<Car>,
+    pub live: Array<crate::driving::Car>,
     pub count: u16,
     pub present: bool,
+}
+fn car(cars: &Cars, index: u16) -> Car {
+    if cars.live.as_ptr().addr() == 0 {
+        let row = &cars.records[index];
+        return Car {
+            present: row.present,
+            player: row.player,
+            slot: row.slot,
+            disabled: row.disabled,
+            position: row.position,
+            basis: row.basis,
+        };
+    }
+    let row = &cars.live[index];
+    Car {
+        present: true,
+        player: row.player,
+        slot: row.slot,
+        disabled: g(at(row.effects, 950), 0) != n(0),
+        position: at(row.motion, 18),
+        basis: row.attitude,
+    }
 }
 pub struct Spawn {
     pub class: fix32,
@@ -51,24 +74,29 @@ fn at(v: Array<u16>, word: u16) -> Array<u16> {
 fn contains(list: &ordered::List, id: fix32) -> bool {
     let mut i = 0u16;
     while i < list.count {
-        if g(list.items, i) == id {
+        if ordered::get(list, i) == id {
             return true;
         }
         i += 1;
     }
     false
 }
-// Resolve before terrain/resources, as the class Tick does. Only frame views change.
-pub fn carrier(
+pub struct CarrierTarget {
+    // -1 for ordinary flight, or -4 for an invalid carrier.
+    pub vehicle: fix32,
+    pub released: bool,
+}
+// Resolve before terrain/resources, as the class Tick does.
+pub fn carrier_target(
     store: &scene_lifecycle::Store,
     weapons: &scene_creation::Weapons,
     id: u16,
-    cars: &Cars,
-    frame: &mut crate::projectile_flight::Frame,
-) -> fix32 {
-    frame.carrier_present = false;
+) -> CarrierTarget {
     if id >= weapons.object_capacity || scene_creation::component_kind(weapons, id) != 1 {
-        return n(-4);
+        return CarrierTarget {
+            vehicle: n(-4),
+            released: false,
+        };
     }
     let saved = read_dseg_page(3);
     unsafe {
@@ -89,17 +117,26 @@ pub fn carrier(
         write_dseg_page(3, saved);
     }
     if flags & 4 == 0 || flags & 3 != 0 {
-        return n(0);
+        return CarrierTarget {
+            vehicle: n(-1),
+            released: false,
+        };
     }
     if !attached || entities::handle_kind(&store.identities, entity) != 1 {
-        return n(-4);
+        return CarrierTarget {
+            vehicle: n(-4),
+            released: false,
+        };
     }
     let ufo = entities::handle(&store.identities, entity);
     if ufo.hi_bits() != 0
         || ufo.lo_bits() >= weapons.object_capacity
         || scene_creation::component_kind(weapons, ufo.lo_bits()) != 4
     {
-        return n(-4);
+        return CarrierTarget {
+            vehicle: n(-4),
+            released: false,
+        };
     }
     let object = ufo.lo_bits();
     unsafe {
@@ -119,21 +156,47 @@ pub fn carrier(
         write_dseg_page(3, saved);
     }
     if entities::handle_kind(&store.identities, target) != 2 {
-        return n(-4);
+        return CarrierTarget {
+            vehicle: n(-4),
+            released: false,
+        };
     }
     let vehicle = entities::handle(&store.identities, target);
-    if !cars.present
-        || vehicle.hi_bits() != 0
-        || vehicle.lo_bits() >= cars.count
-        || !cars.records[vehicle.lo_bits()].present
-    {
+    if vehicle.hi_bits() != 0 {
+        return CarrierTarget {
+            vehicle: n(-4),
+            released: false,
+        };
+    }
+    CarrierTarget { vehicle, released }
+}
+pub fn carrier(
+    store: &scene_lifecycle::Store,
+    weapons: &scene_creation::Weapons,
+    id: u16,
+    cars: &Cars,
+    frame: &mut crate::projectile_flight::Frame,
+) -> fix32 {
+    frame.carrier_present = false;
+    let target = carrier_target(store, weapons, id);
+    if target.vehicle == n(-1) {
+        return n(0);
+    }
+    if target.vehicle < n(0) {
+        return target.vehicle;
+    }
+    let vehicle = target.vehicle;
+    if !cars.present || vehicle.hi_bits() != 0 || vehicle.lo_bits() >= cars.count {
         return n(-4);
     }
-    let car = &cars.records[vehicle.lo_bits()];
+    let car = car(cars, vehicle.lo_bits());
+    if !car.present {
+        return n(-4);
+    }
     frame.carrier_present = true;
     frame.carrier_position = car.position;
     frame.carrier_basis = car.basis;
-    frame.carrier_released = released;
+    frame.carrier_released = target.released;
     n(0)
 }
 pub fn spawn(
@@ -168,14 +231,14 @@ pub fn spawn(
             i += 1;
         }
     } else if kind == 2 {
-        if !request.cars.present
-            || target.hi_bits() != 0
-            || target.lo_bits() >= request.cars.count
-            || !request.cars.records[target.lo_bits()].present
+        if !request.cars.present || target.hi_bits() != 0 || target.lo_bits() >= request.cars.count
         {
             return n(-4);
         }
-        let car = &request.cars.records[target.lo_bits()];
+        let car = car(&request.cars, target.lo_bits());
+        if !car.present {
+            return n(-4);
+        }
         let mut i = 0u16;
         while i < 3 {
             p(point, i, g(car.position, i));

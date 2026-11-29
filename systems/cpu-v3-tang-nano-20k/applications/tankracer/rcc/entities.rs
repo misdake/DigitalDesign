@@ -10,13 +10,17 @@ pub struct State {
     // Flags: record present (1), class present (2), Handle kind in bits 2..4.
     // Handle kinds: 0 none, 1 obstacle, 2 vehicle, 3 camera, 4 finish owner.
     pub rows: Array<u16>,
-    // Six words retain u32 handles/links. Four words store their checked u16
-    // form for bounded worlds; header counters retain the original i32 layout.
+    // Six words retain u32 handles/links. Three words store checked u16
+    // handles/links with the 11-bit class above the five flag bits.
+    // Header counters retain the original i32 layout.
     pub row_words: u16,
     // Reserved slots; growth returns capacity status before crossing this
     // backing span. At most 5461 six-word rows fit a signed pointer offset.
     pub storage_capacity: u16,
 }
+pub const PACKED_ROWS: u16 = 3;
+pub const CLASS_SHIFT: u16 = 5;
+pub const FLAGS_MASK: u16 = (1 << CLASS_SHIFT) - 1;
 pub struct Entry {
     // 0 success, 2 invalid limit, 3 work limit, 4 capacity, 6 missing record.
     pub status: u16,
@@ -32,7 +36,7 @@ fn entry(status: u16, id: fix32) -> Entry {
     }
 }
 fn valid(state: &State, id: fix32) -> bool {
-    id.hi_bits() == 0 && id.lo_bits() < attitude::get(state.header, 0).lo_bits()
+    id.hi_bits() == 0 && id.lo_bits() < state.header[0u16]
 }
 fn row(state: &State, id: fix32) -> Array<u16> {
     unsafe {
@@ -47,14 +51,20 @@ pub fn present(state: &State, id: fix32) -> bool {
     valid(state, id) && row(state, id)[0u16] & 1 != 0
 }
 pub fn class(state: &State, id: fix32) -> fix32 {
-    if !present(state, id) {
+    if !valid(state, id) {
         return n(-1);
     }
     let r = row(state, id);
-    if r[0u16] & 2 == 0 {
+    let flags = r[0u16];
+    if flags & 3 != 3 {
         return n(-1);
     }
-    fix32::from_words(r[1u16], 0)
+    let class = if state.row_words == PACKED_ROWS {
+        flags >> CLASS_SHIFT
+    } else {
+        r[1u16]
+    };
+    fix32::from_words(class, 0)
 }
 pub fn handle_kind(state: &State, id: fix32) -> u16 {
     if !present(state, id) {
@@ -62,14 +72,48 @@ pub fn handle_kind(state: &State, id: fix32) -> u16 {
     }
     (row(state, id)[0u16] >> 2) & 7
 }
-pub fn handle(state: &State, id: fix32) -> fix32 {
-    let kind = handle_kind(state, id);
-    if kind == 0 || kind > 2 {
-        return n(0);
+pub struct Binding {
+    pub kind: u16,
+    pub index: fix32,
+}
+
+// One resident identity lookup for callers that need both columns.
+pub fn binding(state: &State, id: fix32) -> Binding {
+    let mut result = Binding {
+        kind: 0,
+        index: fix32::zero(),
+    };
+    if !valid(state, id) {
+        return result;
     }
     let r = row(state, id);
-    if state.row_words == 4 {
-        return fix32::from_words(r[2u16], 0);
+    let flags = r[0u16];
+    if flags & 1 == 0 {
+        return result;
+    }
+    result.kind = (flags >> 2) & 7;
+    if result.kind == 1 || result.kind == 2 {
+        if state.row_words == PACKED_ROWS {
+            result.index = fix32::from_words(r[1u16], 0);
+        } else {
+            result.index = attitude::get(r, 1);
+        }
+    }
+    result
+}
+
+pub fn handle(state: &State, id: fix32) -> fix32 {
+    if !valid(state, id) {
+        return fix32::zero();
+    }
+    let r = row(state, id);
+    let flags = r[0u16];
+    let kind = (flags >> 2) & 7;
+    if flags & 1 == 0 || (kind != 1 && kind != 2) {
+        return fix32::zero();
+    }
+    if state.row_words == PACKED_ROWS {
+        return fix32::from_words(r[1u16], 0);
     }
     attitude::get(r, 1)
 }
@@ -78,37 +122,45 @@ pub fn bind_class(state: &State, id: fix32, class: u16) -> u16 {
         return 6;
     }
     let mut r = row(state, id);
-    r[1u16] = class;
-    r[0u16] |= 2;
+    if state.row_words == PACKED_ROWS {
+        if class > (65535 >> CLASS_SHIFT) {
+            return 4;
+        }
+        r[0u16] = (class << CLASS_SHIFT) | (r[0u16] & FLAGS_MASK) | 2;
+    } else {
+        r[1u16] = class;
+        r[0u16] |= 2;
+    }
     0
 }
 pub fn bind_handle(state: &State, id: fix32, kind: u16, index: fix32) -> u16 {
     if !present(state, id) {
         return 6;
     }
-    if state.row_words == 4 && index.hi_bits() != 0 {
+    if state.row_words == PACKED_ROWS && index.hi_bits() != 0 {
         return 4;
     }
     let mut r = row(state, id);
-    r[0u16] = (r[0u16] & 3) | (kind << 2);
-    if state.row_words == 4 {
-        r[2u16] = index.lo_bits();
+    if state.row_words == PACKED_ROWS {
+        r[0u16] = (r[0u16] & !(7 << 2)) | ((kind & 7) << 2);
+        r[1u16] = index.lo_bits();
     } else {
+        r[0u16] = (r[0u16] & 3) | (kind << 2);
         attitude::put(r, 1, index);
     }
     0
 }
 pub fn next_free(state: &State, id: fix32) -> fix32 {
     let r = row(state, id);
-    if state.row_words == 4 {
-        return fix32::from_words(r[3u16], 0);
+    if state.row_words == PACKED_ROWS {
+        return fix32::from_words(r[2u16], 0);
     }
     attitude::get(r, 2)
 }
 fn put_link(state: &State, id: fix32, next: fix32) {
     let mut r = row(state, id);
-    if state.row_words == 4 {
-        r[3u16] = next.lo_bits();
+    if state.row_words == PACKED_ROWS {
+        r[2u16] = next.lo_bits();
     } else {
         attitude::put(r, 2, next);
     }

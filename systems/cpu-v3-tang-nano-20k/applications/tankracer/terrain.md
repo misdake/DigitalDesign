@@ -6,24 +6,37 @@ root-cell, node, bucket and candidate order. Rendering LOD is independent.
 
 ## Resident pages
 
-Each selected cell occupies one 32-KiB-aligned immutable `AssetBytes` allocation.
-All internal addresses are u16 word offsets in that page. Only referenced
-meshes are copied; primary and fallback nodes share their mesh records.
-Candidates retain byte indices, byte offsets and the 255 terminator.
+Driving packs the 64 immutable cells at 128-byte sector boundaries. A cell fits
+within one 32-KiB DSEG3 window, and several cells can share a page. Directory
+entries with bit 15 set carry the sector offset in `cells.bin`. Standalone
+fixtures can use unflagged page offsets. Internal addresses are u16 word
+offsets from the cell record. Primary and fallback nodes share their referenced
+mesh records. Candidates retain byte indices, byte offsets and the 255
+terminator.
 
 | Record | Words | Contents |
 | --- | ---: | --- |
-| Cell header | 16 | Magic `0x5443`, version 1, cell ID, used words; signed i32 X/Z origins; packed shifts; primary count/directory and fallback count/directory |
-| Primary node | 16 | Mesh, bins, candidates, candidate byte length, shifts, signed half bounds, surface, four extras, owner flag and source node offset |
+| Cell header | 16 | Magic `0x5443`, version 1, cell ID, used words; signed i32 X/Z origins; packed shifts; primary/fallback count and directory, optional primary subtile table at word 13 |
+| Primary node | 16 | Mesh, bins, candidates, candidate byte length, shifts, signed half bounds, surface, four extras, owner flag, source node offset and optional face bitmap at word 15 |
 | Fallback node | 16 | Mesh, candidates, byte length, four basis and four bound values, source node offset |
 | Mesh | 16 | Three i32 positions, u32 flags, radius, vertex offset/count, face offset/count, centers offset, original first-face offset |
 | Vertex / center | 3 | Original signed i16 XYZ |
 | Face | 6 | Original i16 normal, three byte indices packed into two words, flags |
 
 The original face tag is `first_face_offset + index * 24`; the producer checks
-this relationship before omitting repeated source-offset fields. Padding fills
-the remainder of a page. The producer checks the size of all 64 ENGLAND cells
-and fails if any exceeds 32 KiB.
+this relationship before omitting repeated source-offset fields. The optional
+8×8 subtile table holds ordered primary-node spans built from complete subtile
+bounds. The producer checks all 64 ENGLAND records and preserves cell-local
+offsets when placing them in 32-KiB pages.
+
+Cell header word 15 is `0x504c` when it supplies plane constants. In that
+format the primary node's face-bitmap pointer has two preceding words. The
+first points to a four-word plane row per face, and the second points to the
+optional neighbor table. A plane row stores its scaled base height and
+scaled numerator intercept as two i32 values. At the query point, subtract
+`8 * (x * nx + z * nz)` from the intercept with wrapping i32 arithmetic
+before the original signed division. Cells that need the original layout
+evaluate the same expression from the first vertex.
 
 ## Query phase
 
@@ -34,6 +47,17 @@ All queries use the selected page directly. `finish()` restores the incoming
 mapping. Window pointers stay inside the module. Immutable reads use the
 physical D-cache tags and the existing DSEG mapping instructions.
 
+Each car retains six optional last-face hints for four primary and two auxiliary
+contacts. Installation certifies that a marked face wins the original ordered
+query throughout its strict interior and is present in every intersecting
+bucket. A hint is eligible when its cell and mesh bounds still match and the
+new point passes the exact strict edge tests. Every eligible query evaluates
+height and material at the current position. The ordered lookup handles the
+other positions. The driving packer also checks the complete root-cell
+directory for valid bucket ranges, surface identifiers and height denominators.
+This lets the contact update use live state directly where its geometric failure
+paths have been ruled out. Shield write bounds remain checked separately.
+
 `sampling::Auxiliary::sample` consumes a column-major Q12 basis followed by
 its raw integer origin, and a local XYZ point, both stored as u16 word pairs.
 Each dot product wraps before its arithmetic shift. The sampler publishes world
@@ -43,6 +67,18 @@ remainder as 2. Misses publish kind 3 and surface 0. A forced surface becomes 1
 after either a hit or miss, and completed queries set cache to 1. This is the
 auxiliary sampler used by suspension and material selection; four primary
 contacts, sampling effects and continuous driving remain separate integration.
+
+Packed driving cells can store a transition for each edge of a certified
+contact face. The packer pairs reversed edges within a node after proving
+that each face's strict interior wins the ordered source query. The sampler
+tries the cached face first, then tests the neighbor across the first failed
+edge. Boundaries and misses use the ordered query.
+
+Cell header word 14 contains 0x4841 when the neighbor tables are present.
+The word before each node's certified-face bitmap holds the table offset.
+An offset of zero disables transitions for the node. Three packed bytes per
+face list its neighbors in edge order, with 255 marking an absent neighbor.
+The packer appends only tables that fit in the cell's resident page.
 
 Statuses are 0 miss, 1 hit, 2 arithmetic error, 3 invalid bucket, and 4 a valid
 cell whose page is not currently resident. The latter lets the caller fetch or

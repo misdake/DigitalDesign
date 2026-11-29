@@ -19,6 +19,7 @@ pub struct State {
     pub prepared: Array<prefix::Shared>,
     pub racers: Array<u16>,
     pub hit_fields: Array<u16>,
+    pub smoke_live: Buf<u16, 8>,
 }
 pub(super) fn ptr(w: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(w).as_u16_array() }
@@ -26,9 +27,11 @@ pub(super) fn ptr(w: u16) -> Array<u16> {
 pub(super) fn sub(a: Array<u16>, w: u16) -> Array<u16> {
     unsafe { a.as_ptr().add(w as i16).as_u16_array() }
 }
+#[inline]
 pub(super) fn g(a: Array<u16>, i: u16) -> fix32 {
     fix32::load_words(a, i * 2)
 }
+#[inline]
 fn p(a: Array<u16>, i: u16, v: fix32) {
     fix32::store_words(a, i * 2, v);
 }
@@ -54,6 +57,7 @@ pub fn bind(
         prepared: prepared,
         racers: ptr(0),
         hit_fields: ptr(0),
+        smoke_live: Buf::new([vehicle_smoke::MASK_UNKNOWN; 8]),
         shared: car_effects::Shared {
             pickup: pickup_light::State { banks: ptr(0xc000) },
             impacts: impacts,
@@ -90,11 +94,12 @@ pub fn inactive(
     unsafe {
         write_dseg_page(3, state.page);
     }
-    let b = row(car.owner);
-    let metadata = ptr(0xc000 + METADATA_WORD + car.owner * 28);
+    let b = car.effects;
+    let metadata = car.metadata;
     let core = sub(state.prefixes, car.owner * 50);
     let contacts = unsafe { car.ground.points.as_array().as_ptr().as_u16_array() };
     let live = vehicle_inactive::State {
+        packed_attitude: car.attitude,
         poses: vehicle_pose::State {
             physical_position: sub(car.motion, 6),
             reference: car.attitude,
@@ -142,15 +147,12 @@ pub fn inactive(
     };
     state.shared.own = car.owner;
     state.shared.impact_accumulator = sub(state.auxiliary, car.owner * 36 + 30);
-    p(
-        config.drive,
-        2,
-        g(ptr(0xc000 + INPUT_WORD + car.owner * 26), 3),
-    );
+    p(config.drive, 2, g(car.input, 3));
     p(config.drive, 18, g(core, 8));
     p(config.drive, 19, g(core, 9));
     p(sub(state.hit_fields, car.owner * 24 + 20), 0, g(core, 8));
     p(sub(state.hit_fields, car.owner * 24 + 20), 1, g(core, 9));
+    state.smoke_live.as_array()[car.owner] = vehicle_smoke::MASK_UNKNOWN;
     let status = vehicle_inactive::step(
         &live,
         &vehicle_inactive::Input {
@@ -191,7 +193,7 @@ pub fn publish_prefix(
     prefix: &prefix::State,
     drive_grip: Array<u16>,
 ) {
-    let b = row(car.owner);
+    let b = car.effects;
     p(sub(b, 902), 0, g(prefix.core, 4));
     p(sub(b, 952), 0, g(prefix.core, 4));
     p(sub(b, 954), 0, g(prefix.core, 5));
@@ -213,7 +215,7 @@ pub fn advance(
     unsafe {
         write_dseg_page(3, state.page);
     }
-    let b = row(car.owner);
+    let b = car.effects;
     let dt = g(frame, 0);
     let number = g(frame, 26);
     let contacts = unsafe { car.ground.points.as_array().as_ptr().as_u16_array() };
@@ -231,6 +233,7 @@ pub fn advance(
     p(car.attitude, 24, g(car.drive, 14));
     p(car.attitude, 25, g(car.drive, 13));
     let motion = car_motion::State {
+        packed_attitude: car.attitude,
         poses: vehicle_pose::State {
             physical_position: sub(car.motion, 6),
             reference: car.attitude,
@@ -275,10 +278,8 @@ pub fn advance(
             number: number,
             player: car.player,
             mode: g(frame, 1),
-            pose: vehicle_pose::Environment {
-                timer: g(sub(b, 902), 0).lo_bits(),
-                values: sub(b, 902),
-            },
+            pose_timer: g(sub(b, 902), 0).lo_bits(),
+            pose_values: sub(b, 902),
         },
     );
     if status != n(0) {
@@ -337,6 +338,7 @@ pub fn advance(
             track_stride: 12,
         },
         smoke: vehicle_smoke::Input {
+            live: sub(state.smoke_live.as_array(), car.owner),
             dt: dt,
             player: car.player,
             special: special,

@@ -34,7 +34,10 @@ pub struct Impact {
     pub stamp: fix32,
     pub sine: Array<i16>,
     pub hits: Array<scene_explosions::HitVehicle>,
+    pub hit_first: u16,
+    pub hit_count: u16,
     pub cars: Array<Car>,
+    pub live_cars: Array<crate::driving::Car>,
     pub vehicle_count: u16,
     pub has_vehicles: bool,
     pub slots: Array<u16>,
@@ -53,6 +56,7 @@ pub struct HitVehicle {
 }
 pub struct Damage {
     pub cars: Array<HitVehicle>,
+    pub first: u16,
     pub count: u16,
     pub shell: Array<u16>,
     pub homer: Array<u16>,
@@ -152,12 +156,7 @@ pub fn begin(
     let row = at(scene_creation::record(weapons, id, 3), 30);
     let kind = g(row, 2).lo_bits();
     let velocity: Buf<u16, 6> = Buf::new([0; 6]);
-    let mut v = velocity.as_array();
-    let mut i = 0u16;
-    while i < 6 {
-        v[i] = row[10 + i];
-        i += 1;
-    }
+    vec3::store_words(velocity.as_array(), 0, vec3::load_words(row, 10));
     unsafe {
         write_dseg_page(3, saved);
     }
@@ -182,7 +181,8 @@ pub fn begin(
         world_point: action.contact.world.point.as_array(),
         velocity: velocity.as_array(),
         vehicles: frame.hits,
-        vehicle_count: frame.vehicle_count,
+        vehicle_first: frame.hit_first,
+        vehicle_count: frame.hit_count,
     };
     let entity = scene_explosions::spawn_weapon(scene, store, runtime, world, weapons, &request);
     if entity < n(0) {
@@ -260,11 +260,14 @@ pub fn begin(
         write_dseg_page(3, saved);
     }
     // The non-AI notification still validates every scheduled peer before flash.
+    let use_live = frame.live_cars.as_ptr().addr() != 0;
     if frame.has_vehicles {
-        i = 2;
+        let mut i = 2u16;
         while i < 9 {
             let car = frame.slots[i];
-            if car != 65535 && (car >= frame.vehicle_count || !frame.cars[car].present) {
+            if car != 65535
+                && (car >= frame.vehicle_count || (!use_live && !frame.cars[car].present))
+            {
                 return n(-1);
             }
             i += 1;
@@ -275,11 +278,15 @@ pub fn begin(
         if !frame.has_vehicles
             || primary == 65535
             || primary >= frame.vehicle_count
-            || !frame.cars[primary].present
+            || (!use_live && !frame.cars[primary].present)
         {
             return n(-4);
         }
-        let base = frame.cars[primary].base_position;
+        let base = if use_live {
+            at(frame.live_cars[primary].motion, 18)
+        } else {
+            frame.cars[primary].base_position
+        };
         let distance = attitude::length2(
             g(base, 0) - g(action.origin.as_array(), 0),
             g(base, 2) - g(action.origin.as_array(), 2),
@@ -357,6 +364,9 @@ pub fn area(
         mode = n(4);
         duration = n(300);
     }
+    let use_live = frame.live_cars.as_ptr().addr() != 0;
+    let origin_x = fix32::load_words(origin, 0);
+    let origin_z = fix32::load_words(origin, 4);
     let mut slot = 0u16;
     while slot < 9 {
         let index = frame.slots[slot];
@@ -364,45 +374,78 @@ pub fn area(
         if index == 65535 {
             continue;
         }
-        if index >= frame.vehicle_count || !frame.cars[index].present {
+        if index >= frame.vehicle_count {
             return n(-4);
         }
-        let car = &frame.cars[index];
-        if has_owner && car.entity == owner {
-            continue;
+        let mut entity = fix32::zero();
+        let mut base_position = origin;
+        let mut blast_state = origin;
+        if use_live {
+            let car = &frame.live_cars[index];
+            entity = car.entity;
+            base_position = at(car.motion, 18);
+            blast_state = car.blast;
+        } else {
+            let car = &frame.cars[index];
+            if !car.present {
+                return n(-4);
+            }
+            entity = car.entity;
+            base_position = car.base_position;
+            blast_state = car.blast;
         }
-        if abs(g(car.base_position, 0) - g(origin, 0)) >= radius
-            || abs(g(car.base_position, 2) - g(origin, 2)) >= radius
-            || g(car.blast, 3) > n(0)
+        if (has_owner && entity == owner)
+            || abs(fix32::load_words(base_position, 0) - origin_x) >= radius
+            || abs(fix32::load_words(base_position, 4) - origin_z) >= radius
+            || g(blast_state, 3) > n(0)
         {
             continue;
         }
-        let mut visible = n(0);
-        if car.visible {
-            visible = n(1);
+        let mut marker = origin;
+        let mut player = false;
+        let mut visible = false;
+        let mut velocity = origin;
+        let mut angular = origin;
+        let mut position = origin;
+        if use_live {
+            let car = &frame.live_cars[index];
+            marker = car.marker;
+            player = car.player;
+            visible = car.visible;
+            velocity = car.motion;
+            angular = at(car.attitude, 42);
+            position = at(car.motion, 6);
+        } else {
+            let car = &frame.cars[index];
+            marker = car.marker;
+            player = car.player;
+            visible = car.visible;
+            velocity = car.velocity;
+            angular = car.angular;
+            position = car.physical_position;
         }
-        p(car.blast, 4, visible);
+        p(blast_state, 4, fix32::from_words(visible as u16, 0));
         let mut target = blast::Target {
-            state: car.blast,
-            velocity: car.velocity,
-            angular: car.angular,
-            marker: g(car.marker, 0),
+            state: blast_state,
+            velocity,
+            angular,
+            marker: g(marker, 0),
         };
         let input = blast::Input {
-            position: car.physical_position,
+            position,
             source: origin,
             mode,
             damage: false,
             max_health: fix32::from_words(40000, 0),
             record_axes: false,
-            mark: car.player,
+            mark: player,
         };
         let result = blast::apply(&mut target, &input, runtime.seed);
-        p(car.marker, 0, target.marker);
+        p(marker, 0, target.marker);
         if result == 2 {
             return n(-2);
         }
-        if car.player {
+        if player {
             p(frame.camera_impulse, 0, n(1));
             p(frame.camera_impulse, 1, duration);
             p(frame.camera_impulse, 2, n(450));
@@ -452,18 +495,22 @@ pub fn direct(
         return n(0);
     }
     let index = action.contact.vehicle;
+    let slot = index.lo_bits();
     if !frame.has_vehicles
         || index.hi_bits() != 0
-        || index.lo_bits() >= damage.count
-        || !damage.cars[index.lo_bits()].present
+        || slot < damage.first
+        || slot - damage.first >= damage.count
+        || !damage.cars[slot - damage.first].present
     {
         return n(-4);
     }
-    let slot = index.lo_bits();
-    if g(frame.hits[slot].spin, 0) > n(0) {
+    if slot < frame.hit_first || slot - frame.hit_first >= frame.hit_count {
+        return n(-4);
+    }
+    if g(frame.hits[slot - frame.hit_first].spin, 0) > n(0) {
         return n(0);
     }
-    let vehicle = &damage.cars[slot];
+    let vehicle = &damage.cars[slot - damage.first];
     let coefficients: Buf<u16, 9> = Buf::new([0; 9]);
     tank_hit::coefficients(
         coefficients.as_array(),
@@ -680,11 +727,16 @@ pub fn dispatch(
                             return n(0);
                         }
                     }
+                    if car.lo_bits() < tick.impact.hit_first
+                        || car.lo_bits() - tick.impact.hit_first >= tick.impact.hit_count
+                    {
+                        return n(-4);
+                    }
                     let reflection = scene_projectiles::Reflection {
                         object: id,
                         vehicle: car.lo_bits(),
                         cars: tick.flight.flight.cars,
-                        spin: tick.impact.hits[car.lo_bits()].spin,
+                        spin: tick.impact.hits[car.lo_bits() - tick.impact.hit_first].spin,
                         context: tick.flight.context,
                         simulation: tick.impact.simulation,
                     };

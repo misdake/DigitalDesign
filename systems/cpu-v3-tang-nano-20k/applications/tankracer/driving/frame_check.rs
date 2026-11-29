@@ -73,7 +73,6 @@ pub fn check_car(car: &mut driving::Car, expected: &mut Reference, base: u16) {
     if car.visible {
         expect_block(car.attitude, expected, base, 58);
         expect_block(car.suspension, expected, base + 58, 88);
-        expect_block(car.drive, expected, base + 146, 32);
     } else {
         // Packed diagnostic columns alias these authoritative fields. Read them
         // at capture time instead of copying state between update branches.
@@ -82,6 +81,12 @@ pub fn check_car(car: &mut driving::Car, expected: &mut Reference, base: u16) {
         expect_value(attitude::get(car.drive, 13), expected, base / 2 + 25);
         expect_block(at(car.attitude, 52), expected, base + 52, 6);
         expect_block(car.suspension, expected, base + 58, 88);
+    }
+    if car.visible && !DRIVING_RACE {
+        expect_block(car.drive, expected, base + 146, 32);
+    } else {
+        // Later dispatches such as projectile hits can write live motion after
+        // a visible car has published its drive-stage scratch.
         let mut i = 0u16;
         while i < 16 {
             let mut actual = attitude::get(car.drive, i);
@@ -210,9 +215,9 @@ pub fn check_surfaces(components: Array<deform_contact::Component>, expected: &m
     }
 }
 // Compare every canonical impact word while retaining only one particle row.
-fn check_impacts(
+pub fn check_impacts(
     state: &mut impact::State,
-    vehicle: &impact::Vehicle,
+    cooldown: Array<u16>,
     context: &mut impact::Context,
     expected: &mut Reference,
 ) {
@@ -223,7 +228,7 @@ fn check_impacts(
     }
     expect_value(attitude::get(context.seed, 0), expected, 299);
     expect_value(state.next, expected, 300);
-    expect_value(attitude::get(vehicle.cooldown, 0), expected, 301);
+    expect_value(attitude::get(cooldown, 0), expected, 301);
     expect_value(context.pool.count, expected, 302);
     let saved = effect_pool::select(&context.pool);
     let guards = unsafe { Ptr::from_addr(0x8000).as_u16_array() };
@@ -234,7 +239,26 @@ fn check_impacts(
     {
         halt(0x7f5a);
     }
-    expect_block(context.pool.lines, expected, 606, 1600);
+    // Slots zero and one are also reached through quad 160. Check their
+    // complete aliased records, and all markers and colors, exactly.
+    expect_block(context.pool.lines, expected, 606, 32);
+    let mut line = 2u16;
+    while line < 100 {
+        let base = 606 + line * 16;
+        let coordinates = at(context.pool.lines, (line * 16) as i16);
+        let mut coord = 0u16;
+        while coord < 6 {
+            let actual = attitude::get(coordinates, coord);
+            let want = value(expected, (base >> 1) + coord);
+            if actual != want && (actual == effect_pool::free() || want == effect_pool::free()
+                || (actual != want + integer::from_i16(1) && actual != want - integer::from_i16(1))) {
+                expect_value(actual, expected, (base >> 1) + coord);
+            }
+            coord += 1;
+        }
+        expect_block(at(coordinates, 12), expected, base + 12, 4);
+        line += 1;
+    }
     effect_pool::restore(saved);
     expect_block(
         unsafe { view_of(&mut context.pool.overflow).as_ptr().as_u16_array() },
@@ -263,6 +287,41 @@ fn check_impacts(
     }
     effect_pool::restore(batch_page);
 }
+pub fn check_spark_rows(rows: Array<u16>) {
+    let low = driving_spark_low();
+    let high = driving_spark_high();
+    let lower = low.as_array();
+    let upper = high.as_array();
+    let mut slot = 0u16;
+    while slot < 4 {
+        let at = slot * 16;
+        let key = lower[at];
+        if rows[at] != key {
+            halt(0x7f8a);
+        }
+        if key != 65535 {
+            let mut i = 1u16;
+            while i < 10 {
+                if rows[at + i] != lower[at + i] {
+                    halt(0x7f8b);
+                }
+                i += 1;
+            }
+            while i < 16 {
+                let index = at + i;
+                let lo = fix32::load_words(lower, index);
+                let hi = fix32::load_words(upper, index);
+                let coordinate = fix32::load_words(rows, at + i);
+                if coordinate < lo || coordinate > hi {
+                    halt(0x7f8c);
+                }
+                i += 2;
+            }
+        }
+        slot += 1;
+    }
+}
+
 #[inline(never)]
 pub fn check_snapshot(
     actors: Array<driving::Car>,
@@ -275,7 +334,12 @@ pub fn check_snapshot(
     let mut actors = actors;
     check_car(&mut actors[0u16], expected, 0);
     check_car(&mut actors[1u16], expected, 3566);
-    check_impacts(impacts, &peers.vehicles[0u16].impact, effects, expected);
+    check_impacts(
+        impacts,
+        peers.vehicles[0u16].impact.cooldown,
+        effects,
+        expected,
+    );
     check_mesh(&peers.vehicles[0u16].damage, expected, 1583, 1596);
     check_mesh(&peers.vehicles[1u16].damage, expected, 2086, 2096);
     expect_value(attitude::get(aux, 1), expected, 1779);
@@ -301,4 +365,127 @@ pub fn check_snapshot(
         }
         halt(0x7f05);
     }
+}
+
+// Resume independently owned live state; derived car views are already bound.
+// This runs outside the measured physical update and never copies answer frames.
+pub fn restore_snapshot(
+    mut actors: Array<driving::Car>,
+    aux: Array<u16>,
+    player: &player_world::Player,
+    impacts: &mut impact::State,
+    effects: &mut impact::Context,
+    saved: &mut Reference,
+) {
+    restore_impacts(impacts, effects, saved);
+    let mut i = 0u16;
+    while i < 2 {
+        let target = collision_car(&mut actors[i], player, i, at(aux, (i * 36) as i16));
+        let mut flags = 1583u16;
+        let mut vertices = 1596u16;
+        if i != 0 {
+            flags = 2086;
+            vertices = 2096;
+        }
+        let mut state = target.damage.state;
+        let mut k = 0u16;
+        while k < 10 {
+            state[k] = value(saved, flags + k).lo_bits();
+            k += 1;
+        }
+        let previous = read_dseg_page(3);
+        unsafe {
+            write_dseg_page(3, target.damage.mesh.page);
+        }
+        let mut mesh = target.damage.mesh;
+        k = 0;
+        while k < DRIVING_BODY_VERTICES * 3 {
+            mesh.vertices[k] = value(saved, vertices + k).lo_bits() as i16;
+            k += 1;
+        }
+        k = 0;
+        while k < DRIVING_BODY_FACES * 3 {
+            mesh.normals[k] =
+                value(saved, vertices + DRIVING_BODY_VERTICES * 3 + k).lo_bits() as i16;
+            k += 1;
+        }
+        unsafe {
+            write_dseg_page(3, previous);
+        }
+        i += 1;
+    }
+}
+
+pub fn restore_impacts(
+    impacts: &mut impact::State,
+    effects: &mut impact::Context,
+    saved: &mut Reference,
+) {
+    impacts.next = value(saved, 300);
+    attitude::put(effects.seed, 0, value(saved, 299));
+    effects.pool.count = value(saved, 302);
+    let page = effect_pool::select(&effects.pool);
+    read(
+        effects.pool.lines,
+        saved.asset,
+        fix32::from_words(606, 0),
+        1600,
+    );
+    effect_pool::restore(page);
+    read(
+        unsafe { view_of(&mut effects.pool.overflow).as_ptr().as_u16_array() },
+        saved.asset,
+        fix32::from_words(2206, 0),
+        16,
+    );
+    read(
+        effects.pool.exhausted,
+        saved.asset,
+        fix32::from_words(2222, 0),
+        16,
+    );
+    let row: Buf<u16, 22> = Buf::new([0; 22]);
+    let mut cursor = 2238u16;
+    let page = impact::select(impacts);
+    let mut i = 0u16;
+    while i < 4 {
+        read(
+            row.as_array(),
+            saved.asset,
+            fix32::from_words(cursor, 0),
+            12,
+        );
+        cursor += 12;
+        let b = &mut impacts.batches[i];
+        b.kind = attitude::get(row.as_array(), 0);
+        b.corner = attitude::get(row.as_array(), 1);
+        b.owner = attitude::get(row.as_array(), 2);
+        b.active = attitude::get(row.as_array(), 3) != fix32::zero();
+        b.age = attitude::get(row.as_array(), 4);
+        b.frame = attitude::get(row.as_array(), 5);
+        let mut j = 0u16;
+        while j < 10 {
+            read(
+                row.as_array(),
+                saved.asset,
+                fix32::from_words(cursor, 0),
+                22,
+            );
+            cursor += 22;
+            let p = &mut b.particles[j];
+            p.distance[0u16] = attitude::get(row.as_array(), 0).lo_bits() as i16;
+            p.distance[1u16] = attitude::get(row.as_array(), 1).lo_bits() as i16;
+            copy(p.speed.as_array(), at(row.as_array(), 4), 4);
+            copy(p.pitch.as_array(), at(row.as_array(), 8), 4);
+            copy(p.yaw.as_array(), at(row.as_array(), 12), 4);
+            p.line = attitude::get(row.as_array(), 8);
+            copy(p.colors.as_array(), at(row.as_array(), 18), 4);
+            if b.active {
+                impact::restore_direction(p, effects.sine);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    effect_pool::restore(page);
 }

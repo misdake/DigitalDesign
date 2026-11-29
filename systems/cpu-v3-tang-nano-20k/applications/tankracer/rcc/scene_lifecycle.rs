@@ -125,14 +125,15 @@ fn at(words: Array<u16>, offset: u16) -> Array<u16> {
     unsafe { words.as_ptr().add(offset as i16).as_u16_array() }
 }
 pub fn object(store: &Store, entity: fix32) -> fix32 {
-    let kind = entities::handle_kind(&store.identities, entity);
+    let binding = entities::binding(&store.identities, entity);
+    let kind = binding.kind;
     if kind == 0 || kind == 3 || kind == 4 {
         return n(-1);
     }
     if kind != 1 {
         return n(-5);
     }
-    let id = entities::handle(&store.identities, entity);
+    let id = binding.index;
     if id.hi_bits() != 0 || id.lo_bits() >= store.object_count {
         return n(-1);
     }
@@ -142,9 +143,9 @@ fn retain(list: &mut ordered::List, id: fix32) {
     let mut from = 0u16;
     let mut to = 0u16;
     while from < list.count {
-        let value = attitude::get(list.items, from);
+        let value = ordered::get(list, from);
         if value != id {
-            attitude::put(list.items, to, value);
+            ordered::copy_id(list, to, from);
             to += 1;
         }
         from += 1;

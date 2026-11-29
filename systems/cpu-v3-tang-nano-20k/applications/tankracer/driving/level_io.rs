@@ -10,6 +10,7 @@ pub fn read(dst: Array<u16>, asset: AssetBytes, offset: fix32, count: u16) {
         halt(0x7f01);
     }
 }
+#[link_cseg = "frame"]
 pub fn copy(mut to: Array<u16>, from: Array<u16>, count: u16) {
     let mut i = 0u16;
     while i < count {
@@ -17,6 +18,7 @@ pub fn copy(mut to: Array<u16>, from: Array<u16>, count: u16) {
         i += 1;
     }
 }
+#[inline]
 pub fn at(data: Array<u16>, offset: i16) -> Array<u16> {
     unsafe { data.as_ptr().add(offset).as_u16_array() }
 }

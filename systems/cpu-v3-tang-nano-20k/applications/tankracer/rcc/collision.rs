@@ -19,72 +19,62 @@ fn abs(v: fix32) -> fix32 {
     }
     v
 }
-fn above(a: fix32, b: fix32) -> bool {
-    a.hi_bits() > b.hi_bits() || (a.hi_bits() == b.hi_bits() && a.lo_bits() > b.lo_bits())
-}
-fn quarter(a: fix32) -> fix32 {
-    fix32::from_words((a.lo_bits() >> 2) | (a.hi_bits() << 14), a.hi_bits() >> 2)
-}
 pub fn distance(v: Array<u16>) -> fix32 {
-    let x = abs(g(v, 0));
-    let y = abs(g(v, 1));
-    let z = abs(g(v, 2));
-    if above(x, y) && above(x, z) {
-        return x + quarter(y) + quarter(z);
-    }
-    if !above(x, y) && above(y, z) {
-        return y + quarter(x) + quarter(z);
-    }
-    z + quarter(x) + quarter(y)
+    integer::distance_xyz(
+        fix32::load_words(v, 0),
+        fix32::load_words(v, 2),
+        fix32::load_words(v, 4),
+    )
 }
 pub fn normalize(v: Array<u16>) {
-    let x = abs(g(v, 0));
-    let y = abs(g(v, 1));
-    let z = abs(g(v, 2));
-    let mut length = z + integer::sar(x, 2) + integer::sar(y, 2);
-    if y > x && y > z {
-        length = y + integer::sar(x, 2) + integer::sar(z, 2);
-    } else if x >= y && x > z {
-        length = x + integer::sar(y, 2) + integer::sar(z, 2);
-    }
-    if length <= n(0) {
+    let x = fix32::load_words(v, 0).abs();
+    let y = fix32::load_words(v, 2).abs();
+    let z = fix32::load_words(v, 4).abs();
+    let quarter = fix32::from_words(16384, 0);
+    let length = if x >= y && x >= z {
+        x + y * quarter + z * quarter
+    } else if y >= z {
+        y + x * quarter + z * quarter
+    } else {
+        z + x * quarter + y * quarter
+    };
+    if length <= fix32::zero() {
         return;
     }
+    let small = length <= fix32::from_words(0, 4);
+    let denominator = if small {
+        length
+    } else {
+        length * fix32::from_words(16, 0)
+    };
     let mut i = 0u16;
     while i < 3 {
-        let mut numerator = g(v, i);
-        let mut denominator = integer::sar(length, 12);
-        if length <= fix32::from_words(0, 4) {
-            numerator = fmul_lo32(numerator, n(4096));
-            denominator = length;
-        }
+        let value = g(v, i);
+        let numerator = if small {
+            fmul_lo32(value, fix32::from_words(4096, 0))
+        } else {
+            value
+        };
         p(v, i, integer::div(numerator, denominator));
         i += 1;
     }
 }
 pub fn transform(out: Array<u16>, basis: Array<u16>, v: Array<u16>, inverse: bool) {
-    let x = g(v, 0);
-    let y = g(v, 1);
-    let z = g(v, 2);
-    let mut i = 0u16;
-    while i < 3 {
-        let mut a = i;
-        let mut b = i + 3;
-        let mut c = i + 6;
-        if inverse {
-            a = i * 3;
-            b = a + 1;
-            c = a + 2;
-        }
-        p(
-            out,
-            i,
-            integer::sar(
-                fmul_lo32(g(basis, a), x) + fmul_lo32(g(basis, b), y) + fmul_lo32(g(basis, c), z),
-                12,
-            ),
-        );
-        i += 1;
+    let x = fix32::load_words(v, 0);
+    let y = fix32::load_words(v, 2);
+    let z = fix32::load_words(v, 4);
+    let step = if inverse { 6u16 } else { 2u16 };
+    let stride = if inverse { 2u16 } else { 6u16 };
+    let mut source = 0u16;
+    let mut destination = 0u16;
+    while destination < 6 {
+        let dot = fmul_lo32(fix32::load_words(basis, source), x)
+            + fmul_lo32(fix32::load_words(basis, source + stride), y)
+            + fmul_lo32(fix32::load_words(basis, source + stride * 2), z);
+        // Q16 multiplication by raw 16 arithmetic-shifts the wrapped sum by 12.
+        fix32::store_words(out, destination, dot * fix32::from_words(16, 0));
+        source += step;
+        destination += 2;
     }
 }
 pub fn yaw(v: Array<u16>, a: fix32, table: Array<i16>) {

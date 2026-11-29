@@ -1,12 +1,12 @@
 //! Reproducible arithmetic qualification through rustc, RCC, sim and core emu.
 use cpu_v3::{
-    CpuV3Core, CpuV3CoreInput, CpuV3CoreInputValue, CpuV3Sim, StepOutcome,
     rcc_backend::{self, CompilerOptions, CpuV3Program},
+    CpuV3Core, CpuV3CoreInput, CpuV3CoreInputValue, CpuV3Sim, StepOutcome,
 };
 use digital_design_circuit::build_circuit;
 use digital_design_hardware::{Module, ModuleIo};
 use rcc::frontend::{compile_program_named_checked, rustc_check::RustcCheck};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{error::Error, fs, path::Path};
 
 #[path = "auxiliary_hit_check.rs"]
@@ -21,6 +21,7 @@ mod closer_check;
 mod collision_check;
 #[path = "contact_effect_check.rs"]
 mod contact_effect_check;
+mod contact_transaction_check;
 #[path = "explosion_blasts_check.rs"]
 mod explosion_blasts_check;
 #[path = "explosion_check.rs"]
@@ -478,6 +479,32 @@ fn primitive_cases(output: &Path) -> Result<Value, Box<dyn Error>> {
     for i in 0..256 {
         cases.push((random(&mut seed), random(&mut seed), i));
     }
+    // Cover reciprocal quotient/remainder boundaries and the restoring
+    // fallback, including both signs and a quotient of 65535.
+    for divisor in [
+        2i32, 16, 33, 127, 128, 129, 193, 255, 256, 1009, 2048, 4095, 4096, 8191, 32767, 32768,
+        32769, 65537, 525000, 8388607,
+    ] {
+        for (quotient, remainder) in [
+            (0, 1),
+            (1, 0),
+            (13, divisor - 1),
+            (4095, 0),
+            (32761, divisor - 1),
+            (65535, 0),
+        ] {
+            if let Some(numerator) = divisor
+                .checked_mul(quotient)
+                .and_then(|v| v.checked_add(remainder))
+            {
+                for numerator in [numerator, -numerator] {
+                    for denominator in [divisor, -divisor] {
+                        cases.push((numerator, denominator, 3));
+                    }
+                }
+            }
+        }
+    }
     let mut input = Vec::new();
     for &(a, b, shift) in &cases {
         input.extend(words(a));
@@ -901,11 +928,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some("player-tail") => player_tail_check::run(&output, Path::new(&fixture))?,
             Some("player-control") => player_control_check::run(&output, Path::new(&fixture))?,
             Some("finish-drive") => finish_drive_check::run(&output, Path::new(&fixture))?,
+            Some("recorded-rails") => {
+                finish_drive_check::check_recorded_rails(&output, Path::new(&fixture))?
+            }
             Some("track-effects") => track_effects_check::run(&output, Path::new(&fixture))?,
             Some("vehicle-effects") => vehicle_effects_check::run(&output, Path::new(&fixture))?,
             Some("car-effects") => car_effects_check::run(&output, Path::new(&fixture))?,
             Some("car-motion") => car_motion_check::run(&output, Path::new(&fixture))?,
             Some("contact-effect") => contact_effect_check::run(&output, Path::new(&fixture))?,
+            Some("contact-transaction") => {
+                contact_transaction_check::run(&output, Path::new(&fixture))?
+            }
             Some("vehicle-inactive") => vehicle_inactive_check::run(&output, Path::new(&fixture))?,
             Some("vehicle-startup") => vehicle_startup_check::run(&output, Path::new(&fixture))?,
             Some("scene-initial") => scene_initial_check::run(&output, Path::new(&fixture))?,
@@ -976,6 +1009,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some("vehicle") => vehicle_cases(&output, Path::new(&fixture), limit)?,
             Some("trig-assets") => trig_check::run(&output, Path::new(&fixture))?,
             Some("trig-tables") => trig_check::tables(&output, Path::new(&fixture))?,
+            Some("angle-bounds") => trig_check::angle_bounds(&output)?,
             Some("polar-kernel") => polar_check::run(&output)?,
             Some("vehicle-core-candidate") => {
                 let qualified = std::env::args_os()
@@ -1401,12 +1435,10 @@ fn feed_drive(m: &mut [u16], input: &Value) {
 }
 
 fn read_i32(memory: &[u16], address: usize, count: usize) -> Value {
-    json!(
-        memory[address..address + count * 2]
-            .chunks_exact(2)
-            .map(|p| (u32::from(p[0]) | (u32::from(p[1]) << 16)) as i32)
-            .collect::<Vec<_>>()
-    )
+    json!(memory[address..address + count * 2]
+        .chunks_exact(2)
+        .map(|p| (u32::from(p[0]) | (u32::from(p[1]) << 16)) as i32)
+        .collect::<Vec<_>>())
 }
 fn write_i32(memory: &mut [u16], address: usize, values: &Value) {
     for (i, v) in values.as_array().unwrap().iter().enumerate() {

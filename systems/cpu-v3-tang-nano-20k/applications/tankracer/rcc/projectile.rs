@@ -96,10 +96,12 @@ pub fn random_word(seed: Array<u16>) -> u16 {
 pub fn basis(out: Array<u16>, pitch: fix32, yaw: fix32, sine: Array<i16>) {
     let x = (pitch.lo_bits() & 65532) >> 2;
     let y = (yaw.lo_bits() & 65532) >> 2;
-    let cx = trig_lookup::index(sine, 4096 + x);
-    let sx = trig_lookup::index(sine, x);
-    let cy = trig_lookup::index(sine, 4096 + y);
-    let sy = trig_lookup::index(sine, y);
+    let pitch = trig_lookup::pair(sine, 4096 + x, x);
+    let yaw = trig_lookup::pair(sine, 4096 + y, y);
+    let cx = n(pitch.lo_bits() as i16);
+    let sx = n(pitch.hi_bits() as i16);
+    let cy = n(yaw.lo_bits() as i16);
+    let sy = n(yaw.hi_bits() as i16);
     p(out, 0, cy);
     p(out, 1, n(0));
     p(out, 2, sy);
@@ -264,7 +266,7 @@ pub fn select_target(state: &State, cars: &projectile_sweep::Cars, tables: &Tabl
     if owner == 65535 {
         return n(-4);
     }
-    let own = &cars.records[owner];
+    let own = cars.row(owner);
     let mut best = fix32::from_words(40960, 15);
     p(s, 14, n(0));
     let mut slot = 0u16;
@@ -274,10 +276,10 @@ pub fn select_target(state: &State, cars: &projectile_sweep::Cars, tables: &Tabl
             slot += 1;
             continue;
         }
-        if id >= cars.count || !cars.records[id].present {
+        if !cars.has(id) {
             return n(-4);
         }
-        let peer = &cars.records[id];
+        let peer = cars.row(id);
         if peer.entity == g(s, 1) || peer.ai_disabled {
             slot += 1;
             continue;

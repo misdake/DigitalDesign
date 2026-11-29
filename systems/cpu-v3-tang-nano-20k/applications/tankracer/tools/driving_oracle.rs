@@ -3,6 +3,7 @@ mod driving_ground;
 #[allow(dead_code)]
 #[path = "terrain_assets.rs"]
 mod pages;
+mod recording_driving;
 #[allow(dead_code, clippy::needless_range_loop, clippy::manual_range_contains)]
 #[path = "vehicle_oracle.rs"]
 mod reference;
@@ -219,19 +220,34 @@ fn main() {
     let wall = fallback_start(&data, model.primary_local[0], pose.track_offsets[0]);
     starts.push(("fallback-forward", wall, 600000, false, false, false));
     starts.push(("fallback-reverse", wall, -600000, false, false, false));
+    let mut recorded = recording_driving::load(root, out);
+    let recording_mode = !recorded.is_empty();
+    let mut inputs: Vec<_> = starts
+        .into_iter()
+        .map(|(name, p, v, f, b, e)| (name.to_owned(), p, v, f, b, e, None))
+        .collect();
+    if recording_mode {
+        inputs.clear();
+        for sample in recorded.drain(..) {
+            inputs.push((
+                format!("recording-{}", sample.sequence),
+                sample.player.physics.motion.poses.physical_position,
+                0,
+                false,
+                false,
+                false,
+                Some(sample),
+            ));
+        }
+    }
     let mut cells = std::collections::BTreeSet::new();
-    for (name, position, velocity, force, boosted, effect) in starts {
-        let dt = 33;
+    for (name, position, velocity, force, boosted, effect, mut sample) in inputs {
+        let dt = sample.as_ref().map_or(33, |s| s.dt);
         let mut live_pose = pose.clone();
         let mut gun = original_gun.clone();
         let mut contacts = driving_ground::State::new(original_body.clone(), selected);
         let mut seed = 0x1234abcdu32;
-        let noise = ground::initialize_noise(&mut seed);
-        let world = ground::World {
-            terrain: &data,
-            surface_bumps: &surfaces.entries.map(|s| s.bump.into()),
-            noise,
-        };
+        let mut noise = ground::initialize_noise(&mut seed);
         let mut m = motion::State::default();
         m.poses.body.matrix = Matrix::IDENTITY;
         m.poses.reference = Matrix::IDENTITY;
@@ -274,6 +290,31 @@ fn main() {
                 pitch_rate: 123,
             };
         }
+        if let Some(ref mut sample) = sample {
+            m = sample.player.physics.motion.clone();
+            p = sample.player.physics.powertrain;
+            b = sample.player.prefix.boost.clone();
+            g = sample.player.physics.contact.clone();
+            live_pose = sample.player.physics.pose.clone();
+            gun = sample.player.model.parts[Part::Gun.slot()]
+                .as_ref()
+                .unwrap()
+                .geometry()
+                .vertices
+                .clone();
+            contacts = sample.contacts.take().unwrap();
+            seed = sample.seed;
+            noise = sample.noise;
+        }
+        let world = ground::World {
+            terrain: &data,
+            surface_bumps: &surfaces.entries.map(|s| s.bump.into()),
+            noise,
+        };
+        let mut attitude_config = attitude::Config::from(s);
+        if let Some(ref sample) = sample {
+            attitude_config.numerics = sample.numerics;
+        }
         let mut initial = state(&m, &p, &b, &g, &data);
         initial.extend(body_state(&m, &live_pose, &gun));
         initial.extend(contacts.snapshot(seed));
@@ -314,7 +355,9 @@ fn main() {
             0,
         ];
         for index in 0..steps {
-            let number = index as u32 + 1;
+            let number = sample
+                .as_ref()
+                .map_or(index as u32 + 1, |s| s.frame + index as u32 + 1);
             let applied = boosted && index == 0;
             if applied {
                 b.apply(
@@ -324,15 +367,19 @@ fn main() {
                 );
             }
             b.decay(dt, true);
-            let input = drive::Input {
-                throttle: if index < steps * 2 / 3 {
-                    if velocity < 0 { -65535 } else { 65535 }
-                } else {
-                    0
-                },
-                brake: if index >= steps * 2 / 3 { 65535 } else { 0 },
-                steering: if index % 16 < 8 { 1000 } else { -1000 },
-                ..Default::default()
+            let input = if let Some(ref sample) = sample {
+                sample.player.input.drive
+            } else {
+                drive::Input {
+                    throttle: if index < steps * 2 / 3 {
+                        if velocity < 0 { -65535 } else { 65535 }
+                    } else {
+                        0
+                    },
+                    brake: if index >= steps * 2 / 3 { 65535 } else { 0 },
+                    steering: if index % 16 < 8 { 1000 } else { -1000 },
+                    ..Default::default()
+                }
             };
             let sample_env = ground::Environment {
                 tracks: m.poses.tracks.map(|t| Transform {
@@ -433,7 +480,7 @@ fn main() {
             contacts.respond(&mut m, &p, &mut g, number, &mut seed);
             m.integrate_and_pose(
                 &motion::Config {
-                    attitude: &attitude::Config::from(s),
+                    attitude: &attitude_config,
                     body: &body::Tuning::default(),
                     pose: &live_pose,
                 },
@@ -474,7 +521,7 @@ fn main() {
                 "high-speed fallback must cause live track/body damage"
             );
         }
-        cases.push(json!({"name":name,"car_bindings":car_bindings,"initial":initial,"seed_after_noise":initial_seed,"noise":noise,"environment":flat_env,"frames":frames,"cells":visited,"fallback_contacts":fallback_contacts}));
+        cases.push(json!({"name":name,"attitude_orthogonal":attitude_config.numerics == attitude::Numerics::OrthogonalV1,"car_bindings":car_bindings,"initial":initial,"seed_after_noise":initial_seed,"noise":noise,"environment":flat_env,"frames":frames,"cells":visited,"fallback_contacts":fallback_contacts}));
     }
     let mut collision = Vec::new();
     let mut directory = [65535u16; 64];

@@ -8,7 +8,9 @@ fn run_impact(input: Array<u16>, out: Array<u16>, sine: Array<i16>, angle: Array
         impact::batch_zero(),
         impact::batch_zero(),
     ]);
+    let visual_rows: Buf<u16, 64> = Buf::new([65535; 64]);
     let mut state = impact::State {
+        visuals: Ptr::from_addr(0),
         page: 65535,
         batches: batches.as_array(),
         next: attitude::get(input, 7),
@@ -40,7 +42,12 @@ fn run_impact(input: Array<u16>, out: Array<u16>, sine: Array<i16>, angle: Array
         forward_offset: unsafe { input.as_ptr().add(60).as_u16_array() },
         reverse_offset: unsafe { input.as_ptr().add(66).as_u16_array() },
     };
-    let layout = unsafe { Ptr::from_addr(0x1ffd).read(0) };
+    let options = unsafe { Ptr::from_addr(0x1ffd).read(0) };
+    let layout = options & 3;
+    let check_partial = options & 4 != 0;
+    if check_partial {
+        state.visuals = visual_rows.as_array().as_ptr();
+    }
     let banked = layout != 0;
     let original_page = read_dseg_page(2);
     if banked {
@@ -148,6 +155,14 @@ fn run_impact(input: Array<u16>, out: Array<u16>, sine: Array<i16>, angle: Array
         i += 1;
     }
     impact_capture::write(&mut state, &vehicle, &mut context, out);
+    if check_partial {
+        let rows = visual_rows.as_array();
+        if rows[0u16] != impact::NO_VISUAL || rows[16u16] != impact::NO_VISUAL
+            || rows[32u16] != impact::NO_VISUAL || rows[48u16] != impact::NO_VISUAL
+        {
+            halt(0x7f8d);
+        }
+    }
     if read_dseg_page(2) != original_page {
         halt(0x7f72);
     }

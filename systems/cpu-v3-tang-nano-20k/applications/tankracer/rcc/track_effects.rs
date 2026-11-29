@@ -92,54 +92,64 @@ fn contact(kind: fix32) -> bool {
 fn style(t: &SprayTuning, kind: fix32) -> Array<u16> {
     at(t.styles, kind.lo_bits() * 8)
 }
+// Signed particle motion uses the legacy sign/magnitude shift, including INT_MIN.
+#[inline]
+pub fn trunc_scale(value: fix32, coefficient: fix32) -> fix32 {
+    let shifted = value.abs() * coefficient;
+    if value < fix32::zero() {
+        return -shifted;
+    }
+    shifted
+}
 pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
-    p(s.header, 2, n(0));
+    let mut count = 0u16;
+    let life_step = fmul_lo32(input.dt, fix32::from_words(6, 0)).lo_bits();
+    let size_step = fmul_lo32(input.dt, fix32::from_words(2, 0)).lo_bits();
     let mut free = 65535u16;
     let mut i = 0u16;
     while i < 8 {
         let row = at(s.particles, i * 24);
-        if g(row, 6) < n(1) {
+        if fix32::load_words(row, 12) < fix32::from_words(1, 0) {
             free = i;
             i += 1;
             continue;
         }
-        p(s.header, 2, g(s.header, 2) + n(1));
-        let kind = g(row, 10);
+        count += 1;
+        let kind = fix32::load_words(row, 20);
         if kind.hi_bits() != 0 || kind.lo_bits() >= 6 {
+            p(s.header, 2, fix32::from_words(count, 0));
             return n(-1);
         }
         let config = style(t, kind);
-        p(
+        let damping = fix32::from_words(940, 0);
+        let shift10 = fix32::from_words(64, 0);
+        let shift8 = fix32::from_words(256, 0);
+        let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), damping), shift10);
+        let vy = fix32::load_words(row, 8) - fix32::from_words(100, 0);
+        let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), damping), shift10);
+        fix32::store_words(row, 6, vx);
+        fix32::store_words(row, 8, vy);
+        fix32::store_words(row, 10, vz);
+        fix32::store_words(
             row,
-            3,
-            integer::trunc_shift(integer::mul(g(row, 3), n(940)), 10),
+            0,
+            fix32::load_words(row, 0) + trunc_scale(fmul_lo32(input.dt, vx), shift8),
         );
-        p(row, 4, g(row, 4) - n(100));
-        p(
+        let y = fix32::load_words(row, 2) + trunc_scale(fmul_lo32(input.dt, vy), shift8);
+        let floor = fix32::load_words(row, 16);
+        fix32::store_words(row, 2, if y < floor { floor } else { y });
+        fix32::store_words(
             row,
-            5,
-            integer::trunc_shift(integer::mul(g(row, 5), n(940)), 10),
+            4,
+            fix32::load_words(row, 4) + trunc_scale(fmul_lo32(input.dt, vz), shift8),
         );
-        let mut axis = 0u16;
-        while axis < 3 {
-            p(
-                row,
-                axis,
-                g(row, axis) + integer::trunc_shift(integer::mul(input.dt, g(row, 3 + axis)), 8),
-            );
-            axis += 1;
-        }
-        p(
-            row,
-            6,
-            narrow(g(row, 6) - narrow(integer::mul(input.dt, n(6)))),
-        );
-        p(row, 7, word(g(row, 7) + integer::mul(input.dt, n(2))));
-        if g(row, 1) < g(row, 8) {
-            p(row, 1, g(row, 8));
-        }
-        if g(config, 0) != n(0) {
-            let mut angle = integer::mul(input.dt, narrow(g(config, 0)));
+        let life = (fix32::load_words(row, 12).lo_bits() - life_step) as i16;
+        fix32::store_words(row, 12, fix32::from_words(life as u16, (life >> 15) as u16));
+        let size = fix32::load_words(row, 14).lo_bits() + size_step;
+        fix32::store_words(row, 14, fix32::from_words(size, 0));
+        let spin = fix32::load_words(config, 0);
+        if spin != fix32::zero() {
+            let mut angle = fmul_lo32(input.dt, narrow(spin));
             if g(row, 11) != n(0) {
                 angle = -angle;
             }
@@ -147,6 +157,7 @@ pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
         }
         i += 1;
     }
+    p(s.header, 2, fix32::from_words(count, 0));
     p(s.header, 0, g(s.header, 0) + input.dt);
     if free == 65535 || g(s.header, 0) < n(40) {
         return n(0);

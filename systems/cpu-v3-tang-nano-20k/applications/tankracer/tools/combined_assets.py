@@ -56,7 +56,20 @@ def main():
     source = (render / 'map_stage.rs').read_text().replace('boot_resources', 'static_resources')
     (modules / 'map_stage.rs').write_text('#![link_cseg = "frame"]\n' + source)
     (modules / 'static_resources.rs').write_bytes((render / 'tankracer_static.rs').read_bytes())
-    (modules / 'frame_output.rs').write_text('mod range_map;\npub use range_map::Renderer;\n')
+    (modules / 'frame_output.rs').write_text('''use crate::dsl_rt::*;
+mod range_map;
+pub use range_map::Renderer;
+
+pub const SPARKS_LIVE: bool = false;
+
+pub fn spark_initial() -> Buf<u16, 64> {
+    Buf::new([65535; 64])
+}
+
+pub fn draw(renderer: &mut Renderer, frame: u16, _sparks: Array<u16>) {
+    renderer.draw(frame);
+}
+''')
     (output / 'assets.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 

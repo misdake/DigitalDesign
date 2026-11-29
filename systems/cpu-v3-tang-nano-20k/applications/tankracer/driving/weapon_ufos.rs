@@ -97,32 +97,6 @@ pub fn place(
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
     }
-    let empty = scene_ufos::Car {
-        present: false,
-        player: false,
-        slot: 0,
-        disabled: false,
-        position: ptr(0),
-        basis: ptr(0),
-    };
-    let cars: Buf<scene_ufos::Car, 3> = Buf::new([empty; 3]);
-    let mut rows = cars.as_array();
-    let mut i = 0u16;
-    while i < state.car_count {
-        let car = &state.cars[i];
-        rows[i] = scene_ufos::Car {
-            present: true,
-            player: car.player,
-            slot: car.slot,
-            disabled: g(
-                ptr(0xc000 + car_runtime::CAR_WORD + i * car_runtime::CAR_WORDS + 950),
-                0,
-            ) != n(0),
-            position: at(car.motion, 18),
-            basis: car.attitude,
-        };
-        i += 1;
-    }
     let entity = scene_ufos::spawn(
         scene,
         &mut state.lifetime,
@@ -139,7 +113,8 @@ pub fn place(
             emitter: n(0),
             destination: destination.as_array(),
             cars: scene_ufos::Cars {
-                records: cars.as_array(),
+                records: unsafe { Ptr::from_addr(0).as_array::<scene_ufos::Car>() },
+                live: state.cars,
                 count: state.car_count,
                 present: true,
             },
@@ -161,7 +136,7 @@ pub fn tick(
     frame: Array<u16>,
     entity: fix32,
 ) -> fix32 {
-    if state.car_count == 0 || state.car_count > 3 {
+    if state.car_count == 0 || state.car_count > DRIVING_CAR_LIMIT {
         return n(-4);
     }
     let header: Buf<u16, 56> = Buf::new([0; 56]);
@@ -206,18 +181,19 @@ pub fn tick(
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
     }
-    let travel: Buf<u16, 24> = Buf::new([0; 24]);
+    let travel: Buf<u16, 64> = Buf::new([0; 64]);
     let t = travel.as_array();
-    let car_info: Buf<u16, 24> = Buf::new([0; 24]);
+    let car_info: Buf<u16, 64> = Buf::new([0; 64]);
     let info = car_info.as_array();
-    let cars: Buf<scene_vehicle_transfer::Car, 3> = Buf::new([
-        transfer_car(&state.cars[0u16], player, at(t, 0), 0),
-        transfer_car(&state.cars[1u16], player, at(t, 8), 1),
-        transfer_car(&state.cars[2u16], player, at(t, 16), 2),
-    ]);
+    let first = transfer_car(&state.cars[0u16], player, t, 0);
+    let cars: Buf<scene_vehicle_transfer::Car, 8> = Buf::new([first; 8]);
+    let mut rows = cars.as_array();
     let mut i = 0u16;
     while i < state.car_count {
         let car = &state.cars[i];
+        if i != 0 {
+            rows[i] = transfer_car(car, player, at(t, (i * 8) as i16), i);
+        }
         let mut point = 0u16;
         while point < 4 {
             p(t, i * 4 + point, g(car.suspension, point * 6 + 3));
@@ -383,7 +359,7 @@ fn transfer_car(
     travel: Array<u16>,
     own: u16,
 ) -> scene_vehicle_transfer::Car {
-    let b = ptr(0xc000 + car_runtime::CAR_WORD + own * car_runtime::CAR_WORDS);
+    let b = car.effects;
     let core = at(player.prefixes, (own * 50) as i16);
     let route = at(player.fields, (own * 30) as i16);
     scene_vehicle_transfer::Car {
@@ -405,7 +381,7 @@ fn transfer_car(
             checkpoint: route,
             passed: at(route, 4),
             laps: at(route, 24),
-            controls: ptr(0xc000 + car_runtime::METADATA_WORD + 2 + own * 28),
+            controls: at(car.metadata, 2),
             velocity: car.motion,
             acceleration: at(car.drive, 26),
             angular: at(car.attitude, 42),
@@ -457,7 +433,7 @@ pub fn attach(
     if flags.lo_bits() & 4 != 0 {
         return n(1);
     }
-    if g(impact.cars[index].blast, 3) >= n(1) || attached {
+    if g(state.cars[index].blast, 3) >= n(1) || attached {
         return n(0);
     }
     let resources: Buf<u16, 6> = Buf::new([0; 6]);
@@ -468,32 +444,6 @@ pub fn attach(
         fix32::from_words(h[38u16] + h[48u16], 0),
         6,
     );
-    let empty = scene_ufos::Car {
-        present: false,
-        player: false,
-        slot: 0,
-        disabled: false,
-        position: ptr(0),
-        basis: ptr(0),
-    };
-    let cars: Buf<scene_ufos::Car, 3> = Buf::new([empty; 3]);
-    let mut rows = cars.as_array();
-    let mut i = 0u16;
-    while i < state.car_count {
-        let car = &state.cars[i];
-        rows[i] = scene_ufos::Car {
-            present: true,
-            player: car.player,
-            slot: car.slot,
-            disabled: g(
-                ptr(0xc000 + car_runtime::CAR_WORD + i * car_runtime::CAR_WORDS + 950),
-                0,
-            ) != n(0),
-            position: at(car.motion, 18),
-            basis: car.attitude,
-        };
-        i += 1;
-    }
     let destination: Buf<u16, 6> = Buf::new([0; 6]);
     let entity = scene_ufos::spawn(
         scene,
@@ -511,7 +461,8 @@ pub fn attach(
             emitter: n(0),
             destination: destination.as_array(),
             cars: scene_ufos::Cars {
-                records: cars.as_array(),
+                records: unsafe { Ptr::from_addr(0).as_array::<scene_ufos::Car>() },
+                live: state.cars,
                 count: state.car_count,
                 present: true,
             },

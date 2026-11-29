@@ -1,8 +1,11 @@
 //! Complete post-collision motion: integrate, articulate, pose, then finish.
 use crate::dsl_rt::*;
-use crate::{attitude, body, integer, vehicle_pose};
+use crate::{attitude, body, integer, vehicle, vehicle_pose};
 pub struct State {
     pub poses: vehicle_pose::State,
+    // Native vehicles already store the attitude lanes in the kernel's order.
+    // Detached component fixtures can supply distinct column views.
+    pub packed_attitude: Array<u16>,
     pub previous: Array<u16>,
     pub velocity: Array<u16>,
     pub angular: Array<u16>,
@@ -33,7 +36,8 @@ pub struct Frame {
     pub number: fix32,
     pub player: bool,
     pub mode: fix32,
-    pub pose: vehicle_pose::Environment,
+    pub pose_timer: u16,
+    pub pose_values: Array<u16>,
 }
 fn n(v: i16) -> fix32 {
     fix32::from_words(v as u16, (v >> 15) as u16)
@@ -44,18 +48,15 @@ fn g(v: Array<u16>, i: u16) -> fix32 {
 fn p(v: Array<u16>, i: u16, x: fix32) {
     fix32::store_words(v, i * 2, x);
 }
-fn copy(mut to: Array<u16>, from: Array<u16>, words: u16) {
-    let mut i = 0u16;
-    while i < words {
-        to[i] = from[i];
-        i += 1;
-    }
-}
 pub fn integrate_and_pose(state: &State, config: &Config, frame: &Frame) -> fix32 {
     if frame.dt <= n(0) {
         return n(-2);
     }
-    copy(state.previous, state.poses.physical_position, 6);
+    vec3::store_words(
+        state.previous,
+        0,
+        vec3::load_words(state.poses.physical_position, 0),
+    );
     let mut i = 0u16;
     while i < 3 {
         p(
@@ -66,11 +67,64 @@ pub fn integrate_and_pose(state: &State, config: &Config, frame: &Frame) -> fix3
         );
         i += 1;
     }
-    // The source commits this attitude transaction only on success. Integrated
-    // physical/previous positions survive a normalization failure.
+    if !advance_attitude(state, config, frame) {
+        return n(-2);
+    }
+    if body::articulate(
+        state.articulation,
+        config.body,
+        state.gun,
+        state.gun_binding,
+        frame.dt,
+    ) != 0
+    {
+        return n(-1);
+    }
+    if frame.player && frame.mode != n(2) && frame.mode != n(3) {
+        body::lean(state.lean, state.acceleration, config.body, frame.dt);
+    }
+    vehicle_pose::update(
+        &state.poses,
+        config.pose,
+        state.travel,
+        &vehicle_pose::Environment {
+            timer: frame.pose_timer,
+            values: frame.pose_values,
+            recoil: g(state.articulation, 0),
+            pitch: g(state.articulation, 2),
+        },
+        config.sine,
+        config.angle,
+    )
+}
+
+fn advance_attitude(state: &State, config: &Config, frame: &Frame) -> bool {
+    let controls: Buf<u16, 3> = Buf::new([0; 3]);
+    let mut control = controls.as_array();
+    fix32::store_words(control, 0, frame.dt);
+    let low = frame.number.lo_bits() % 10;
+    let high = frame.number.hi_bits();
+    control[2u16] = if high == 0 {
+        low
+    } else {
+        (low + (high % 10) * 6) % 10
+    };
+    let flags: Buf<u16, 1> = Buf::new([0; 1]);
+    let packed = state.packed_attitude;
+    if packed.as_ptr().addr() != 0 {
+        return attitude::step_with_rollback(
+            packed,
+            config.attitude,
+            control,
+            config.sine,
+            config.angle,
+            flags.as_array(),
+        );
+    }
+    // Detached columns commit together after the same attitude kernel.
     let transaction: Buf<u16, 58> = Buf::new([0; 58]);
     let a = transaction.as_array();
-    copy(a, state.poses.reference, 18);
+    vehicle_pose::copy_basis(a, state.poses.reference);
     let mut axis = 0u16;
     while axis < 9 {
         p(a, 9 + axis, g(state.poses.body_basis, axis));
@@ -85,20 +139,15 @@ pub fn integrate_and_pose(state: &State, config: &Config, frame: &Frame) -> fix3
     }
     p(a, 24, g(state.acceleration, 1));
     p(a, 25, g(state.acceleration, 0));
-    let controls: Buf<u16, 3> = Buf::new([0; 3]);
-    let mut c = controls.as_array();
-    fix32::store_words(c, 0, frame.dt);
-    c[2u16] = (frame.number.lo_bits() % 10 + (frame.number.hi_bits() % 10) * 6) % 10;
-    let flags: Buf<u16, 1> = Buf::new([0; 1]);
     if !attitude::step(
         a,
         config.attitude,
-        c,
+        control,
         config.sine,
         config.angle,
         flags.as_array(),
     ) {
-        return n(-2);
+        return false;
     }
     axis = 0;
     while axis < 9 {
@@ -111,33 +160,7 @@ pub fn integrate_and_pose(state: &State, config: &Config, frame: &Frame) -> fix3
         p(state.angular, axis, g(a, 21 + axis));
         axis += 1;
     }
-    let body_config: Buf<u16, 14> = Buf::new([0; 14]);
-    let b = body_config.as_array();
-    copy(b, config.body, 12);
-    p(b, 6, frame.dt);
-    if body::articulate(state.articulation, b, state.gun, state.gun_binding) != 0 {
-        return n(-1);
-    }
-    if frame.player && frame.mode != n(2) && frame.mode != n(3) {
-        body::lean(state.lean, state.acceleration, b);
-    }
-    let pose_values: Buf<u16, 36> = Buf::new([0; 36]);
-    let e = pose_values.as_array();
-    copy(e, frame.pose.values, 36);
-    // Articulation supplies these dependent values at this exact point.
-    p(e, 6, g(state.articulation, 0));
-    p(e, 7, g(state.articulation, 2));
-    vehicle_pose::update(
-        &state.poses,
-        config.pose,
-        state.travel,
-        &vehicle_pose::Environment {
-            timer: frame.pose.timer,
-            values: e,
-        },
-        config.sine,
-        config.angle,
-    )
+    true
 }
 // Called only after the complete immediate effects stage succeeds (dt > 0).
 pub fn finish(state: &State, dt: fix32) {
@@ -151,13 +174,5 @@ pub fn finish(state: &State, dt: fix32) {
     );
     let mut ready = state.ready;
     ready[0u16] = 1;
-    let mut i = 0u16;
-    while i < 4 {
-        p(
-            state.rates,
-            i,
-            integer::div(integer::mul(g(state.rates, i), n(40)), dt),
-        );
-        i += 1;
-    }
+    vehicle::finish_rates(state.rates, dt);
 }

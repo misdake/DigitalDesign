@@ -4,6 +4,14 @@ use crate::{
     attitude, collision, ground, integer, particle_sprite, projectile, projectile_sweep,
     projectile_trail, trig_lookup,
 };
+
+// Signed Q16.16 multiplication implements the fixed arithmetic shifts.
+const SHIFT_1: fix32 = fix32::from_words(32768, 0);
+const SHIFT_2: fix32 = fix32::from_words(16384, 0);
+const SHIFT_5: fix32 = fix32::from_words(2048, 0);
+const SHIFT_8: fix32 = fix32::from_words(256, 0);
+const SHIFT_12: fix32 = fix32::from_words(16, 0);
+
 pub struct Frame {
     pub dt: fix32,
     pub number: fix32,
@@ -70,11 +78,11 @@ fn steer(
 ) -> fix32 {
     let x = g(target, 0) - g(position, 0);
     let z = g(target, 2) - g(position, 2);
-    let mut a = integer::sar(fmul_lo32(x, g(matrix, 0)) + fmul_lo32(z, g(matrix, 2)), 12) + offset;
-    let mut b = integer::sar(fmul_lo32(x, g(matrix, 6)) + fmul_lo32(z, g(matrix, 8)), 12);
+    let mut a = ((fmul_lo32(x, g(matrix, 0)) + fmul_lo32(z, g(matrix, 2))) * SHIFT_12) + offset;
+    let mut b = (fmul_lo32(x, g(matrix, 6)) + fmul_lo32(z, g(matrix, 8))) * SHIFT_12;
     if abs(a) > fix32::from_words(32768, 0) || abs(b) > fix32::from_words(32768, 0) {
-        a = integer::sar(a, 1);
-        b = integer::sar(b, 1);
+        a = a * SHIFT_1;
+        b = b * SHIFT_1;
     }
     let angle = attitude::angle(ctx.tables.angle, a, b);
     if angle == n(-1) {
@@ -162,7 +170,7 @@ pub fn advance(
             {
                 return n(-2);
             }
-            gravity = integer::sar(gravity, 2);
+            gravity = gravity * SHIFT_2;
         } else {
             let pitch = attitude::angle(ctx.tables.angle, g(s, 6), g(s, 5));
             if pitch == n(-1) {
@@ -177,7 +185,7 @@ pub fn advance(
     }
     if kind == 0 || kind == 4 || kind == 5 {
         let mut sprite = sprite;
-        sprite[20u16] += integer::sar(fmul_lo32(n(9318), dt), 8).lo_bits();
+        sprite[20u16] += (fmul_lo32(n(9318), dt) * SHIFT_8).lo_bits();
     }
     let mut target = 65535u16;
     if g(s, 14) != n(0) {
@@ -188,7 +196,7 @@ pub fn advance(
             pose.basis,
             at(s, 10),
             pose.position,
-            frame.cars.records[target].position,
+            frame.cars.position(target),
             n(0),
             ctx,
         );
@@ -226,7 +234,7 @@ pub fn advance(
             p(
                 s,
                 13,
-                integer::from_i16((g(s, 13).lo_bits() - integer::sar(dt, 1).lo_bits()) as i16),
+                integer::from_i16((g(s, 13).lo_bits() - (dt * SHIFT_1).lo_bits()) as i16),
             );
         }
         out.kind = 1;
@@ -264,12 +272,12 @@ pub fn advance(
         p(
             pose.position,
             0,
-            g(pose.position, 0) + integer::sar(fmul_lo32(dt, g(s, 5)), 8),
+            g(pose.position, 0) + (fmul_lo32(dt, g(s, 5)) * SHIFT_8),
         );
         p(
             pose.position,
             2,
-            g(pose.position, 2) + integer::sar(fmul_lo32(dt, g(s, 7)), 8),
+            g(pose.position, 2) + (fmul_lo32(dt, g(s, 7)) * SHIFT_8),
         );
         if kind == 2 {
             if (frame.entity.lo_bits() ^ frame.number.lo_bits()) & 1 == 0 || g(s, 3) == n(0) {
@@ -283,7 +291,7 @@ pub fn advance(
                     p(
                         pose.position,
                         1,
-                        g(pose.position, 1) + integer::sar(g(s, 16) - g(pose.position, 1), 1),
+                        g(pose.position, 1) + ((g(s, 16) - g(pose.position, 1)) * SHIFT_1),
                     );
                 }
             } else {
@@ -331,13 +339,13 @@ pub fn advance(
                 let color = fix32::from_words(particle_sprite::color(ctx.shared.homing, 1), 0);
                 let mut value = n(0);
                 if g(ctx.shared.core, 4) != n(0) {
-                    value = color + integer::sar(dt, 1);
+                    value = color + dt * SHIFT_1;
                     if value > n(80) {
                         p(ctx.shared.core, 4, n(0));
                         value = n(80);
                     }
                 } else {
-                    value = color - integer::sar(dt, 1);
+                    value = color - dt * SHIFT_1;
                     if value < n(0) {
                         p(ctx.shared.core, 4, n(1));
                         value = n(0);
@@ -347,24 +355,24 @@ pub fn advance(
             }
             p(ctx.shared.core, 2, frame.number);
             let lookup = ((g(s, 3).lo_bits() * 48) & 65532) >> 2;
-            let wobble = integer::sar(trig_lookup::index(ctx.tables.sine, lookup) - g(s, 23), 5);
+            let wobble = (trig_lookup::index(ctx.tables.sine, lookup) - g(s, 23)) * SHIFT_5;
             p(s, 23, integer::from_i16(wobble.lo_bits() as i16));
             p(
                 pose.position,
                 0,
-                g(pose.position, 0) + integer::sar(fmul_lo32(g(s, 23), g(state.reference, 0)), 12),
+                g(pose.position, 0) + (fmul_lo32(g(s, 23), g(state.reference, 0)) * SHIFT_12),
             );
             p(
                 pose.position,
                 2,
-                g(pose.position, 2) + integer::sar(fmul_lo32(g(s, 23), g(state.reference, 2)), 12),
+                g(pose.position, 2) + (fmul_lo32(g(s, 23), g(state.reference, 2)) * SHIFT_12),
             );
             if g(s, 3) < g(ctx.resources.tuning, 13) && target != 65535 {
                 let status = steer(
                     state.reference,
                     at(s, 10),
                     pose.position,
-                    frame.cars.records[target].position,
+                    frame.cars.position(target),
                     g(ctx.shared.core, 1),
                     ctx,
                 );
@@ -377,17 +385,16 @@ pub fn advance(
                 s,
                 22,
                 integer::from_i16(
-                    (g(s, 22).lo_bits() + integer::sar(fmul_lo32(dt, n(16773)), 8).lo_bits())
-                        as i16,
+                    (g(s, 22).lo_bits() + (fmul_lo32(dt, n(16773)) * SHIFT_8).lo_bits()) as i16,
                 ),
             );
             attitude::rotate(pose.basis, 0, 2, g(s, 22), ctx.tables.sine);
         } else {
-            p(s, 6, g(s, 6) - integer::sar(fmul_lo32(gravity, dt), 8));
+            p(s, 6, g(s, 6) - (fmul_lo32(gravity, dt) * SHIFT_8));
             p(
                 pose.position,
                 1,
-                g(pose.position, 1) + integer::sar(fmul_lo32(dt, g(s, 6)), 8),
+                g(pose.position, 1) + (fmul_lo32(dt, g(s, 6)) * SHIFT_8),
             );
         }
     }

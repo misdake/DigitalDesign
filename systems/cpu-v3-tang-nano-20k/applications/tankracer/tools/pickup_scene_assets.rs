@@ -29,12 +29,21 @@ pub fn configuration(world: &SinglePlayer) -> Vec<Value> {
     out
 }
 pub fn flights(world: &SinglePlayer) -> Vec<i32> {
-    let mut out = Vec::new();
+    let out: Vec<_> = flight_rows(world)
+        .into_iter()
+        .flat_map(|(_, row)| row)
+        .collect();
+    assert_eq!(out.len(), 810);
+    out
+}
+pub fn flight_rows(world: &SinglePlayer) -> Vec<(usize, Vec<i32>)> {
+    let mut rows = Vec::new();
     for id in 0..world.objects.world.colliders.len() {
         let Some(Actor::Powerup(p)) = world.objects.components.actors.get(ObstacleId(id)) else {
             continue;
         };
         let f = &p.flight;
+        let mut out = Vec::with_capacity(27);
         out.extend(f.angular);
         out.extend(f.normal);
         out.extend([
@@ -54,9 +63,9 @@ pub fn flights(world: &SinglePlayer) -> Vec<i32> {
             out.extend([0; 12]);
         }
         out.push(p.kind as i32);
+        rows.push((id, out));
     }
-    assert_eq!(out.len(), 810);
-    out
+    rows
 }
 pub fn capture(world: &SinglePlayer) -> Vec<u16> {
     let mut values = flights(world);

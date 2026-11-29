@@ -5,6 +5,8 @@ mod debris_scene_assets;
 mod deform_assets;
 mod driving_capture;
 mod driving_devices;
+#[cfg(feature = "recorded-frame")]
+mod driving_ground;
 mod driving_step;
 mod finish_scene_assets;
 mod finish_transfer_assets;
@@ -20,6 +22,12 @@ mod player_scene_assets;
 mod prefix_scene_assets;
 #[allow(dead_code)]
 mod projectile_snapshot;
+#[cfg(feature = "recorded-frame")]
+mod recorded_frame;
+#[cfg(feature = "recorded-frame")]
+mod recorded_vehicle_assets;
+#[cfg(feature = "recorded-frame")]
+mod recording_driving;
 #[allow(dead_code, clippy::needless_range_loop, clippy::manual_range_contains)]
 #[path = "vehicle_oracle.rs"]
 mod reference;
@@ -401,6 +409,11 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let root = Path::new(&args[0]);
     let out = Path::new(&args[1]);
+    #[cfg(feature = "recorded-frame")]
+    if args[2] == "--recorded-frame" {
+        recorded_frame::export(root, out, args[3].parse().unwrap());
+        return;
+    }
     let steps: usize = args[2].parse().unwrap();
     let template_world = reference_world::two_cars(root, 1);
     let originals = [
@@ -1237,6 +1250,13 @@ fn main() {
             false,
         ),
     ] {
+        // The world harness shares the authored deformation directory with
+        // the dynamic case. Export it once before running the world frames.
+        let world_only = std::env::var("TANKRACER_DRIVING_SCOPE").as_deref() == Ok("world");
+        let world_assets_only = world_only && name == "complete-dynamic";
+        if world_only && !world_assets_only && !name.starts_with("complete-player-world") {
+            continue;
+        }
         // Long emitter sequences are independent of the short slot-scan fixtures.
         if emitters_only && !name.starts_with("complete-player-emitter") {
             continue;
@@ -1505,6 +1525,9 @@ fn main() {
                 deform_id_image = Some(mesh_ids);
             }
             fs::write(path, encoded).unwrap();
+        }
+        if world_assets_only {
+            continue;
         }
         let mut startup_models = Vec::new();
         for (i, original) in originals.iter().enumerate() {
@@ -2227,7 +2250,17 @@ fn main() {
             },
         };
         let case_steps = if world_pass {
-            steps.clamp(if constructed { 4 } else { 8 }, 32)
+            // Cold startup also qualifies the first complete world frame on its own.
+            steps.clamp(
+                if cold_scene {
+                    1
+                } else if constructed {
+                    4
+                } else {
+                    8
+                },
+                32,
+            )
         } else if object_ufo {
             steps.clamp(3, 80)
         } else if flock_sequence {

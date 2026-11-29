@@ -5,3 +5,12 @@ use crate::integer;
 pub fn index(table: Array<i16>, index: u16) -> fix32 {
     integer::from_i16(table[index])
 }
+
+// Low word is the first table element, high word the second.
+pub fn pair(table: Array<i16>, first: u16, second: u16) -> fix32 {
+    fix32::from_words(table[first] as u16, table[second] as u16)
+}
+
+pub fn steep_angle_limit(_table: Array<i16>) -> u16 {
+    0
+}

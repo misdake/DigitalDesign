@@ -78,19 +78,11 @@ pub fn power_stage(
     }
     let big = drive::large(m);
     drive::transform(m, a, d, false, big);
-    let mut i = 0u16;
-    while i < 3 {
-        p(d, 3 + i, g(a, 21 + i));
-        i += 1;
-    }
+    vec3::store_words(d, 6, vec3::load_words(a, 42));
     p(d, 9, g(m, 15));
     p(d, 12, g(m, 14));
     let status = drive::step(d, c, f);
-    i = 0;
-    while i < 3 {
-        p(a, 21 + i, g(d, 3 + i));
-        i += 1;
-    }
+    vec3::store_words(a, 42, vec3::load_words(d, 6));
     p(m, 14, g(d, 12));
     p(m, 15, g(d, 9));
     if status != 0 {
@@ -154,7 +146,7 @@ pub fn attitude_stage(
 // Physical fields of pose::update, then the successful-frame 40/dt rate scale.
 pub fn finish(s: Array<u16>, a: Array<u16>, m: Array<u16>, pose: Array<u16>, f: Array<u16>) {
     publish_pose(s, a, m, pose);
-    finish_rates(m, g(f, 0));
+    finish_rates(unsafe { m.as_ptr().add(24).as_u16_array() }, g(f, 0));
 }
 pub fn publish_pose(s: Array<u16>, a: Array<u16>, m: Array<u16>, pose: Array<u16>) {
     let mut i = 0u16;
@@ -180,14 +172,30 @@ pub fn publish_pose(s: Array<u16>, a: Array<u16>, m: Array<u16>, pose: Array<u16
     }
     p(m, 10, g(m, 10) + integer::sar(sum, 3));
 }
-pub fn finish_rates(m: Array<u16>, dt: fix32) {
-    let mut i = 0;
-    while i < 4 {
-        p(
-            m,
-            12 + i,
-            integer::div(integer::mul(g(m, 12 + i), n(40)), dt),
-        );
-        i += 1;
+pub fn finish_rates(rates: Array<u16>, dt: fix32) {
+    let mut scale = fix32::zero();
+    let mut bias = fix32::zero();
+    if dt == fix32::from_words(16, 0) {
+        scale = fix32::from_words(4096, 0);
+        bias = fix32::from_words(15, 0);
+    } else if dt == fix32::from_words(32, 0) {
+        scale = fix32::from_words(2048, 0);
+        bias = fix32::from_words(31, 0);
+    }
+    let mut word = 0u16;
+    while word < 8 {
+        let mut value = fmul_lo32(fix32::load_words(rates, word), fix32::from_words(40, 0));
+        if scale == fix32::zero() {
+            value = integer::div(value, dt);
+        } else {
+            // The signed bias converts the arithmetic floor to truncation,
+            // including the wrapping numerator's INT_MIN value.
+            if value < fix32::zero() {
+                value = value + bias;
+            }
+            value = value * scale;
+        }
+        fix32::store_words(rates, word, value);
+        word += 2;
     }
 }

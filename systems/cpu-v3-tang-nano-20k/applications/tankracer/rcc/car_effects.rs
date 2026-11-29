@@ -75,9 +75,11 @@ pub fn tick(
         if status != n(0) {
             return status;
         }
-        let status = track_effects::marks(state.marks, &input.marks, quads, &context.pool);
-        if status != n(0) {
-            return status;
+        if input.marks.player {
+            let status = track_effects::marks(state.marks, &input.marks, quads, &context.pool);
+            if status != n(0) {
+                return status;
+            }
         }
     }
     let status = pickup_light::fade(

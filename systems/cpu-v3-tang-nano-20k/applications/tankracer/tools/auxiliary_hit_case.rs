@@ -215,6 +215,7 @@ pub fn auxiliary_map(cells: static_assets::AssetBytes, directory: Array<u16>) ->
         cells: cells,
         directory: directory,
         seed: fix32::zero(),
+        contact_geometry_proven: false,
         noise: Buf::new([0; 16]),
         shield_page: 65535,
         shield: unsafe { Ptr::from_addr(0).as_u16_array() },

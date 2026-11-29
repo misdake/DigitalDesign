@@ -19,8 +19,8 @@ pub struct Runtime {
     pub camera: Array<u16>,
     pub prefix_config: Array<u16>,
     pub prefixes: Array<prefix::State>,
+    pub profiles: Array<driving::Config>,
     pub events: Array<u16>,
-    pub binding: Array<u16>,
     pub peer_controls: Array<u16>,
     pub catalog_scratch: Array<u16>,
     pub inverse_cosine: Array<i16>,
@@ -35,8 +35,38 @@ pub struct Runtime {
 
 pub struct Frame {
     pub input: Array<u16>,
+    pub decisions: Array<u16>,
     pub ordered: bool,
     pub finishing: bool,
+}
+
+fn peer_basis(
+    components: &scenery_contact::Components,
+    object: u16,
+    state: &scene_parent::State,
+    world: &scene_world::World,
+) -> Array<u16> {
+    let row = object * 8;
+    let kind = components.records[row];
+    let properties = object * 16;
+    if (kind == 1 || kind == 3)
+        && fix32::load_words(world.properties, properties + 6) != fix32::zero()
+        && world.properties[properties + 8] & 2 != 0
+    {
+        let source = at(components.state, components.records[row + 1] as i16);
+        let peer = entities::binding_for_tick(&state.lifetime.identities, fix32::load_words(source, 8));
+        if peer.index.hi_bits() == 0 {
+            let index = peer.index.lo_bits();
+            if peer.kind == 2 && index < state.car_count {
+                return state.cars[index].attitude;
+            }
+            if peer.kind == 1 && index < world.count {
+                return at(world.colliders, (index * 60 + 8) as i16);
+            }
+        }
+        halt(0x7f19);
+    }
+    state.cars[state.slots[0u16]].attitude
 }
 
 pub fn tick(
@@ -63,11 +93,11 @@ pub fn tick(
     let mut deform = runtime.deform;
     let aux = player.auxiliary;
     let mut geo = peers.geometry;
-    let saved_slot = attitude::get(state.runtime.slot, 0);
+    let saved_slot = fix32::load_words(state.runtime.slot, 0);
     let mut pass = lifecycle::begin(&state.runtime.ticks, components.work_limit);
     loop {
         let mut data = record;
-        let mut own = attitude::get(data, 27).hi_bits();
+        let mut own = data[55u16];
         if frame.ordered {
             let progress =
                 lifecycle::prepare(&mut state.runtime.ticks, &mut pass, components.work_limit);
@@ -77,16 +107,13 @@ pub fn tick(
             if progress != 1 {
                 halt(0x7f1e);
             }
-            let kind = entities::handle_kind(&state.lifetime.identities, pass.current);
-            if kind == 1 {
+            let identity = entities::binding_for_tick(&state.lifetime.identities, pass.current);
+            if identity.kind == 1 {
                 let entity = pass.current;
                 if entity.hi_bits() != 0 || entity.lo_bits() >= runtime.entity_limit {
                     halt(0x7f15);
                 }
-                if entities::handle_kind(&state.lifetime.identities, entity) != 1 {
-                    halt(0x7f32);
-                }
-                let index = entities::handle(&state.lifetime.identities, entity);
+                let index = identity.index;
                 if index.hi_bits() != 0 {
                     halt(0x7f33);
                 }
@@ -95,29 +122,21 @@ pub fn tick(
                     halt(0x7f16);
                 }
                 spatial::select(&scenery.grid);
-                let frame = scenery_contact::Frame {
-                    object: object,
-                    dt: attitude::get(data, 0),
-                    number: if runtime.player_enabled {
-                        attitude::get(data, 26)
-                    } else {
-                        fix32::zero()
-                    },
-                    camera: runtime.camera,
-                    peer_basis: live_peer(
-                        components,
-                        object,
-                        actors,
-                        &state.lifetime.identities,
-                        scenery,
-                        state.slots[0u16],
-                    ),
-                    peer_valid: true,
-                };
-                let selected = scene_auxiliaries::find(parent_data, object);
                 let mut status = fix32::zero();
-                if scene_creation::component_kind(&player.weapons, object) != 0 {
-                    status = weapon_world::tick(scene, state, scenery, player, data, entity);
+                let weapon = scene_creation::component_kind(&player.weapons, object);
+                if weapon != 0 {
+                    status = weapon_world::tick(
+                        scene,
+                        state,
+                        scenery,
+                        player,
+                        &weapon_world::Dispatch {
+                            frame: data,
+                            entity,
+                            object,
+                            kind: weapon,
+                        },
+                    );
                 } else if scene_ambient_world::contains(object) {
                     status = scene_ambient_world::tick(scene, state, scenery, player, data, entity);
                 } else if scene_flock_world::contains(object) {
@@ -126,41 +145,56 @@ pub fn tick(
                     status = scene_trains::tick(scene, state, scenery, player, data, entity);
                 } else if weapon_emitters::contains(object) {
                     status = weapon_emitters::tick(scene, state, scenery, player, data, entity);
-                } else if pickup_index(pickups, object) != 65535 {
-                    status = pickup_tick(scene, state, scenery, components, pickups, &frame);
-                } else if selected == 65535 {
-                    status = scenery_contact::tick(
-                        scene,
-                        scenery,
-                        components,
-                        &mut state.runtime,
-                        &mut state.map,
-                        &frame,
-                    );
                 } else {
-                    let actor = &mut parent_actors[selected];
-                    let row = at(components.records, (object * 8) as i16);
-                    let result: Buf<u16, 2> = Buf::new([0; 2]);
-                    let nested: Buf<u16, 2> = Buf::new([0; 2]);
-                    let tick = scene_parent::Frame {
-                        auxiliary: scene_fragments::Frame {
-                            entity: entity,
-                            dt: attitude::get(data, 0),
-                            mode: attitude::get(data, 1),
-                            sine: c.sine,
-                            result: nested.as_array(),
+                    let frame = scenery_contact::Frame {
+                        object: object,
+                        dt: fix32::load_words(data, 0),
+                        number: if runtime.player_enabled {
+                            fix32::load_words(data, 52)
+                        } else {
+                            fix32::zero()
                         },
-                        result: result.as_array(),
-                        group: frame.number,
-                        player: at(actors[state.slots[0u16]].motion, 18),
-                        has_player: true,
-                        peer: frame.peer_basis,
-                        has_peer: frame.peer_valid,
-                        tuning: at(components.config, row[2u16] as i16),
-                        angle: c.angle,
-                        inverse_cosine: runtime.inverse_cosine,
+                        camera: runtime.camera,
+                        peer_basis: peer_basis(components, object, state, scenery),
+                        peer_valid: true,
                     };
-                    status = scene_parent::tick(scene, state, &mut scenery.grid, actor, &tick);
+                    let selected = scene_auxiliaries::find(parent_data, object);
+                    if pickup_index(pickups, object) != 65535 {
+                        status = pickup_tick(scene, state, scenery, components, pickups, &frame);
+                    } else if selected == 65535 {
+                        status = scenery_contact::tick(
+                            scene,
+                            scenery,
+                            components,
+                            &mut state.runtime,
+                            &mut state.map,
+                            &frame,
+                        );
+                    } else {
+                        let actor = &mut parent_actors[selected];
+                        let row = at(components.records, (object * 8) as i16);
+                        let result: Buf<u16, 2> = Buf::new([0; 2]);
+                        let nested: Buf<u16, 2> = Buf::new([0; 2]);
+                        let tick = scene_parent::Frame {
+                            auxiliary: scene_fragments::Frame {
+                                entity: entity,
+                                dt: fix32::load_words(data, 0),
+                                mode: fix32::load_words(data, 2),
+                                sine: c.sine,
+                                result: nested.as_array(),
+                            },
+                            result: result.as_array(),
+                            group: frame.number,
+                            player: at(actors[state.slots[0u16]].motion, 18),
+                            has_player: true,
+                            peer: frame.peer_basis,
+                            has_peer: frame.peer_valid,
+                            tuning: at(components.config, row[2u16] as i16),
+                            angle: c.angle,
+                            inverse_cosine: runtime.inverse_cosine,
+                        };
+                        status = scene_parent::tick(scene, state, &mut scenery.grid, actor, &tick);
+                    }
                 }
                 if status != fix32::zero() {
                     unsafe {
@@ -172,23 +206,47 @@ pub fn tick(
                 lifecycle::resume(&mut pass, &state.runtime.ticks);
                 continue;
             }
-            let id = entities::handle(&state.lifetime.identities, pass.current);
-            if kind != 2 || id.hi_bits() != 0 || id.lo_bits() >= state.car_count {
+            let id = identity.index;
+            if identity.kind != 2 || id.hi_bits() != 0 || id.lo_bits() >= state.car_count {
                 halt(0x7f13);
             }
             own = id.lo_bits();
-            if own != attitude::get(data, 27).hi_bits() || player.finish_stage >= 2 {
+            if DRIVING_RACE && own != state.slots[0u16] {
+                let decision = at(
+                    frame.decisions,
+                    (own * recorded_race::DECISION_WORDS) as i16,
+                );
+                if recorded_race::current(&mut actors[own], decision) {
+                    if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero() {
+                        finish_drive::advance_rail(
+                            at(actors[own].motion, 18),
+                            actors[own].motion,
+                            fix32::load_words(record, 0),
+                        );
+                    }
+                    recorded_race::next(&actors[own], decision);
+                    if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero()
+                        && finish_driver::progress(state, scenery, player, own, true)
+                            != fix32::zero()
+                    {
+                        halt(0x7fa1);
+                    }
+                    lifecycle::resume(&mut pass, &state.runtime.ticks);
+                    continue;
+                }
+            }
+            if own != data[55u16] || player.finish_stage >= 2 {
                 if !runtime.multiple_vehicles {
                     halt(0x7f74);
                 }
                 player_world::tank_input(&actors[own], player, record, runtime.peer_controls);
                 data = runtime.peer_controls;
             }
-            attitude::put(state.runtime.slot, 0, integer::from_i16(12));
+            fix32::store_words(state.runtime.slot, 0, integer::from_i16(12));
         }
         if own == state.slots[0u16]
             && player.finish_stage == 0
-            && attitude::get(at(player.fields, (own * 30) as i16), 12) == integer::from_i16(3)
+            && fix32::load_words(player.fields, own * 30 + 24) == integer::from_i16(3)
         {
             let entity = finish_world::entity(state);
             if entity >= fix32::zero() {
@@ -198,11 +256,20 @@ pub fn tick(
                     halt(0x7f98);
                 }
                 own = 2;
-                attitude::put(state.runtime.slot, 0, integer::from_i16(12));
+                fix32::store_words(state.runtime.slot, 0, integer::from_i16(12));
                 player_world::tank_input(&actors[own], player, record, runtime.peer_controls);
                 data = runtime.peer_controls;
                 peers.geometry_count = state.car_count;
                 peers.vehicle_count = state.car_count;
+                // Finish takeover is the only tick that changes a vehicle's
+                // collision bindings. The ordinary descriptors borrow live rows.
+                let mut peer_rows = peers.vehicles;
+                let mut peer = 0u16;
+                while peer < state.car_count {
+                    peer_rows[peer] =
+                        collision_car(&mut actors[peer], player, peer, at(aux, (peer * 36) as i16));
+                    peer += 1;
+                }
             }
         }
         let mut far_finish = false;
@@ -221,12 +288,19 @@ pub fn tick(
                 fix32::from_words(256 | actors[own].visible as u16, own),
             );
         }
-        let keys = attitude::get(data, 29).lo_bits() & 511;
-        let visibility = attitude::get(data, 27).lo_bits();
+        let mut profile = 0u16;
+        if DRIVING_RACE {
+            recorded_race::load_profile(c.spring, own);
+        } else {
+            profile = actors[own].profile;
+        }
+        let c = &runtime.profiles[profile];
+        let keys = data[58u16] & 511;
+        let visibility = data[54u16];
         if visibility & 256 != 0 {
             actors[own].visible = visibility & 1 != 0;
         }
-        if attitude::get(data, 29).hi_bits() & 2 != 0 {
+        if data[59u16] & 2 != 0 {
             let status = player_world::prepare(scene, state, scenery, complete, player, data);
             if status != fix32::zero() {
                 unsafe {
@@ -234,7 +308,7 @@ pub fn tick(
                 }
                 halt(0x7f62);
             }
-        } else if attitude::get(data, 29).hi_bits() & 1 != 0 {
+        } else if data[59u16] & 1 != 0 {
             if !complete.enabled {
                 halt(0x7f57);
             }
@@ -245,13 +319,6 @@ pub fn tick(
                 }
                 halt(0x7f58);
             }
-        }
-        let mut peer_rows = peers.vehicles;
-        let mut peer = 0u16;
-        while peer < state.car_count {
-            peer_rows[peer] =
-                collision_car(&mut actors[peer], player, peer, at(aux, (peer * 36) as i16));
-            peer += 1;
         }
         if !far_finish {
             if complete.enabled && !actors[own].visible {
@@ -283,16 +350,13 @@ pub fn tick(
                         );
                     }
                     if complete.enabled {
-                        let fields = unsafe {
-                            Ptr::from_addr(0xc000 + car_runtime::INPUT_WORD + own * 26)
-                                .as_u16_array()
-                        };
-                        attitude::put(c.drive, 2, attitude::get(fields, 3));
+                        let fields = actors[own].input;
+                        fix32::store_words(c.drive, 4, fix32::load_words(fields, 6));
                     }
                     let step = prefix::Frame {
-                        dt: attitude::get(data, 0),
-                        number: attitude::get(data, 26),
-                        active: attitude::get(data, 3) != fix32::zero(),
+                        dt: fix32::load_words(data, 0),
+                        number: fix32::load_words(data, 52),
+                        active: fix32::load_words(data, 6) != fix32::zero(),
                         player: actors[own].player,
                         entity: actors[own].entity,
                         camera: runtime.camera,
@@ -320,16 +384,16 @@ pub fn tick(
                     if status != fix32::zero() {
                         halt(0x7f50);
                     }
-                    attitude::put(data, 16, attitude::get(actors[own].boost, 3));
-                    attitude::put(data, 17, attitude::get(actors[own].boost, 0));
-                    attitude::put(data, 18, attitude::get(actors[own].boost, 1));
+                    fix32::store_words(data, 32, fix32::load_words(actors[own].boost, 6));
+                    fix32::store_words(data, 34, fix32::load_words(actors[own].boost, 0));
+                    fix32::store_words(data, 36, fix32::load_words(actors[own].boost, 2));
                 } else {
                     // The raw physics fixture uses the low command word;
                     // its transport owner is outside the boost input.
-                    let command = attitude::get(data, 27);
-                    attitude::put(data, 27, fix32::from_words(command.lo_bits(), 0));
+                    let command = fix32::load_words(data, 54);
+                    fix32::store_words(data, 54, fix32::from_words(command.lo_bits(), 0));
                     vehicle::boost(actors[own].boost, c.drive, data);
-                    attitude::put(data, 27, command);
+                    fix32::store_words(data, 54, command);
                 }
                 let gun_before: Buf<u16, 5> = Buf::new([0; 5]);
                 if runtime.player_enabled {
@@ -343,15 +407,12 @@ pub fn tick(
                 }
                 mark(2);
                 let actor_aux = at(aux, (own * 36) as i16);
-                let selected = deform_contact::attached(
-                    deform,
-                    runtime.deform_count,
-                    scenery,
-                    attitude::get(actor_aux, 14),
-                );
+                let attached = fix32::load_words(actor_aux, 28);
+                let selected =
+                    deform_contact::attached(deform, runtime.deform_count, scenery, attached);
                 let mut status = 0u16;
                 if selected == 65535 {
-                    if attitude::get(actor_aux, 14) != integer::from_i16(-1) {
+                    if attached != fix32::from_words(65535, 65535) {
                         halt(0x7f0d);
                     }
                     status = driving::contact_and_power(
@@ -383,21 +444,20 @@ pub fn tick(
                 }
                 if runtime.scenery_enabled {
                     let car = &mut actors[own];
-                    let before: Buf<u16, 6> = Buf::new([0; 6]);
-                    copy(before.as_array(), car.motion, 6);
+                    let before = vec3::load_words(car.motion, 0);
                     let v = scenery_contact::Vehicle {
                         entity: car.entity,
                         position: at(car.motion, 6),
                         previous: at(car.motion, 12),
                         base_position: at(car.motion, 18),
                         velocity: car.motion,
-                        forward: attitude::get(car.drive, 2),
+                        forward: fix32::load_words(car.drive, 4),
                         reference: car.attitude,
                         external: car.attitude,
                         has_external: true,
                         counters: at(actor_aux, 30),
-                        dt: attitude::get(data, 0),
-                        mode: attitude::get(data, 1),
+                        dt: fix32::load_words(data, 0),
+                        mode: fix32::load_words(data, 2),
                     };
                     let mut hit = object_query::hit_zero();
                     let mut status = scenery_contact::query(&v, scenery, components, &mut hit);
@@ -419,9 +479,9 @@ pub fn tick(
                                 vehicle: v,
                                 target: hit.object.lo_bits(),
                                 own: own,
-                                mode: attitude::get(data, 1),
+                                mode: fix32::load_words(data, 2),
                                 number: if runtime.player_enabled {
-                                    attitude::get(data, 26)
+                                    fix32::load_words(data, 52)
                                 } else {
                                     fix32::zero()
                                 },
@@ -440,17 +500,17 @@ pub fn tick(
                             );
                         } else {
                             let actor = &mut parent_actors[selected];
-                            let class = attitude::get(actor.properties, 0);
+                            let class = fix32::load_words(actor.properties, 0);
                             status = integer::from_i16(-1);
                             if class >= fix32::zero()
                                 && class < fix32::from_words(scene.header[4u16], 0)
                             {
-                                let saved = attitude::get(state.runtime.slot, 0);
-                                attitude::put(state.runtime.slot, 0, integer::from_i16(24));
+                                let saved = fix32::load_words(state.runtime.slot, 0);
+                                fix32::store_words(state.runtime.slot, 0, integer::from_i16(24));
                                 let method = scene.method(class.lo_bits(), 24);
                                 if method.status == 0 {
                                     status = fix32::zero();
-                                    attitude::put(state.runtime.slot, 0, saved);
+                                    fix32::store_words(state.runtime.slot, 0, saved);
                                 } else if method.status == 2 {
                                     status = fix32::zero();
                                 } else if method.status == 1 {
@@ -489,8 +549,8 @@ pub fn tick(
                                         minimum_turn: components.minimum_turn,
                                         maximum_turn: components.maximum_turn,
                                         current: own,
-                                        mode: attitude::get(data, 1),
-                                        dt: attitude::get(data, 0),
+                                        mode: fix32::load_words(data, 2),
+                                        dt: fix32::load_words(data, 0),
                                         sine: c.sine,
                                     };
                                     status = scene_parent::hit(
@@ -501,7 +561,7 @@ pub fn tick(
                                         &call,
                                     );
                                     if status == fix32::zero() {
-                                        attitude::put(state.runtime.slot, 0, saved);
+                                        fix32::store_words(state.runtime.slot, 0, saved);
                                     }
                                 }
                             }
@@ -510,45 +570,83 @@ pub fn tick(
                     if status != fix32::zero() {
                         halt(0x7f14);
                     }
-                    let mut i = 0u16;
-                    while i < 3 {
-                        attitude::put(
-                            before.as_array(),
-                            i,
-                            attitude::get(car.motion, i) - attitude::get(before.as_array(), i),
-                        );
-                        i += 1;
+                    // The fresh hit row stays untouched on a geometric miss.
+                    // A threshold-only bounce still changes velocity and sets code.
+                    let mut distance = fix32::zero();
+                    if hit.code != fix32::zero() {
+                        let delta = vec3::load_words(car.motion, 0) - before;
+                        distance = integer::distance_xyz(delta.x(), delta.y(), delta.z());
                     }
-                    attitude::put(actor_aux, 17, collision::distance(before.as_array()));
+                    fix32::store_words(actor_aux, 34, distance);
                 }
                 effects.frame = attitude::get(data, 26);
+                let position = at(actors[own].motion, 18);
+                let radius = fmul_lo32(
+                    fix32::load_words(actors[own].collision_profile, 0),
+                    fix32::from_words(64, 0),
+                );
+                let x = fix32::load_words(position, 0);
+                let z = fix32::load_words(position, 4);
+                let min_x = x - radius;
+                let max_x = x + radius;
+                let min_z = z - radius;
+                let max_z = z + radius;
                 let mut peer = 0u16;
                 let mut views = peers.vehicles;
+                let mut nearby = false;
                 while peer < state.car_count {
-                    query_car(
-                        &mut actors[peer],
-                        &mut geo[peer],
-                        runtime.binding,
-                        peers.present,
-                        complete.enabled,
-                    );
-                    views[peer].impact.forward = attitude::get(actors[peer].drive, 2);
+                    if peer != own {
+                        let car = &mut actors[peer];
+                        let peer_position = at(car.motion, 18);
+                        let px = fix32::load_words(peer_position, 0);
+                        let pz = fix32::load_words(peer_position, 4);
+                        if car.ready && px > min_x && px < max_x && pz > min_z && pz < max_z {
+                            query_car(car, &mut geo[peer], peers.present, complete.enabled);
+                            views[peer].impact.forward = fix32::load_words(car.drive, 4);
+                            nearby = true;
+                        } else {
+                            // A rejected slot still participates in alias validation.
+                            geo[peer].ready = fix32::zero();
+                        }
+                    }
                     peer += 1;
                 }
-                let env = tank_response::Environment {
-                    mode: attitude::get(data, 1),
-                    dt: attitude::get(data, 0),
-                    separation_limit: fix32::zero(),
+                let car = &mut actors[own];
+                let status = if nearby
+                    || peers.geometry_count != state.car_count
+                    || peers.vehicle_count != state.car_count
+                {
+                    query_car(car, &mut geo[own], peers.present, complete.enabled);
+                    views[own].impact.forward = fix32::load_words(car.drive, 4);
+                    let env = tank_response::Environment {
+                        mode: fix32::load_words(data, 2),
+                        dt: fix32::load_words(data, 0),
+                        separation_limit: fix32::zero(),
+                    };
+                    tank_response::cars(own, peers, &env, impacts, effects)
+                } else {
+                    let mut active = peers.present[car.owner] != 0 && car.visible;
+                    if active && complete.enabled {
+                        let saved = read_dseg_page(3);
+                        unsafe {
+                            write_dseg_page(3, DRIVING_PICKUP_EFFECTS.first_sector() >> 8);
+                        }
+                        active = fix32::load_words(car.effects, 950) == fix32::zero();
+                        unsafe {
+                            write_dseg_page(3, saved);
+                        }
+                    }
+                    tank_response::no_candidate(own, car.slot, active, peers)
                 };
-                let status = tank_response::cars(own, peers, &env, impacts, effects);
                 if status != fix32::zero() {
                     unsafe {
                         addr_of(&DRIVING_FIELD).write(0, status.lo_bits());
                     }
                     halt(0x7f0a);
                 }
-                let current = collision_car(&mut actors[own], player, own, actor_aux);
                 let car = &mut actors[own];
+                let current = &mut views[own];
+                current.impact.forward = fix32::load_words(car.drive, 4);
                 let mut contact = deform_contact::Vehicle {
                     component_count: runtime.deform_count,
                     position: at(car.motion, 6),
@@ -561,8 +659,8 @@ pub fn tick(
                     corners: at(car.suspension, 4),
                     corner_stride: 6,
                     player: car.player,
-                    mode: attitude::get(data, 1),
-                    dt: attitude::get(data, 0),
+                    mode: fix32::load_words(data, 2),
+                    dt: fix32::load_words(data, 0),
                     current_slot: state.runtime.slot,
                     impact: current.impact,
                 };
@@ -591,7 +689,7 @@ pub fn tick(
                     delta: at(actor_aux, 10),
                     impact: contact.impact,
                     damage: current.damage,
-                    mode: attitude::get(data, 1),
+                    mode: fix32::load_words(data, 2),
                 };
                 let status = ground_response::step(&mut response, impacts, effects);
                 if status != 0 {
@@ -636,8 +734,8 @@ pub fn tick(
                     if fade_pickups(
                         pickups,
                         car,
-                        attitude::get(data, 26),
-                        attitude::get(data, 0),
+                        fix32::load_words(data, 52),
+                        fix32::load_words(data, 0),
                     ) != fix32::zero()
                     {
                         halt(0x7f50);
@@ -645,7 +743,7 @@ pub fn tick(
                     let status = impact::tick(
                         impacts,
                         &mut response.impact,
-                        attitude::get(data, 0),
+                        fix32::load_words(data, 0),
                         effects,
                     );
                     if status != 0 {
@@ -671,11 +769,31 @@ pub fn tick(
             }
         }
         if frame.ordered {
-            attitude::put(state.runtime.slot, 0, saved_slot);
+            if DRIVING_RACE && own != state.slots[0u16] {
+                recorded_race::next(
+                    &actors[own],
+                    at(
+                        frame.decisions,
+                        (own * recorded_race::DECISION_WORDS) as i16,
+                    ),
+                );
+                if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero()
+                    && finish_driver::progress(
+                        state,
+                        scenery,
+                        player,
+                        own,
+                        own != 2 || player.finish_stage == 0,
+                    ) != fix32::zero()
+                {
+                    halt(0x7fa1);
+                }
+            }
+            fix32::store_words(state.runtime.slot, 0, saved_slot);
             lifecycle::resume(&mut pass, &state.runtime.ticks);
         } else {
             if frame.finishing {
-                attitude::put(state.runtime.slot, 0, saved_slot);
+                fix32::store_words(state.runtime.slot, 0, saved_slot);
             }
             break;
         }

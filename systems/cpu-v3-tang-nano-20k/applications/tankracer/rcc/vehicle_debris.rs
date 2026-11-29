@@ -40,6 +40,9 @@ fn at(v: Array<u16>, i: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(i as i16).as_u16_array() }
 }
 fn owner(o: &Owners, i: u16) -> Array<u16> {
+    if o.stride == 0 {
+        return unsafe { Ptr::from_addr(o.rows[i]).as_u16_array() };
+    }
     at(o.rows, i * o.stride * 2)
 }
 fn bank(state: Array<u16>, player: bool) -> Array<u16> {
@@ -143,22 +146,20 @@ pub fn step(state: Array<u16>, owners: &Owners, own: u16, input: &Input, c: &Con
             p(vehicle, 1, n(0));
         }
     }
-    let speed = collision::distance(input.velocity);
     let mut timer = g(vehicle, 2) - input.dt;
     if timer < n(0) {
         timer = n(0);
     }
     p(vehicle, 2, timer);
-    let mut vy = g(input.velocity, 1);
-    if vy < n(0) {
-        vy = -vy;
-    }
-    let fast = speed.hi_bits() > 1 || (speed.hi_bits() == 1 && speed.lo_bits() > 36864);
+    let mut speed = fix32::zero();
     if input.has_plane != n(0)
         && timer == n(0)
-        && !(g(vehicle, 3) != n(0) && (g(vehicle, 1) != n(0) || vy < fix32::from_words(36865, 1)))
-        && fast
+        && (g(vehicle, 3) == n(0)
+            || (g(vehicle, 1) == n(0) && g(input.velocity, 1).abs() >= fix32::from_words(36865, 1)))
     {
+        speed = collision::distance(input.velocity);
+    }
+    if speed.hi_bits() > 1 || (speed.hi_bits() == 1 && speed.lo_bits() > 36864) {
         let sound = draw(c);
         p(c.sound, 0, n(1));
         p(c.sound, 1, sound);

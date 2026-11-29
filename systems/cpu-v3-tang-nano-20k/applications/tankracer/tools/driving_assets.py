@@ -1,5 +1,6 @@
 """Build raw-map driving qualification assets and unmodified reference answers."""
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -9,9 +10,45 @@ import struct
 import subprocess
 import sys
 from terrain_map_pack import pack_map
+import route_hint_pack
 from reference_bridge import prepare
 from reference_player import append_player_probe
 from scene_boot_assets import build as build_scene_boot
+
+
+def driving_code_layout(modules, source_dir):
+    def function(source, name):
+        match = re.search(rf'^(?:pub )?fn {name}\(.*?^\}}', source, re.M | re.S)
+        if not match:
+            raise ValueError(f'Missing RCC function: {name}')
+        return match[0]
+
+    integers = (source_dir / 'integer.rs').read_text()
+    shifts = {name: function(integers, name) for name in ('sar', 'trunc_shift')}
+    for module in modules.glob('*.rs'):
+        source = module.read_text()
+        bank = re.match(r'#!\[link_cseg = "(world|vehicle|parents)"\]', source)
+        if bank is None:
+            continue
+        bank = bank[1]
+        for name in shifts:
+            source = source.replace(f'integer::{name}(', f'integer::{name}_{bank}(')
+        module.write_text(source)
+    # Keep one arithmetic definition and one callable copy per hot caller bank.
+    for bank in ('world', 'vehicle', 'parents'):
+        for name, body in shifts.items():
+            local = body.replace(f'fn {name}(', f'fn {name}_{bank}(', 1)
+            integers += f'\n#[link_cseg = "{bank}"]\n{local}\n'
+    (modules / 'integer.rs').write_text(integers)
+
+    entities_file = modules / 'entities.rs'
+    entities = entities_file.read_text()
+    # The frame dispatcher uses this binding repeatedly. Include its two
+    # private readers so it does not fall back across the bank boundary.
+    for name in ('valid', 'row', 'binding'):
+        local = re.sub(r'\b(valid|row|binding)\(', r'\1_for_tick(', function(entities, name))
+        entities += '#[link_cseg = "frame"]\n' + local + '\n'
+    entities_file.write_text(entities)
 
 
 def words(values):
@@ -23,6 +60,30 @@ def words(values):
 
 def binary(path, values):
     path.write_bytes(struct.pack('<' + 'H' * len(values), *values))
+
+
+def pack_sine(out):
+    source = struct.unpack('<20480h', (out / 'sine.i16.bin').read_bytes())
+    words = []
+    for index, base in enumerate(source[:8192]):
+        opposite = source[index + 8192] + base
+        tail = source[index + 16384] - base if index < 4096 else 0
+        if not (0 <= base <= 8191 and -1 <= opposite <= 1 and tail in (0, 1)):
+            return False
+        words.append(base | ((opposite > 0) << 13) | ((opposite < 0) << 14) | (tail << 15))
+    for index, expected in enumerate(source):
+        word = words[index & 8191]
+        base = word & 8191
+        if index < 8192:
+            value = base
+        elif index < 16384:
+            value = -base + ((word >> 13) & 1) - ((word >> 14) & 1)
+        else:
+            value = base + (word >> 15)
+        if value != expected:
+            raise ValueError(f'Packed sine differs at entry {index}')
+    binary(out / 'sine-packed.bin', words)
+    return True
 
 
 def module_directory(output):
@@ -39,13 +100,66 @@ def module_directory(output):
     return modules
 
 
+def write_car_rows(modules, count):
+    constructors = [
+        ('cars', 'driving::Car', 'state: Array<u16>, gun: Array<i16>, binding: Array<u16>',
+         lambda i: f'car(at(state,{i * 266}), unsafe{{gun.as_ptr().add((DRIVING_GUN_WORDS*{i}) as i16).as_i16_array()}}, binding,{i})'),
+        ('geometry', 'object_query::Tank', '', lambda _: 'object_query::tank_zero()'),
+        ('prefixes', 'prefix::State', 'cars: Array<driving::Car>, cores: Array<u16>',
+         lambda i: f'prefix::State{{core:at(cores,{i * 50}),spin:at(cores,{i * 50 + 20}),boost:cars[{i}u16].boost,boost_control:at(cores,{i * 50 + 38}),auxiliary:cars[{i}u16].ground.auxiliary.as_array()}}'),
+        ('contacts', 'tank_response::Vehicle', 'mut cars: Array<driving::Car>, player: &player_world::Player, aux: Array<u16>',
+         lambda i: f'collision_car(&mut cars[{i}u16],player,{i},at(aux,{i * 36}))'),
+    ]
+    source = ['#![link_cseg = "frame"]\nuse super::*;\n']
+    for name, ty, args, row in constructors:
+        source.append(f'pub fn {name}({args})->Buf<{ty},{count}>{{Buf::new([\n')
+        source.extend(row(i) + ',\n' for i in range(count))
+        source.append('])}\n')
+    for name, length in [('present', count), ('core', count * 266), ('auxiliary', count * 36),
+                         ('prefix_core', count * 50), ('racer', count * 30)]:
+        source.append(f'pub fn {name}()->Buf<u16,{length}>{{Buf::new([0;{length}])}}\n')
+    replay = 8 if count == 8 else 0
+    fields = [('ballast', replay * 14), ('bounds', replay * 26), ('metadata', replay * 28),
+              ('input', replay * 26), ('effects', max(0, replay - 3) * 956),
+              ('selection', replay * 4), ('commands', replay * 30), ('inventory', replay * 4),
+              ('debris', replay)]
+    source.append('pub struct Replay {\n')
+    source.extend(f'pub {name}:Buf<u16,{length}>,\n' for name, length in fields)
+    source.append('}\npub fn replay()->Replay { Replay {\n')
+    source.extend(f'{name}:Buf::new([0;{length}]),\n' for name, length in fields)
+    source.append('}}\n')
+    (modules / 'car_rows.rs').write_text(''.join(source))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    out = parser.parse_args().output.resolve()
+    parser.add_argument('--recorded-frame', type=int, help='Export the reference boundaries of this TRR2 tick')
+    args = parser.parse_args()
+    out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     modules = module_directory(out)
     owner = Path(__file__).resolve().parent
+    qualification_scope=os.environ.get('TANKRACER_DRIVING_SCOPE','full')
+    race_source = os.environ.get('TANKRACER_RACE_SNAPSHOT')
+    spark_qualification = os.environ.get('TANKRACER_SPARK_QUALIFICATION')
+    if spark_qualification and not race_source:
+        raise ValueError('spark qualification requires --race-frame')
+    if race_source and qualification_scope != 'world':
+        raise ValueError('race frame uses --scope world with one selected world case')
+    if (qualification_scope == 'recording' or args.recorded_frame is not None) != bool(os.environ.get('TANKRACER_RECORDING')):
+        raise ValueError('recording scope and --recording FILE must be selected together')
+    oracle_env = os.environ.copy()
+    recording_info = None
+    if os.environ.get('TANKRACER_RECORDING'):
+        source = Path(os.environ['TANKRACER_RECORDING']).resolve()
+        raw = source.read_bytes()
+        payload = gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw
+        normalized = out/'recording.trr2'
+        normalized.write_bytes(payload)
+        oracle_env['TANKRACER_RECORDING'] = str(normalized)
+        recording_info = dict(source=str(source), sha256=hashlib.sha256(raw).hexdigest(),
+                              decoded_sha256=hashlib.sha256(payload).hexdigest())
     root = Path(os.environ['TANKRACER_REFERENCE']).resolve().parent
     root = Path(root.as_posix().removeprefix('//?/'))
     verify = os.environ.get('TANKRACER_DRIVING_VERIFY', '1') == '1'
@@ -56,8 +170,11 @@ def main():
     project.mkdir(exist_ok=True)
     game = prepare(root, out, driving=True, lifecycle=True, meshes=True, symbols=True)
     append_player_probe(root, out, game)
+    if args.recorded_frame is not None:
+        from reference_recording import attach
+        attach(root, out, game)
     manifest = ('[package]\nname="tankracer-driving-assets"\nversion="0.1.0"\nedition="2024"\n'
-                '[workspace]\n[[bin]]\nname="driving-oracle"\npath='
+                '[workspace]\n[features]\nrecorded-frame=[]\n[[bin]]\nname="driving-oracle"\npath='
                 + json.dumps((owner / 'driving_oracle.rs').as_posix())
                 + '\n[dependencies]\nserde_json="=1.0.109"\n'
                 + 'tankracer-assets={path=' + json.dumps((root / 'crates/assets').as_posix()) + '}\n'
@@ -65,14 +182,31 @@ def main():
                 + '[[bin]]\nname="paired-driving-oracle"\npath='
                 + json.dumps((owner / 'paired_driving_oracle.rs').as_posix()) + '\n')
     (project / 'Cargo.toml').write_text(manifest)
+    build = ['cargo', 'build', '--release', '--offline', '--manifest-path', str(project / 'Cargo.toml'),
+             '--target-dir', str(project / 'target')]
+    if args.recorded_frame is not None:
+        build.extend(['--bin', 'paired-driving-oracle', '--features', 'recorded-frame'])
     with (project / 'build.log').open('w') as log:
-        subprocess.run(['cargo', 'build', '--release', '--offline', '--manifest-path', str(project / 'Cargo.toml'),
-                        '--target-dir', str(project / 'target')], check=True, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+        subprocess.run(build, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+    if args.recorded_frame is not None:
+        exe = project / 'target/release' / ('paired-driving-oracle.exe' if os.name == 'nt' else 'paired-driving-oracle')
+        subprocess.run([str(exe), str(root), str(out), '--recorded-frame', str(args.recorded_frame)],
+                       check=True, timeout=120, env=oracle_env)
+        provenance = out / 'recorded-frame.json'
+        payload = json.loads(provenance.read_text())
+        payload['recording'] = recording_info
+        provenance.write_text(json.dumps(payload, separators=(',', ':')) + '\n')
+        return
     exe = project / 'target/release' / ('driving-oracle.exe' if os.name == 'nt' else 'driving-oracle')
-    subprocess.run([str(exe), str(root), str(out), str(steps)], check=True, timeout=60)
+    subprocess.run([str(exe), str(root), str(out), str(steps)], check=True, timeout=60, env=oracle_env)
+    if recording_info:
+        provenance = json.loads((out/'recording-provenance.json').read_text())
+        provenance.update(recording_info)
+        recording_info = provenance
+        (out/'recording-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     data = json.loads((out / 'driving.json').read_text())
     exe = project / 'target/release' / ('paired-driving-oracle.exe' if os.name == 'nt' else 'paired-driving-oracle')
-    subprocess.run([str(exe), str(root), str(out), str(steps)], check=True, timeout=60)
+    subprocess.run([str(exe), str(root), str(out), str(max(steps, 14) if os.environ.get('TANKRACER_RECORDING') else steps)], check=True, timeout=60)
     paired = json.loads((out / 'paired.json').read_text())
     catalog_reference = out / 'mesh-catalog-reference'
     subprocess.run([sys.executable, str(owner / 'mesh_store_assets.py'), '--reference',
@@ -140,7 +274,7 @@ def main():
         supplement = [0] * 4 + case['initial'][:295] + [0] * 18 + case['initial'][1596:1779]
         assert len(supplement) == 500
         case['initial'] += supplement + [0, -1, 0, 0, -1, 0, 0] + [0] * 4
-        case['cars'], case['entities'], case['tank_contacts'] = 1, [1, 2], 0
+        case['cars'], case['entities'], case['tank_contacts'] = 1, [case['car_bindings'][0] | (case['car_bindings'][1] << 16), 2], 0
         # The second diagnostic car is frozen at the duplicated initial row.
         # Its identity and visibility do not participate in the trajectory.
         frozen = list(case['car_bindings'])
@@ -165,7 +299,6 @@ def main():
     terrain_map = pack_map(whole_map, out)
     environment=data['cases'][0]['environment']
     data['cases'] += paired['cases']
-    qualification_scope=os.environ.get('TANKRACER_DRIVING_SCOPE','full')
     finish_steps = 48 if qualification_scope=='finish-ufo' else 4
     finish_checks = json.loads((out/'finish-run-checks.json').read_text()) if qualification_scope in ('finish-run','finish-world','finish-ufo') else []
     if qualification_scope=='full':
@@ -174,6 +307,8 @@ def main():
         data['cases']=[c for c in data['cases'] if c['name']!='complete-slot-gap' and not c['name'].startswith(('complete-player-ground','complete-player-hit','complete-player-mines','complete-player-ufo','complete-player-emitter','complete-player-train','complete-player-ambient','complete-player-flock','complete-player-lap-crush','complete-player-world'))]
     elif qualification_scope in ('finish-transfer','finish-tick','finish-run','finish-world','finish-ufo'):
         data['cases']=[c for c in data['cases'] if c['name']=='complete-player-world-cold']
+    elif qualification_scope=='recording':
+        data['cases']=[c for c in data['cases'] if c['name'].startswith('recording-')]
     elif qualification_scope=='world':
         data['cases']=[c for c in data['cases'] if c.get('world_pass')]
     elif qualification_scope=='startup':
@@ -254,6 +389,8 @@ def main():
         data['scope'] = ('Ordered ENGLAND finish takeover followed by an original UFO targeting the new owner, '
                          'with retired-car separation and 48 complete world frames at dt=112; '
                          'snapshots at phase transitions, every eighth frame and the final frame.')
+    if qualification_scope == 'recording':
+        data['scope'] = json.loads((out/'recording-provenance.json').read_text())['scope']
     if qualification_scope == 'world':
         data['scope'] = ('Loaded ENGLAND world with the complete authored Tick order, both non-AI vehicle '
                          'updates, raw race clock, shared RNG, live pickup flight and all scene owners; '
@@ -385,15 +522,45 @@ def main():
     binary(out / 'cases.bin', metadata)
     binary(out / 'binding.bin', words(data['collision_binding']))
     subprocess.run([sys.executable, str(owner / 'export_trig_assets.py'), '--reference', str(root), '--output', str(out)], check=True)
-    (modules / 'trig_lookup.rs').write_bytes((owner.parent / 'rcc/trig_asset_lookup.rs').read_bytes())
+    race = None
+    if race_source:
+        if len(data['cases']) != 1 or updates != 1:
+            raise ValueError('select one single-update world case for race snapshot replay')
+        from recorded_frame_pack import install
+        race = install(Path(race_source), out, player_catalog, out / data['cases'][0]['player_context'],
+                       spark_qualification)
+        frame_words = 60
+        cold_cases = []
+    elif qualification_scope == 'world' and len(data['cases']) == 1:
+        initial_scene = out / data['cases'][0]['scenery_initial']
+        (out / 'scenery.bin').write_bytes(initial_scene.read_bytes())
+    write_car_rows(modules, 8 if race else 3)
+    lookup = (owner.parent / 'rcc/trig_asset_lookup.rs').read_text()
+    packed_sine = pack_sine(out)
+    if packed_sine:
+        pattern = 'const PACKED_SINE: bool = false;'
+        if lookup.count(pattern) != 1:
+            raise ValueError('Missing packed sine declaration')
+        lookup = lookup.replace(pattern, 'const PACKED_SINE: bool = true;')
+    angles = struct.unpack('<257h', (out / 'angle.i16.bin').read_bytes())
+    regular = angles[:256]
+    if min(regular) >= 0 and max(regular) <= 8192 and list(regular) == sorted(regular):
+        steep_limit = sum(angle < 16384 - 12740 for angle in regular)
+        if 0 < steep_limit < 256:
+            pattern = 'const STEEP_ANGLE_LIMIT: u16 = 0;'
+            if lookup.count(pattern) != 1:
+                raise ValueError('Missing canonical angle threshold declaration')
+            lookup = lookup.replace(pattern, f'const STEEP_ANGLE_LIMIT: u16 = {steep_limit};')
+    (modules / 'trig_lookup.rs').write_text(lookup)
     for module in ['scene_parent', 'scene_fragments', 'scene_meshes', 'mesh_storage',
-                   'mesh_catalog', 'mesh_break', 'scene_auxiliaries', 'closer', 'inverse_basis', 'shatter', 'debris_catalog', 'scene_debris','scene_ufo_transfer','scene_vehicle_transfer','scene_obstacle_transfer','vehicle_transfer','emitter','scene_emitter','train','scene_train','smoker','scene_ambient','scene_flock','flock','scene_initial','scene_actor_initial']:
+                   'mesh_catalog', 'closer', 'inverse_basis', 'shatter', 'debris_catalog', 'scene_debris','scene_ufo_transfer','scene_vehicle_transfer','scene_obstacle_transfer','vehicle_transfer','emitter','scene_emitter','train','scene_train','smoker','scene_ambient','scene_flock','flock','scene_initial','scene_actor_initial']:
         source = (owner.parent / 'rcc' / f'{module}.rs').read_text()
         (modules / f'{module}.rs').write_text('#![link_cseg = "parents"]\n' + source)
     for module in ['prefix','spin','vehicle_inactive','player_control']:
         (modules / f'{module}.rs').write_text('#![link_cseg = "vehicle"]\n' + (owner.parent / 'rcc' / f'{module}.rs').read_text())
-    for module in ['scene_world', 'scene_lifecycle', 'entities', 'lifecycle']:
+    for module in ['scene_world', 'scene_lifecycle', 'entities', 'object_query', 'spatial']:
         (modules / f'{module}.rs').write_text('#![link_cseg = "world"]\n' + (owner.parent / 'rcc' / f'{module}.rs').read_text())
+    (modules / 'lifecycle.rs').write_text('#![link_cseg = "frame"]\n' + (owner.parent / 'rcc/lifecycle.rs').read_text())
     for module in ['scene_creation','scene_mines','scene_explosions','scene_fire','scene_laps','scene_player','player_route','player_tail','scene_projectiles','scene_projectile_impact','scene_ufos','tank_hit','projectile','projectile_sweep','projectile_flight','projectile_trail','projectile_ricochet','projectile_marks','explosion','explosion_blasts','mine','particle_sprite']:
         (modules / f'{module}.rs').write_text('#![link_cseg = "world"]\n' + (owner.parent / 'rcc' / f'{module}.rs').read_text())
     for module in ['powerup','inventory','quad_pool','pickup_light','scene_pickups']:
@@ -401,16 +568,35 @@ def main():
     (modules/'vehicle_startup.rs').write_text('#![link_cseg = "vehicle"]\n'+(owner.parent/'rcc/vehicle_startup.rs').read_text())
     for module in ['car_motion','car_effects','vehicle_pose','vehicle_smoke','vehicle_debris','vehicle_shield','track_effects','temporary']:
         (modules/f'{module}.rs').write_text('#![link_cseg = "vehicle"]\n'+(owner.parent/'rcc'/f'{module}.rs').read_text())
+    (modules / 'scene_auxiliaries.rs').write_text(
+        '#![link_cseg = "frame"]\n' + (owner.parent / 'rcc/scene_auxiliaries.rs').read_text())
+    driving_code_layout(modules, owner.parent / 'rcc')
     declarations = ['use crate::dsl_rt::*; mod static_assets;use static_assets::AssetBytes;\n']
     declarations.append(f'pub const DRIVING_VERIFY:u16={int(verify)};\n')
+    contact_geometry = str(terrain_map['contact_geometry_proven']).lower()
+    declarations.append(f'pub const DRIVING_CONTACT_GEOMETRY_PROVEN:bool={contact_geometry};\n')
+    declarations.append(f'pub const DRIVING_RACE:bool={str(race is not None).lower()};\n')
+    declarations.append(f'pub const DRIVING_CAR_LIMIT:u16={8 if race else 3};\n')
+    declarations.append(f'pub const DRIVING_RACE_CARS:u16={8 if race else 0};\n')
+    sparks = race.get('spark_qualification') if race else None
+    declarations.append(f'pub const DRIVING_SPARK_CHECK: bool = {str(sparks is not None).lower()};\n')
+    if sparks is not None:
+        declarations.append(f'pub fn driving_spark_low() -> Buf<u16, 64> {{ Buf::new({sparks["low"]}) }}\n')
+        declarations.append(f'pub fn driving_spark_high() -> Buf<u16, 64> {{ Buf::new({sparks["high"]}) }}\n')
+    else:
+        declarations.append('pub fn driving_spark_low() -> Buf<u16, 64> { Buf::new([65535; 64]) }\n')
+        declarations.append('pub fn driving_spark_high() -> Buf<u16, 64> { Buf::new([65535; 64]) }\n')
+    visual_rows = str(sparks['initial']) if sparks else '[65535; 64]'
     (modules / 'frame_output.rs').write_text('''//! Qualification keeps graphics output external.
+use crate::dsl_rt::*;
 pub struct Renderer { reserved: u16 }
 impl Renderer {
     pub fn new(arena_bytes:u16)->Self { Self {reserved:0} }
-    pub fn draw(&mut self,frame:u16) {}
     pub fn finish(&mut self) {}
 }
-''')
+pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>) {}
+''' + f'pub const SPARKS_LIVE: bool = {str(sparks is not None).lower()};\n'
+    + f'pub fn spark_initial() -> Buf<u16, 64> {{ Buf::new({visual_rows}) }}\n')
     declarations.append('pub fn driving_orthogonal(case:u16)->bool {\n')
     for i, case in enumerate(data['cases']):
         if case.get('attitude_orthogonal', False):
@@ -420,7 +606,8 @@ impl Renderer {
     resource_specs = [('CELLS', 'cells.bin', 32768), ('DIRECTORY', 'directory.bin', 128), ('INITIAL', 'initial.bin', 128),
                                 ('INITIAL_OFFSETS', 'initial-offsets.bin', 128), ('SEEDS','seeds.bin',128),
                                 ('CONFIG', 'config.bin', 128),
-                                ('SINE', 'sine.i16.bin', 128), ('ANGLE', 'angle.i16.bin', 128),
+                                ('SINE', 'sine-packed.bin' if packed_sine else 'sine.i16.bin',
+                                 16384 if packed_sine else 128), ('ANGLE', 'angle.i16.bin', 128),
                                 ('MESH', 'body.bin', 128), ('CASE_META', 'cases.bin', 128),
                                 ('BINDING', 'binding.bin', 128), ('SCENE', 'scene.bin', 128), ('DEFORM', 'deform-bound.bin', 128),
                                 ('MESH_CATALOG', 'mesh-catalog.bin', 32768), ('DEFORM_IDS', 'deform-mesh-ids.bin', 128),
@@ -428,7 +615,53 @@ impl Renderer {
                                 ('INVERSE_COSINE', 'cosine-angle.bin', 128),
                                 ('SCENERY', 'scenery.bin', 128), ('IDENTITY', 'identity.bin', 128), ('LIFETIME', 'lifetime.bin', 128)]
     resource_specs.append(('FINISH_SCENE', 'finish-scene.bin', 128))
+    for name in ('race', 'commands', 'profiles', 'meshes', 'before', 'expected', 'impacts',
+                 'scene', 'flights', 'weapons', 'weapons-after', 'weapon-params',
+                 'fragments', 'fragments-after'):
+        symbol = name.upper().replace('-', '_')
+        if race:
+            resource_specs.append(('REPLAY_' + symbol, f'recorded-{name}.bin', 128))
+        else:
+            declarations.append(f'pub const DRIVING_REPLAY_{symbol}:AssetBytes=AssetBytes'
+                                '{first_sector:0,sector_count:0,byte_len_lo:0,byte_len_hi:0};\n')
+    profile_lines = []
+    if race:
+        profiles = (out / 'recorded-profiles.bin').read_bytes()
+        stride = 704 * 2
+        if len(profiles) != 8 * stride:
+            raise ValueError('unexpected recorded physics profile table size')
+        # The live view writes steering and two grip fields in drive[2,18,19].
+        # Reset their lines even when their captured values match all models.
+        mutable_lines = {56, 88, 90}
+        for word in range(0, 704, 16):
+            start = word * 2
+            line = profiles[start:start + 32]
+            if (any(word <= offset < word + 16 for offset in mutable_lines)
+                    or any(profiles[row + start:row + start + 32] != line
+                           for row in range(stride, len(profiles), stride))):
+                profile_lines.append(word)
+    declarations.append(f'pub const DRIVING_REPLAY_PROFILE_LINE_COUNT:u16={len(profile_lines)};\n')
+    offsets = profile_lines or [0]
+    declarations.append(f'pub static DRIVING_REPLAY_PROFILE_LINES:Buf<u16,{len(offsets)}>='
+                        f'Buf::new({offsets});\n')
+    if race:
+        declarations.append('mod static_buffer; use static_buffer::StaticBuffer;\n'
+                            '#[static_buffer] pub static DRIVING_REPLAY_MESH_BANK:StaticBuffer=StaticBuffer::new(32768,32768);\n'
+                            'pub fn driving_replay_mesh_page()->u16 {DRIVING_REPLAY_MESH_BANK.first_sector() >> 8}\n')
+    else:
+        declarations.append('pub fn driving_replay_mesh_page()->u16 {0}\n')
     resource_specs += [(f'FRAME_{i}', f'frames-{i}.bin', 128) for i in range(len(data['cases']))]
+    snapshot_cases = [i for i,c in enumerate(data['cases']) if c['name'].startswith('recording-')]
+    for i in snapshot_cases:
+        filename = f'recording-initial-{i}.bin'
+        binary(out/filename, words(data['cases'][i]['initial']))
+        resource_specs.append((f'RECORDING_INITIAL_{i}', filename, 128))
+    declarations.append('pub fn driving_has_snapshot(case:u16)->bool {\n' + (' || '.join(f'case=={i}' for i in snapshot_cases) or 'false') + '\n}\n')
+    declarations.append('pub fn driving_snapshot(case:u16)->AssetBytes {\n')
+    for i in snapshot_cases:
+        declarations.append(f'if case=={i} {{return DRIVING_RECORDING_INITIAL_{i};}}\n')
+    declarations.append('DRIVING_CONFIG\n}\n')
+
     surface_cases = [i for i,c in enumerate(data['cases']) if c.get('scene')]
     resource_specs += [(f'SURFACE_{i}', f'surfaces-{i}.bin', 128) for i in surface_cases]
     resource_specs += [(f'MESH_VERSIONS_{i}', f'mesh-versions-{i}.bin', 128) for i in surface_cases]
@@ -451,9 +684,21 @@ impl Renderer {
     if player_cases:
         (out/'player-context.bin').write_bytes((out/data['cases'][player_cases[0]]['player_context']).read_bytes())
         (out/'player-scene.bin').write_bytes((out/data['cases'][player_cases[0]]['player_scene']).read_bytes())
-    resource_specs += [('PLAYER_CONTEXT','player-context.bin',128)]
+        resource_specs += [('PLAYER_CONTEXT','player-context.bin',128)]
+    route_options = set()
+    for index in player_cases:
+        case = data['cases'][index]
+        route_options.add(route_hint_pack.bake(
+            (out / case['player_context']).read_bytes(),
+            (out / case['player_scene']).read_bytes(),
+        ))
+    route_hints = route_options.pop() if len(route_options) == 1 else route_hint_pack.DISABLED
+    (out / 'route-hints.bin').write_bytes(route_hints)
+    data['route_hint_bytes'] = len(route_hints) if route_hints != route_hint_pack.DISABLED else 0
+    resource_specs.append(('ROUTE_HINTS', 'route-hints.bin', 32768))
     resource_specs += [(f'PLAYER_CONTEXT_{i}',data['cases'][i]['player_context'],128) for i in player_cases]
-    resource_specs += [('PLAYER_SCENE','player-scene.bin',128)]
+    if player_cases:
+        resource_specs += [('PLAYER_SCENE','player-scene.bin',128)]
     resource_specs += [(f'PLAYER_SCENE_{i}',data['cases'][i]['player_scene'],128) for i in player_cases]
     resource_specs += [('PLAYER_MESH_CATALOG','player-mesh-catalog.bin',32768),
                        ('PLAYER_PARENTS','player-parent-bindings.bin',128)]
@@ -470,7 +715,6 @@ impl Renderer {
     resource_specs += [(f'PICKUP_INITIAL_{i}',f'pickup-initial-{i}.bin',128) for i in pickup_cases]
     complete_cases=[i for i,c in enumerate(data['cases']) if c['name'].startswith('complete-')]
     startup_cases=[i for i,c in enumerate(data['cases']) if c.get('constructed')]
-    resource_specs.append(('STARTUP_MODELS','startup-models.bin',128))
     for i in startup_cases:
         filename=f'startup-models-{i}.bin'
         (out/filename).write_bytes((out/f"startup-models-{data['cases'][i]['name']}.bin").read_bytes())
@@ -534,7 +778,7 @@ impl Renderer {
     declarations.append('pub fn driving_startup_models(case:u16)->AssetBytes {\n')
     for i in startup_cases:
         declarations.append(f'if case=={i} {{return DRIVING_STARTUP_MODELS_{i};}}\n')
-    declarations.append('DRIVING_STARTUP_MODELS\n}\n')
+    declarations.append('DRIVING_CONFIG\n}\n')
     declarations.append('pub fn driving_has_complete(case:u16)->bool {\n'+(' || '.join(f'case=={i}' for i in complete_cases) or 'false')+'\n}\n')
     for fn,symbol in [('driving_complete_initial','COMPLETE_INITIAL'),('driving_complete_frames','COMPLETE')]:
         declarations.append(f'pub fn {fn}(case:u16)->AssetBytes {{\n')
@@ -578,9 +822,12 @@ impl Renderer {
         declarations.append(f'if case=={i} {{return DRIVING_WORLD_EVENTS_{i};}}\n')
     declarations.append('DRIVING_CONFIG\n}\n')
     declarations.append('pub fn driving_scene(case:u16)->AssetBytes {\n')
-    for i in player_cases:
-        declarations.append(f'if case=={i} {{return DRIVING_PLAYER_SCENE_{i};}}\n')
-    declarations.append('DRIVING_SCENE\n}\n')
+    if race:
+        declarations.append('DRIVING_REPLAY_SCENE\n}\n')
+    else:
+        for i in player_cases:
+            declarations.append(f'if case=={i} {{return DRIVING_PLAYER_SCENE_{i};}}\n')
+        declarations.append('DRIVING_SCENE\n}\n')
     declarations.append('pub fn driving_deform_ids(case:u16)->AssetBytes {\nif driving_has_player(case) {return DRIVING_PLAYER_DEFORM_IDS;}\nDRIVING_DEFORM_IDS\n}\n')
     declarations.append('pub fn driving_catalog(case:u16)->AssetBytes {\nif driving_has_player(case) {return DRIVING_PLAYER_MESH_CATALOG;}\nDRIVING_MESH_CATALOG\n}\n')
     declarations.append('pub fn driving_parents(case:u16)->AssetBytes {\nif driving_has_player(case) {return DRIVING_PLAYER_PARENTS;}\nDRIVING_PARENTS\n}\n')
@@ -629,28 +876,33 @@ impl Renderer {
     scenery_words = (out / 'scenery.bin').stat().st_size // 2
     scenery_header = struct.unpack('<48H', (out / 'scenery.bin').read_bytes()[:96])
     assert scenery_header[13] == scenery_header[15]
-    entity_capacity = 512
-    object_capacity = scenery_header[2] + 215
+    entity_capacity = scenery_header[13] if race else 512
+    object_capacity = max(272, scenery_header[2] + 8) if race else scenery_header[2] + 215
     # Components have one resident owner; diagnostic identity columns are not
-    # copied. Flags use one word per ID and ordered queues reserve future IDs.
+    # copied. Resident flags and lists use one word per ID.
     live_words = scenery_words - scenery_header[13] - scenery_header[15] - scenery_header[5]
     live_words += entity_capacity - scenery_header[11] * 2
     live_words += 3 * (entity_capacity - scenery_header[13]) * 2
     live_words += 2 * (object_capacity - scenery_header[2]) * 2
+    live_words -= 3 * entity_capacity + 2 * object_capacity
     lifetime = struct.unpack('<' + 'H' * ((out / 'lifetime.bin').stat().st_size // 2),
                              (out / 'lifetime.bin').read_bytes())
     source_cursor = 2
     list_cursor = 0
     queue_cursor = 15008
+    lap_count = lifetime[3 + lifetime[2] * 2]
     for index, name in enumerate(['FREE', 'LAP', 'SIGNS', 'ENTER', 'LEAVE']):
         count = lifetime[source_cursor]
         # Lap and sign membership is fixed at map construction; updates only
-        # remove entries. Deferred visibility queues retain entity capacity.
+        # remove entries. Deferred visibility comes from the lap membership
+        # pass, so preserve the initial items and room for that pass.
         capacity = scenery_header[13]
         if index == 0:
             capacity = object_capacity
         elif index == 1 or index == 2:
             capacity = count
+        else:
+            capacity = lap_count + count
         assert count <= capacity
         offset = queue_cursor if index >= 3 else list_cursor
         declarations.append(f'pub const DRIVING_LIFE_{name}_OFFSET:u16={offset};\n')
@@ -679,12 +931,12 @@ impl Renderer {
                         ('SCENERY_WORDS', scenery_words), ('LIVE_WORDS', live_words), ('IDENTITY_WORDS', (out / 'identity.bin').stat().st_size // 2),
                         ('SYMBOL_WORDS', (out / 'symbols.bin').stat().st_size // 2), ('LIFETIME_WORDS', (out / 'lifetime.bin').stat().st_size // 2)]:
         declarations.append(f'pub const DRIVING_{name}:u16={value};\n')
-    assert not verify or initial_words <= frame_words
-    assert not verify or (out / 'lifetime.bin').stat().st_size // 2 <= frame_words
+    assert race or not verify or initial_words <= frame_words
+    assert race or not verify or (out / 'lifetime.bin').stat().st_size // 2 <= frame_words
     declarations.append(f'pub fn driving_live_storage()->Buf<u16,{live_words}> {{ Buf::new([0;{live_words}]) }}\n')
-    storage = [('gun', 'i16', data['gun_words'] * 3),
+    storage = [('gun', 'i16', data['gun_words'] * (8 if race else 3)),
                ('surface_views', 'u16', deform_count*40),
-               ('identity', 'u16', 12 + entity_capacity * 4),
+               ('identity', 'u16', 12 + entity_capacity * 3),
                ('records', 'u16', object_capacity * 8),
                ('lifetime_lists', 'u16', list_cursor), ('catalog', 'u16', catalog_words),
                ('debris_directory', 'u16', 60)]
@@ -700,7 +952,7 @@ impl Renderer {
         source = re.sub(r'\b(' + '|'.join(resource_aliases) + r')\b',
                         lambda match: resource_aliases[match[0]], source)
     (out / 'driving_assets.rs').write_text(source)
-    sources = [owner / n for n in ['driving_oracle.rs', 'driving_ground.rs', 'driving_capture.rs', 'sampling_snapshot.rs', 'reference_contact.rs', 'paired_driving_oracle.rs', 'finish_scene_assets.rs', 'finish_transfer_assets.rs', 'reference_world.rs', 'reference_bridge.py', 'reference_tanks.rs', 'reference_car.rs', 'impact_snapshot.rs', 'vehicle_oracle.rs', 'drive_oracle.rs', 'terrain_assets.rs', 'terrain_map_pack.py', 'driving_assets.py','player_scene_assets.rs','projectile_snapshot.rs','reference_player.py','reference_player.rs','reference_scenery_player.rs','scene_boot_assets.py','scene_initial_assets.py','scene_initial_oracle.rs','scene_actor_initial_oracle.rs']]
+    sources = [owner / n for n in ['driving_oracle.rs', 'recording_driving.rs', 'driving_ground.rs', 'driving_capture.rs', 'sampling_snapshot.rs', 'reference_contact.rs', 'paired_driving_oracle.rs', 'finish_scene_assets.rs', 'finish_transfer_assets.rs', 'reference_world.rs', 'reference_bridge.py', 'reference_tanks.rs', 'reference_car.rs', 'impact_snapshot.rs', 'vehicle_oracle.rs', 'drive_oracle.rs', 'terrain_assets.rs', 'terrain_map_pack.py', 'route_hint_pack.py', 'driving_assets.py','player_scene_assets.rs','projectile_snapshot.rs','reference_player.py','reference_player.rs','reference_scenery_player.rs','scene_boot_assets.py','scene_initial_assets.py','scene_initial_oracle.rs','scene_actor_initial_oracle.rs']]
     sources += [owner / n for n in ['scene_export.rs', 'deform_assets.rs', 'driving_step.rs', 'scenery_assets.rs',
         'scenery_frame.rs', 'identity_assets.rs', 'identity_capture.rs', 'reference_scene.rs',
         'parent_scene_assets.rs', 'prefix_scene_assets.rs', 'pickup_scene_assets.rs', 'pickup_snapshot.rs', 'driving_devices.rs', 'debris_scene_assets.rs', 'reference_symbols.rs', 'complete_scene_assets.rs', 'complete_driving_step.rs', 'vehicle_startup_assets.rs']]
@@ -721,7 +973,7 @@ impl Renderer {
         checked_pickup_words=sum(len(f.get('pickup',[])) for c in data['cases'] for f in c['frames']),
         checked_prefix_words=sum(len(f.get('prefix',[])) for c in data['cases'] for f in c['frames']),
         checked_debris_words=sum(len(f.get('debris',[])) for c in data['cases'] for f in c['frames']),
-        checked_complete_words=sum(len(f.get('complete',[])) for c in data['cases'] for f in c['frames']), qualification_scope=qualification_scope, world_frames=sum(len(c['frames']) for c in data['cases'] if c.get('world_pass'))+(finish_steps+1 if qualification_scope in ('finish-run','finish-world','finish-ufo') else 0), finish_check_frames=finish_checks, checked_parent_words=sum(len(f.get('parents', [])) for c in data['cases'] for f in c['frames']),
+        checked_complete_words=sum(len(f.get('complete',[])) for c in data['cases'] for f in c['frames']), qualification_scope=qualification_scope,recording=recording_info, world_frames=sum(len(c['frames']) for c in data['cases'] if c.get('world_pass'))+(finish_steps+1 if qualification_scope in ('finish-run','finish-world','finish-ufo') else 0), finish_check_frames=finish_checks, checked_parent_words=sum(len(f.get('parents', [])) for c in data['cases'] for f in c['frames']),
         checked_player_words=sum(len(f.get('player',[])) for c in data['cases'] for f in c['frames']),
         checked_world_flight_words=sum(len(f.get('pickup_flights', []))*2 for c in data['cases'] for f in c['frames']),
         finish_transfers=int(qualification_scope in ('finish-transfer','finish-tick','finish-run','finish-world','finish-ufo')),
@@ -744,6 +996,19 @@ impl Renderer {
                 manifest[key] = 0
         wrapper = owner / 'runtime_assets.py'
         manifest['sources'].append(dict(file=str(wrapper), sha256=hashlib.sha256(wrapper.read_bytes()).hexdigest()))
+    if race:
+        manifest['scope'] = 'Eight-car recorded world update with replayed opponent decisions.'
+        manifest['recording'] = race.get('recording')
+        manifest['recorded_sequence'] = race['sequence']
+        if sparks is not None:
+            manifest['spark_qualification'] = dict(stale_ordinary_lines=sparks['stale'])
+        manifest['cases'][0].update(name=f'recorded-race-{race["sequence"]}', cars=8,
+                                    cold_scene=False, scheduled_tanks=8, updates=1)
+        manifest['vehicle_updates'] = 8
+        for key in list(manifest):
+            if key.startswith('checked_') or key == 'resource_version_words':
+                manifest[key] = 0
+        manifest['checked_i32_per_frame'] = 2361 if verify else 0
     (out / 'assets.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 

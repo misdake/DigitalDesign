@@ -19,33 +19,58 @@ pub struct State {
 pub struct Environment {
     pub timer: u16,
     pub values: Array<u16>,
+    pub recoil: fix32,
+    pub pitch: fix32,
 }
 fn n(v: i16) -> fix32 {
     fix32::from_words(v as u16, (v >> 15) as u16)
 }
+#[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
     fix32::load_words(v, i * 2)
 }
+#[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
     fix32::store_words(v, i * 2, x);
 }
 fn at(v: Array<u16>, word: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(word as i16).as_u16_array() }
 }
-fn copy(mut out: Array<u16>, from: Array<u16>, words: u16) {
-    let mut i = 0u16;
-    while i < words {
-        out[i] = from[i];
-        i += 1;
-    }
+pub fn copy_basis(out: Array<u16>, from: Array<u16>) {
+    vec4::store_words(out, 0, vec4::load_words(from, 0));
+    vec4::store_words(out, 8, vec4::load_words(from, 8));
+    fix32::store_words(out, 16, fix32::load_words(from, 16));
+}
+fn copy_position(out: Array<u16>, from: Array<u16>) {
+    vec3::store_words(out, 0, vec3::load_words(from, 0));
 }
 fn axis(basis: Array<u16>, local: Array<u16>, i: u16) -> fix32 {
-    integer::sar(
-        fmul_lo32(g(basis, i), g(local, 0))
-            + fmul_lo32(g(basis, i + 3), g(local, 1))
-            + fmul_lo32(g(basis, i + 6), g(local, 2)),
-        12,
-    )
+    let word = i * 2;
+    let dot = fmul_lo32(fix32::load_words(basis, word), fix32::load_words(local, 0))
+        + fmul_lo32(
+            fix32::load_words(basis, word + 6),
+            fix32::load_words(local, 2),
+        )
+        + fmul_lo32(
+            fix32::load_words(basis, word + 12),
+            fix32::load_words(local, 4),
+        );
+    dot * fix32::from_words(16, 0)
+}
+// Append translation to the original wrapped Q12 transform in one pass.
+pub fn translate(out: Array<u16>, basis: Array<u16>, local: Array<u16>, origin: Array<u16>) {
+    let x = fix32::load_words(local, 0);
+    let y = fix32::load_words(local, 2);
+    let z = fix32::load_words(local, 4);
+    let scale = fix32::from_words(16, 0);
+    let mut word = 0u16;
+    while word < 6 {
+        let dot = fmul_lo32(fix32::load_words(basis, word), x)
+            + fmul_lo32(fix32::load_words(basis, word + 6), y)
+            + fmul_lo32(fix32::load_words(basis, word + 12), z);
+        fix32::store_words(out, word, dot * scale + fix32::load_words(origin, word));
+        word += 2;
+    }
 }
 fn wobble(table: Array<i16>, phase: fix32) -> fix32 {
     integer::sar(
@@ -69,8 +94,8 @@ pub fn update(
     angle: Array<i16>,
 ) -> fix32 {
     let env = input.values;
-    copy(state.body_position, state.physical_position, 6);
-    copy(state.reference, state.body_basis, 18);
+    copy_position(state.body_position, state.physical_position);
+    copy_basis(state.reference, state.body_basis);
     let mut wave = n(0);
     if input.timer != 0 {
         wave = wobble(sine, fix32::from_words(input.timer, 0));
@@ -80,17 +105,68 @@ pub fn update(
         wave = wobble(sine, g(env, 3));
         p(state.body_position, 1, g(state.body_position, 1) + wave);
     }
+    let status = update_tracks(state, config, travel, wave, sine, angle);
+    if status != n(0) {
+        return status;
+    }
+    update_armament(state, config, input, sine);
+    let mut side = 0u16;
+    while side < 2 {
+        let attachment = at(state.attachments, side * 24);
+        copy_basis(attachment, state.body_basis);
+        translate(
+            at(attachment, 18),
+            attachment,
+            at(config, 30 + side * 6),
+            state.body_position,
+        );
+        side += 1;
+    }
+    copy_position(state.base_position, state.physical_position);
+    let mut sum = n(0);
+    let gain = g(config, 0);
+    let travel_shift = g(config, 1).lo_bits();
+    let mut i = 0u16;
+    while i < 4 {
+        sum = sum + integer::trunc_shift(fmul_lo32(g(travel, i), gain), travel_shift);
+        i += 1;
+    }
+    p(
+        state.base_position,
+        1,
+        g(state.base_position, 1) + integer::sar(sum, 3),
+    );
+    copy_position(state.physical_position, state.body_position);
+    translate(
+        state.bottom_position,
+        state.body_basis,
+        at(config, 42),
+        state.body_position,
+    );
+    n(0)
+}
+
+fn update_tracks(
+    state: &State,
+    config: Array<u16>,
+    travel: Array<u16>,
+    wave: fix32,
+    sine: Array<i16>,
+    angle: Array<i16>,
+) -> fix32 {
     let local_buffer: Buf<u16, 6> = Buf::new([0; 6]);
     let local = local_buffer.as_array();
     let mut side = 0u16;
+    let travel_shift = g(config, 1).lo_bits();
+    let track_length = g(config, 2);
     while side < 2 {
-        let front = integer::trunc_shift(g(travel, side * 2), g(config, 1).lo_bits());
-        let rear = integer::trunc_shift(g(travel, side * 2 + 1), g(config, 1).lo_bits());
+        let front = integer::trunc_shift(g(travel, side * 2), travel_shift);
+        let rear = integer::trunc_shift(g(travel, side * 2 + 1), travel_shift);
         let mut delta = front - rear;
         if delta < n(0) {
             delta = -delta;
         }
-        let mut pitch = attitude::angle(angle, delta, g(config, 2));
+        let mut pitch = attitude::angle(angle, delta, track_length);
         if pitch == n(-1) {
             return n(-2);
         }
@@ -98,7 +174,7 @@ pub fn update(
             pitch = -pitch;
         }
         let track = at(state.tracks, side * 24);
-        copy(track, state.body_basis, 18);
+        copy_basis(track, state.body_basis);
         p(local, 0, g(config, 3 + side * 3));
         p(
             local,
@@ -106,19 +182,18 @@ pub fn update(
             g(config, 4 + side * 3) + integer::sar(front + rear, 1) - wave,
         );
         p(local, 2, g(config, 5 + side * 3));
-        let mut i = 0u16;
-        while i < 3 {
-            p(
-                track,
-                9 + i,
-                axis(track, local, i) + g(state.body_position, i),
-            );
-            i += 1;
-        }
+        translate(at(track, 18), track, local, state.body_position);
         attitude::rotate(track, 0, 0, pitch, sine);
         side += 1;
     }
-    copy(state.turret, state.body_basis, 18);
+    n(0)
+}
+
+fn update_armament(state: &State, config: Array<u16>, input: &Environment, sine: Array<i16>) {
+    let env = input.values;
+    let local_buffer: Buf<u16, 6> = Buf::new([0; 6]);
+    let local = local_buffer.as_array();
+    copy_basis(state.turret, state.body_basis);
     let mut shift = 1u16;
     let mut factor = n(1);
     if g(env, 4) == n(3) {
@@ -129,96 +204,56 @@ pub fn update(
     }
     p(state.recoil, 0, factor);
     p(state.recoil, 1, fix32::from_words(shift, 0));
-    let amount = fmul_lo32(integer::trunc_shift(g(env, 6), shift), factor);
+    let amount = fmul_lo32(integer::trunc_shift(input.recoil, shift), factor);
     let yaw = g(env, 5);
-    let sin = trig_lookup::index(sine, (yaw.lo_bits() & 65532) >> 2);
-    let cos = trig_lookup::index(sine, 4096 + ((yaw.lo_bits() & 65532) >> 2));
-    p(local, 0, integer::trunc_shift(-fmul_lo32(amount, sin), 12));
-    p(local, 1, n(0));
-    p(local, 2, integer::trunc_shift(fmul_lo32(amount, cos), 12));
-    if g(env, 8) == n(1) {
-        collision::transform(local, state.reference, local, false);
-    } else if g(env, 8) == n(2) {
-        collision::transform(local, at(env, 18), local, false);
-    }
-    let mut i = 0u16;
-    while i < 3 {
-        p(
-            state.turret,
-            9 + i,
-            axis(state.turret, at(config, 18), i) + g(state.body_position, i) + g(local, i),
-        );
-        i += 1;
-    }
-    attitude::rotate(state.turret, 0, 1, yaw, sine);
-    copy(state.gun, state.turret, 18);
-    i = 0;
-    while i < 3 {
-        p(local, i, g(config, 12 + i));
-        i += 1;
-    }
-    p(local, 2, g(local, 2) + g(env, 6));
-    attitude::rotate(state.gun, 0, 0, -g(env, 7), sine);
-    // The unchanged turret basis is the gun basis before its pivot rotation.
-    i = 0;
-    while i < 3 {
-        p(
-            local,
-            i,
-            g(local, i) + axis(state.turret, at(config, 48), i)
-                - axis(state.gun, at(config, 48), i),
-        );
-        i += 1;
-    }
-    i = 0;
-    while i < 3 {
-        p(
-            state.gun,
-            9 + i,
-            axis(state.turret, local, i) + g(state.turret, 9 + i),
-        );
-        i += 1;
-    }
-    side = 0;
-    while side < 2 {
-        let attachment = at(state.attachments, side * 24);
-        copy(attachment, state.body_basis, 18);
-        i = 0;
+    translate(
+        at(state.turret, 18),
+        state.turret,
+        at(config, 18),
+        state.body_position,
+    );
+    if amount != fix32::zero() {
+        p(local, 1, fix32::zero());
+        let index = (yaw.lo_bits() & 65532) >> 2;
+        let angles = trig_lookup::pair(sine, index, 4096 + index);
+        let sin = n(angles.lo_bits() as i16);
+        let cos = n(angles.hi_bits() as i16);
+        p(local, 0, integer::trunc_shift(-fmul_lo32(amount, sin), 12));
+        p(local, 2, integer::trunc_shift(fmul_lo32(amount, cos), 12));
+        if g(env, 8) == n(1) {
+            collision::transform(local, state.reference, local, false);
+        } else if g(env, 8) == n(2) {
+            collision::transform(local, at(env, 18), local, false);
+        }
+        let mut i = 0u16;
         while i < 3 {
-            p(
-                attachment,
-                9 + i,
-                axis(attachment, at(config, 30 + side * 6), i) + g(state.body_position, i),
-            );
+            p(state.turret, 9 + i, g(state.turret, 9 + i) + g(local, i));
             i += 1;
         }
-        side += 1;
     }
-    copy(state.base_position, state.physical_position, 6);
-    let mut sum = n(0);
-    i = 0;
-    while i < 4 {
-        sum = sum
-            + integer::trunc_shift(
-                fmul_lo32(g(travel, i), g(config, 0)),
-                g(config, 1).lo_bits(),
-            );
-        i += 1;
+    attitude::rotate(state.turret, 0, 1, yaw, sine);
+    copy_basis(state.gun, state.turret);
+    p(local, 0, g(config, 12));
+    p(local, 1, g(config, 13));
+    p(local, 2, g(config, 14) + input.recoil);
+    let pitch = -input.pitch;
+    if pitch != fix32::zero() {
+        attitude::rotate(state.gun, 0, 0, pitch, sine);
+        let pivot = at(config, 48);
+        if g(pivot, 0) != fix32::zero()
+            || g(pivot, 1) != fix32::zero()
+            || g(pivot, 2) != fix32::zero()
+        {
+            let mut i = 0u16;
+            while i < 3 {
+                p(
+                    local,
+                    i,
+                    g(local, i) + axis(state.turret, pivot, i) - axis(state.gun, pivot, i),
+                );
+                i += 1;
+            }
+        }
     }
-    p(
-        state.base_position,
-        1,
-        g(state.base_position, 1) + integer::sar(sum, 3),
-    );
-    copy(state.physical_position, state.body_position, 6);
-    i = 0;
-    while i < 3 {
-        p(
-            state.bottom_position,
-            i,
-            axis(state.body_basis, at(config, 42), i) + g(state.body_position, i),
-        );
-        i += 1;
-    }
-    n(0)
+    translate(at(state.gun, 18), state.turret, local, at(state.turret, 18));
 }

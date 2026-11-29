@@ -60,6 +60,7 @@ use frame_check::*;
 mod blast;
 mod car_effects;
 mod car_motion;
+mod car_rows;
 mod car_runtime;
 mod closer;
 mod complete_check;
@@ -148,6 +149,7 @@ mod weapon_ufos;
 mod weapon_world;
 use pickup_check::*;
 mod random;
+mod recorded_race;
 mod sampling;
 mod scene_auxiliaries;
 mod scene_contact;
@@ -175,6 +177,8 @@ static DRIVING_PHASE: u16 = 0;
 static DRIVING_FRAME: u16 = 0;
 static DRIVING_CHECKS: u16 = 0;
 static DRIVING_FIELD: u16 = 0;
+// Eight owners, four contacts, two words per map-local face hint.
+static DRIVING_TERRAIN_HINTS: Buf<u16, 96> = Buf::new([0; 96]);
 fn ptr_camera() -> Array<u16> {
     unsafe { Ptr::from_addr(0xc000 + 10174).as_u16_array() }
 }
@@ -205,77 +209,50 @@ fn check_value(actual: fix32, expected: Array<u16>, index: u16) {
 }
 
 fn car(state: Array<u16>, gun: Array<i16>, binding: Array<u16>, owner: u16) -> driving::Car {
-    driving::Car {
-        entity: fix32::zero(),
-        owner,
-        profile: owner,
-        slot: 0,
-        player: false,
-        visible: true,
-        blast: unsafe { Ptr::from_addr(0).as_u16_array() },
-        marker: unsafe { Ptr::from_addr(0).as_u16_array() },
-        attitude: state,
-        suspension: at(state, 58),
-        drive: at(state, 146),
-        motion: at(state, 178),
-        boost: at(state, 210),
-        tracks: at(state, 218),
-        ground: ground::zero(),
-        articulation: Buf::new([0; 8]),
-        lean: Buf::new([0; 8]),
-        hull: Buf::new([0; 37]),
-        ready: false,
-        turret_z: fix32::zero(),
-        gun: gun,
-        gun_binding: binding,
+    let mut car = driving::bind_core(state, gun, binding, owner);
+    if DRIVING_CONTACT_GEOMETRY_PROVEN {
+        let hints = unsafe {
+            addr_of(&DRIVING_TERRAIN_HINTS)
+                .add((owner * 12) as i16)
+                .as_array::<terrain::ContactHint>()
+        };
+        ground::bind_hints(&mut car.ground, hints);
     }
-}
-fn load_car(car: &mut driving::Car, init: Array<u16>) {
-    copy(car.attitude, init, 58);
-    copy(car.suspension, at(init, 58), 88);
-    copy(car.drive, at(init, 146), 32);
-    copy(car.motion, at(init, 178), 32);
-    copy(car.boost, at(init, 210), 8);
-    copy(car.tracks, at(init, 218), 48);
-    copy(
-        unsafe { view_of(&mut car.ground).as_ptr().as_u16_array() },
-        at(init, 266),
-        206,
-    );
-    copy(car.articulation.as_array(), at(init, 472), 8);
-    copy(car.lean.as_array(), at(init, 480), 8);
-    copy(car.hull.as_array(), at(init, 488), 24);
-    let mut hull = car.hull.as_array();
-    let mut i = 0u16;
-    while i < 12 {
-        hull[24 + i] = attitude::get(init, 256 + i).lo_bits();
-        i += 1;
-    }
-    hull[36u16] = attitude::get(init, 268).lo_bits();
-    car.ready = attitude::get(init, 269) != fix32::zero();
-    car.turret_z = attitude::get(init, 270);
-    let mut gun = car.gun;
-    i = 0;
-    while i < DRIVING_GUN_WORDS {
-        gun[i] = attitude::get(init, 271 + i).lo_bits() as i16;
-        i += 1;
-    }
+    car.effects = car_runtime::row(owner);
+    car.metadata = car_runtime::ptr(0xc000 + car_runtime::METADATA_WORD + owner * 28);
+    car.input = car_runtime::ptr(0xc000 + car_runtime::INPUT_WORD + owner * 26);
+    car
 }
 fn query_car(
     car: &mut driving::Car,
     tank: &mut object_query::Tank,
-    binding: Array<u16>,
     present: Array<u16>,
     complete: bool,
 ) {
+    let binding = car.collision_profile;
     tank.collider.entity = car.entity;
     tank.collider.radius = attitude::get(binding, 0);
     tank.collider.has_external = integer::from_i16(1);
-    copy(tank.collider.position.as_array(), at(car.motion, 18), 6);
-    copy(tank.collider.basis.as_array(), car.attitude, 18);
-    copy(tank.collider.external.as_array(), car.attitude, 18);
-    copy(tank.collider.bounds.as_array(), at(binding, 2), 12);
-    copy(tank.overlap_bounds.as_array(), at(binding, 14), 12);
+    vec3::store_words(
+        tank.collider.position.as_array(),
+        0,
+        vec3::load_words(car.motion, 18),
+    );
+    let basis = tank.collider.basis.as_array();
+    let external = tank.collider.external.as_array();
+    let mut word = 0u16;
+    while word < 18 {
+        let column = vec3::load_words(car.attitude, word);
+        vec3::store_words(basis, word, column);
+        vec3::store_words(external, word, column);
+        word += 6;
+    }
+    let bounds = tank.collider.bounds.as_array();
+    vec3::store_words(bounds, 0, vec3::load_words(binding, 2));
+    vec3::store_words(bounds, 6, vec3::load_words(binding, 8));
+    let overlap = tank.overlap_bounds.as_array();
+    vec3::store_words(overlap, 0, vec3::load_words(binding, 14));
+    vec3::store_words(overlap, 6, vec3::load_words(binding, 20));
     tank.slot = fix32::from_words(car.slot, 0);
     tank.active = fix32::zero();
     if present[car.owner] != 0 && car.visible {
@@ -287,10 +264,7 @@ fn query_car(
         unsafe {
             write_dseg_page(3, DRIVING_PICKUP_EFFECTS.first_sector() >> 8);
         }
-        let effects = unsafe {
-            Ptr::from_addr(0xc000 + car_runtime::CAR_WORD + car.owner * car_runtime::CAR_WORDS)
-                .as_u16_array()
-        };
+        let effects = car.effects;
         tank.disabled = attitude::get(at(effects, 950), 0);
         let external = attitude::get(at(effects, 902), 8);
         tank.collider.has_external = fix32::zero();
@@ -311,12 +285,26 @@ fn query_car(
     let points = unsafe { car.ground.points.as_array().as_ptr().as_u16_array() };
     let mut i = 0u16;
     while i < 4 {
-        copy(
-            at(tank.contacts.as_array(), (i * 6) as i16),
-            at(points, (i * 34 + 6) as i16),
-            6,
-        );
+        let point = vec3::load_words(points, i * 34 + 6);
+        vec3::store_words(tank.contacts.as_array(), i * 6, point);
         i += 1;
+    }
+}
+fn body_damage(car: &driving::Car, present: bool) -> damage::Mesh {
+    let body = car.body_mesh;
+    let indices = 4 + car.body_vertices * 3;
+    damage::Mesh {
+        page: car.body_page,
+        present,
+        vertices: unsafe { body.as_ptr().add(4).as_i16_array() },
+        vertex_count: car.body_vertices,
+        indices: at(body, indices as i16),
+        normals: unsafe {
+            body.as_ptr()
+                .add((indices + car.body_faces * 3) as i16)
+                .as_i16_array()
+        },
+        face_count: car.body_faces,
     }
 }
 fn collision_car(
@@ -325,7 +313,6 @@ fn collision_car(
     id: u16,
     aux: Array<u16>,
 ) -> tank_response::Vehicle {
-    let body = at(player.body, (id * DRIVING_MESH_WORDS) as i16);
     let model = at(player.hit_model.as_array(), (id * 7) as i16);
     let revision = at(player.hit_fields.as_array(), (id * 24 + 12) as i16);
     let points = unsafe { car.ground.points.as_array().as_ptr().as_u16_array() };
@@ -353,20 +340,8 @@ fn collision_car(
             player: car.player,
             basis: at(car.attitude, 18),
             position: at(car.attitude, 36),
-            selected: player.body_selection.as_array(),
-            mesh: damage::Mesh {
-                page: player.weapons.effect_page,
-                present: model[1u16] != 0,
-                vertices: unsafe { body.as_ptr().add(4).as_i16_array() },
-                vertex_count: DRIVING_BODY_VERTICES,
-                indices: at(body, (4 + DRIVING_BODY_VERTICES * 3) as i16),
-                normals: unsafe {
-                    body.as_ptr()
-                        .add((4 + DRIVING_BODY_VERTICES * 3 + DRIVING_BODY_FACES * 3) as i16)
-                        .as_i16_array()
-                },
-                face_count: DRIVING_BODY_FACES,
-            },
+            selected: car.body_selection,
+            mesh: body_damage(car, model[1u16] != 0),
         },
     }
 }
@@ -399,14 +374,14 @@ fn start_case(
     let mut actors = actors;
     if !driving_has_startup(case) {
         read(initial, DRIVING_INITIAL, base, car_words);
-        load_car(&mut actors[0u16], initial);
+        driving::load_core(&mut actors[0u16], initial, DRIVING_GUN_WORDS);
         read(
             initial,
             DRIVING_INITIAL,
             base + fix32::from_words(car_words, 0),
             car_words,
         );
-        load_car(&mut actors[1u16], initial);
+        driving::load_core(&mut actors[1u16], initial, DRIVING_GUN_WORDS);
     }
     read(initial, DRIVING_SEEDS, fix32::zero(), 4);
     if initial[0u16] != 0x5253
@@ -423,13 +398,20 @@ fn start_case(
         2,
     );
     let mut world = ground::World::begin(DRIVING_CELLS, attitude::get(initial, 0), dir);
-    if DRIVING_VERIFY != 0 {
+    world.contact_geometry_proven = DRIVING_CONTACT_GEOMETRY_PROVEN;
+    if DRIVING_VERIFY != 0 || driving_has_snapshot(case) {
         read(
             initial,
             DRIVING_INITIAL,
             base + fix32::from_words(car_words * 2, 0),
             18,
         );
+        if driving_has_snapshot(case) {
+            world.seed = attitude::get(initial, 0);
+            copy(world.noise.as_array(), at(initial, 2), 16);
+        }
+    }
+    if DRIVING_VERIFY != 0 {
         if world.seed != attitude::get(initial, 0) {
             halt(0x7f03);
         }
@@ -493,9 +475,11 @@ fn start_case(
 
 fn main() {
     mark(1);
-    let config: Buf<u16, 695> = Buf::new([0; 695]);
+    let config: Buf<u16, 719> = Buf::new([0; 719]);
+    let base = config.as_array().as_ptr();
+    let aligned = unsafe { base.add(((0u16 - base.addr()) & 15) as i16).as_u16_array() };
     let c = level_init::config(
-        config.as_array(),
+        aligned,
         DRIVING_CONFIG,
         unsafe { addr_of(&DRIVING_SINE).as_i16_array() },
         unsafe { addr_of(&DRIVING_ANGLE).as_i16_array() },

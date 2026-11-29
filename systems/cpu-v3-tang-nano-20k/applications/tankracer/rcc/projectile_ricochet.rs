@@ -69,10 +69,10 @@ pub fn reflect(
     cars: &projectile_sweep::Cars,
     ctx: &projectile::Context,
 ) -> fix32 {
-    if !cars.present || vehicle >= cars.count || !cars.records[vehicle].present {
+    if !cars.present || !cars.has(vehicle) {
         return n(-4);
     }
-    let target = cars.records[vehicle];
+    let target = cars.row(vehicle);
     let s = state.core;
     let mut owner = 65535u16;
     if g(s, 0) != n(0) {
@@ -85,8 +85,8 @@ pub fn reflect(
     let mut redirect = false;
     if roll == 0 && owner != 65535 {
         redirect = attitude::length2(
-            g(cars.records[owner].position, 0) - g(target.position, 0),
-            g(cars.records[owner].position, 2) - g(target.position, 2),
+            g(cars.position(owner), 0) - g(target.position, 0),
+            g(cars.position(owner), 2) - g(target.position, 2),
         ) < fix32::from_words(35840, 0);
     }
     if redirect {
@@ -96,10 +96,10 @@ pub fn reflect(
         while slot < 9 {
             let id = cars.slots[slot];
             if id != 65535 && id != vehicle {
-                if id >= cars.count || !cars.records[id].present {
+                if !cars.has(id) {
                     return n(-4);
                 }
-                let car = cars.records[id];
+                let car = cars.row(id);
                 if car.visible {
                     let x = g(target.position, 0) - g(car.position, 0);
                     if abs(x) < closest {
@@ -159,17 +159,9 @@ pub fn reflect(
             }
             attitude::rotate(pose.basis, 0, 1, yaw, ctx.tables.sine);
             attitude::rotate(pose.basis, 0, 0, pitch, ctx.tables.sine);
-            p(
-                d,
-                0,
-                g(cars.records[chosen].position, 0) - g(target.position, 0),
-            );
+            p(d, 0, g(cars.position(chosen), 0) - g(target.position, 0));
             p(d, 1, n(0));
-            p(
-                d,
-                2,
-                g(cars.records[chosen].position, 2) - g(target.position, 2),
-            );
+            p(d, 2, g(cars.position(chosen), 2) - g(target.position, 2));
             let local: Buf<u16, 6> = Buf::new([0; 6]);
             collision::transform(local.as_array(), pose.basis, d, true);
             let turn = attitude::angle(
@@ -190,10 +182,10 @@ pub fn reflect(
     let mut transfer = true;
     if g(s, 2) == n(1) {
         let primary = cars.slots[0u16];
-        if primary == 65535 || primary >= cars.count || !cars.records[primary].present {
+        if !cars.has(primary) {
             return n(-4);
         }
-        if g(s, 0) != n(0) && g(s, 1) == cars.records[primary].entity {
+        if g(s, 0) != n(0) && g(s, 1) == cars.entity(primary) {
             transfer = false;
         }
     }

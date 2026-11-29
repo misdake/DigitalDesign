@@ -3,6 +3,14 @@
 use crate::dsl_rt::*;
 use crate::{attitude, entities, integer, random, scene_world};
 
+// Signed Q16.16 multiplication implements the fixed arithmetic shifts.
+const SHIFT_1: fix32 = fix32::from_words(32768, 0);
+const SHIFT_2: fix32 = fix32::from_words(16384, 0);
+const SHIFT_3: fix32 = fix32::from_words(8192, 0);
+const SHIFT_6: fix32 = fix32::from_words(1024, 0);
+const SHIFT_12: fix32 = fix32::from_words(16, 0);
+const SHIFT_14: fix32 = fix32::from_words(4, 0);
+
 pub struct Routes {
     // Global obstacle ID -> compact row; 65535 is not a route point.
     pub indices: Array<u16>,
@@ -53,6 +61,17 @@ fn g(v: Array<u16>, i: u16) -> fix32 {
 }
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
+}
+pub fn advance_rail(position: Array<u16>, velocity: Array<u16>, dt: fix32) {
+    let mut axis = 0u16;
+    while axis < 3 {
+        p(
+            position,
+            axis,
+            g(position, axis) + (integer::mul(g(velocity, axis), dt) * SHIFT_14),
+        );
+        axis += 1;
+    }
 }
 fn at(v: Array<u16>, w: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(w as i16).as_u16_array() }
@@ -226,7 +245,7 @@ pub fn throttle(
     p(
         car.state,
         17,
-        g(car.state, 17) + integer::sar(integer::mul(car.local_speed, frame.dt), 14),
+        g(car.state, 17) + (integer::mul(car.local_speed, frame.dt) * SHIFT_14),
     );
     p(car.state, 16, g(car.state, 16) + frame.dt);
     if g(car.state, 16) > n(1500) {
@@ -253,18 +272,12 @@ fn xz(out: Array<u16>, matrix: Array<u16>, x: fix32, z: fix32, inverse: bool) {
     p(
         out,
         0,
-        integer::sar(
-            integer::mul(x, g(matrix, 0)) + integer::mul(z, g(matrix, a)),
-            12,
-        ),
+        ((integer::mul(x, g(matrix, 0)) + integer::mul(z, g(matrix, a))) * SHIFT_12),
     );
     p(
         out,
         1,
-        integer::sar(
-            integer::mul(x, g(matrix, b)) + integer::mul(z, g(matrix, 8)),
-            12,
-        ),
+        ((integer::mul(x, g(matrix, b)) + integer::mul(z, g(matrix, 8))) * SHIFT_12),
     );
 }
 fn angle(out: Array<u16>, table: Array<i16>, x: fix32, z: fix32) -> fix32 {
@@ -275,8 +288,8 @@ fn angle(out: Array<u16>, table: Array<i16>, x: fix32, z: fix32) -> fix32 {
         if steps >= 32 {
             return n(-3);
         }
-        a = integer::sar(a, 1);
-        b = integer::sar(b, 1);
+        a = a * SHIFT_1;
+        b = b * SHIFT_1;
         steps += 1;
     }
     let yaw = attitude::angle(table, a, b);
@@ -335,8 +348,7 @@ pub fn steer(
         p(
             car.state,
             4 + i,
-            g(car.position, i)
-                + integer::sar(integer::mul(g(config.values, 2), g(car.velocity, i)), 14),
+            g(car.position, i) + (integer::mul(g(config.values, 2), g(car.velocity, i)) * SHIFT_14),
         );
         i += 1;
     }
@@ -356,16 +368,16 @@ pub fn steer(
     let z = g(v, 1);
     let a = abs(x);
     let b = abs(z);
-    let mut distance = a + b - integer::sar(a, 1);
+    let mut distance = a + b - a * SHIFT_1;
     if b <= a {
-        distance = a + b - integer::sar(b, 1);
+        distance = a + b - b * SHIFT_1;
     }
     p(car.state, 13, distance);
     xz(
         v,
         basis,
-        integer::sar(g(car.velocity, 0), 6),
-        integer::sar(g(car.velocity, 2), 6),
+        (g(car.velocity, 0) * SHIFT_6),
+        (g(car.velocity, 2) * SHIFT_6),
         true,
     );
     let vx = g(v, 0);
@@ -423,7 +435,7 @@ pub fn steer(
             width = -width;
         }
         if car.visible {
-            width = integer::sar(width, 1);
+            width = width * SHIFT_1;
         }
         xz(v, basis, width, n(0), false);
         aim_x = g(v, 0) + g(position, 0) - g(car.state, 4);
@@ -479,7 +491,7 @@ pub fn reverse(
     let timer = g(car.state, 15) + frame.dt;
     p(car.state, 15, timer);
     let period = g(config.values, 5);
-    let limit = integer::sar(integer::mul(period, n(5)), 3);
+    let limit = integer::mul(period, n(5)) * SHIFT_3;
     let mut id = next_id;
     let backwards = timer < limit;
     if backwards {
@@ -590,7 +602,7 @@ pub fn controls(
     }
     let mut anger = g(car.state, 19);
     if anger < n(5001) {
-        anger = anger - integer::sar(frame.dt, 2);
+        anger = anger - (frame.dt * SHIFT_2);
     } else {
         p(car.horn, 0, n(1));
         let value = random::next(g(frame.seed, 0));

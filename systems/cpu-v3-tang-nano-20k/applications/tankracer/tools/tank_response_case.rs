@@ -130,6 +130,7 @@ fn run_tank_response(
         impact::batch_zero(),
     ]);
     let mut impacts = impact::State {
+        visuals: Ptr::from_addr(0),
         page: 65535,
         batches: batches.as_array(),
         next: fix32::zero(),

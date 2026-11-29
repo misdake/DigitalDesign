@@ -1,5 +1,6 @@
 """Prepare immutable authored constructor inputs for the first-map runtime."""
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -13,7 +14,9 @@ def build(reference: Path, output: Path):
     owner = Path(__file__).resolve().parent
     workspace = next(p for p in owner.parents if (p/'Cargo.toml').is_file() and (p/'systems').is_dir())
     # Keep MSVC build-script executable paths below its Windows path limit.
-    source = workspace / 'target/scene-boot-reference'
+    target = os.environ.get('CARGO_TARGET_DIR')
+    target_root = Path(target).resolve() if target else workspace / 'target'
+    source = target_root / 'scene-boot-reference'
     subprocess.run([sys.executable, str(owner/'scene_initial_assets.py'), '--reference',
                     str(reference/'Cargo.toml'), '--output', str(source)], check=True, timeout=400)
     world = json.loads((source/'scene-initial-world.json').read_text())['cases'][0]

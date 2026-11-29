@@ -144,43 +144,37 @@ pub fn contact(state: &State, hit: &Contact, ctx: &Context) -> fix32 {
     p(core, 19, n(1));
     p(core, 20, hit.owner);
     let mut uv = state.uv;
-    uv[0u16] = (a % 111) | ((b % 111) << 8);
-    uv[1u16] = (a % 111 + 16) | ((b % 111 + 16) << 8);
+    let u = a % 111;
+    let v = b % 111;
+    uv[0u16] = u | (v << 8);
+    uv[1u16] = (u + 16) | ((v + 16) << 8);
+    // The source supplies the same horizontal shot velocity to every fragment.
+    let horizontal: Buf<u16, 6> = Buf::new([0; 6]);
+    let base = horizontal.as_array();
+    fix32::store_words(base, 0, fix32::load_words(hit.velocity, 0));
+    fix32::store_words(base, 4, fix32::load_words(hit.velocity, 4));
+    collision::normalize(base);
+    let x = fix32::load_words(base, 0);
+    let z = fix32::load_words(base, 4);
+    let speed = fix32::from_words(12000, 0);
+    let q12 = fix32::from_words(16, 0);
+    let origin = vec3::load_words(hit.world_point, 0);
     i = 0;
     while i < count {
         let mut row = at(state.fragments, i * 18);
-        let mut axis = 0u16;
-        while axis < 3 {
-            p(row, axis, g(hit.world_point, axis));
-            p(row, 3 + axis, g(hit.velocity, axis));
-            axis += 1;
-        }
+        let spread = fix32::from_words(a % 2500, 0) - fix32::from_words(1250, 0);
+        let lift = fix32::from_words(b % 30, 0) - fix32::from_words(15, 0);
+        vec3::store_words(row, 0, origin);
+        fix32::store_words(row, 6, fmul_lo32(spread + x, speed) * q12);
+        fix32::store_words(row, 8, fmul_lo32(lift, fix32::from_words(256, 0)));
+        fix32::store_words(row, 10, fmul_lo32(z - spread, speed) * q12);
         row[12u16] = 175;
         row[13u16] = 175;
-        p(row, 4, n(0));
-        let velocity = at(row, 6);
-        collision::normalize(velocity);
-        let spread = fix32::from_words(a % 2500, 0) - n(1250);
-        p(
-            velocity,
-            0,
-            integer::sar(fmul_lo32(spread + g(velocity, 0), n(12000)), 12),
-        );
-        p(
-            velocity,
-            2,
-            integer::sar(fmul_lo32(g(velocity, 2) - spread, n(12000)), 12),
-        );
-        p(
-            velocity,
-            1,
-            integer::sar(fmul_lo32(fix32::from_words(b % 30, 0) - n(15), n(1024)), 2),
-        );
         let mut angular = fix32::from_words(16364, 1);
         if a & 1 == 0 {
             angular = -angular;
         }
-        p(at(row, 14), 0, angular);
+        fix32::store_words(row, 14, angular);
         a = projectile::random_word(ctx.seed);
         b = projectile::random_word(ctx.seed);
         i += 1;
@@ -196,26 +190,37 @@ pub fn tick_fragments(state: &State, dt: fix32, ctx: &Context) {
     p(state.core, 18, time);
     let wave =
         integer::sar(trig_lookup::index(ctx.sine, (time.lo_bits() & 255) << 6), 6).lo_bits() as i16;
+    let scale = fix32::from_words(256, 0);
+    let vector_dt = integer::fits_i16(dt);
+    let step = fix32::from_words(0, dt.lo_bits());
+    let gravity = fmul_lo32(dt, fix32::from_words(4, 0));
+    let spin_step = fmul_lo32(dt, fix32::from_words(64, 0));
     let mut i = 0u16;
     while i < count {
         let mut row = at(state.fragments, i * 18);
-        let mut axis = 0u16;
-        while axis < 3 {
-            p(
-                row,
-                axis,
-                g(row, axis) + integer::sar(fmul_lo32(g(row, 3 + axis), dt), 8),
-            );
-            axis += 1;
+        if vector_dt {
+            // A signed 16-bit dt in the high half keeps the same low 32
+            // product bits in VMULS. Apply the signed shift after that wrap.
+            let motion = vec3::load_words(row, 6) * step;
+            vec3::store_words(row, 0, vec3::load_words(row, 0) + motion * scale);
+        } else {
+            let mut word = 0u16;
+            while word < 6 {
+                let velocity = fix32::load_words(row, word + 6);
+                let position = fix32::load_words(row, word);
+                fix32::store_words(row, word, position + fmul_lo32(velocity, dt) * scale);
+                word += 2;
+            }
         }
-        p(row, 4, g(row, 4) - fmul_lo32(dt, n(4)));
-        let omega = g(at(row, 14), 0);
-        row[16u16] = row[16u16] + integer::sar(fmul_lo32(dt, omega), 8).lo_bits();
-        let mut step = dt;
-        if omega < n(1) {
-            step = -step;
-        }
-        p(at(row, 14), 0, omega - fmul_lo32(step, n(64)));
+        fix32::store_words(row, 8, fix32::load_words(row, 8) - gravity);
+        let omega = fix32::load_words(row, 14);
+        row[16u16] = row[16u16] + (fmul_lo32(dt, omega) * scale).lo_bits();
+        let spin = if omega < fix32::from_words(1, 0) {
+            -spin_step
+        } else {
+            spin_step
+        };
+        fix32::store_words(row, 14, omega - spin);
         let mut width = (row[12u16] as i16) + wave;
         let mut height = 350i16 - width;
         if width < 30 {
@@ -257,6 +262,7 @@ pub fn begin_tick(state: &State, frame: &Frame, ctx: &Context) -> bool {
             while i < 10 {
                 if at(state.smoke, i * 34)[32u16] != 0 {
                     alive = true;
+                    break;
                 }
                 i += 1;
             }
@@ -268,18 +274,24 @@ pub fn begin_tick(state: &State, frame: &Frame, ctx: &Context) -> bool {
     let omega = g(state.core, 2) - dt;
     p(state.core, 2, omega);
     let mut sprite = s;
-    sprite[20u16] = sprite[20u16] + integer::sar(fmul_lo32(dt, omega), 8).lo_bits();
-    let mut i = 0u16;
-    while i < 3 {
-        p(
-            s,
-            1 + i,
-            g(s, 1 + i) + integer::sar(fmul_lo32(g(state.core, 10 + i), dt), 8),
-        );
-        i += 1;
+    let scale = fix32::from_words(256, 0);
+    sprite[20u16] += (fmul_lo32(dt, omega) * scale).lo_bits();
+    if integer::fits_i16(dt) {
+        let motion = vec3::load_words(state.core, 20) * fix32::from_words(0, dt.lo_bits());
+        vec3::store_words(s, 2, vec3::load_words(s, 2) + motion * scale);
+    } else {
+        let mut i = 0u16;
+        while i < 3 {
+            p(
+                s,
+                1 + i,
+                g(s, 1 + i) + fmul_lo32(g(state.core, 10 + i), dt) * scale,
+            );
+            i += 1;
+        }
     }
     let packed = g(ctx.resources, 3);
-    i = 0;
+    let mut i = 0u16;
     while i < 3 {
         if i != 1 {
             p(
@@ -372,51 +384,67 @@ pub fn finish_tick(state: &State, frame: &Frame, ctx: &Context) {
             p(core, 5, fix32::from_words((count + 1) & 255, 0));
         }
     }
+    let scale = fix32::from_words(256, 0);
+    let vector_dt = integer::fits_i16(dt);
+    let step = fix32::from_words(0, dt.lo_bits());
+    let growth = dt * fix32::from_words(32768, 0);
+    let gravity = fmul_lo32(dt, fix32::from_words(8, 0));
+    let spin_step = fmul_lo32(dt, fix32::from_words(2, 0));
+    let fade = dt * fix32::from_words(4096, 0);
     let mut i = 0u16;
     while i < 10 {
         let mut puff = at(state.smoke, i * 34);
         if puff[32u16] != 0 {
-            let mut axis = 0u16;
-            while axis < 3 {
-                let mut speed = g(at(puff, 22), axis);
-                if axis == 1 {
-                    speed = speed + g(at(puff, 28), 0);
+            let lift = fix32::load_words(puff, 28);
+            if vector_dt {
+                let zero = fix32::zero();
+                let speed = vec3::load_words(puff, 22) + vec3::new(zero, lift, zero);
+                let motion = speed * step;
+                vec3::store_words(puff, 2, vec3::load_words(puff, 2) + motion * scale);
+            } else {
+                let mut word = 0u16;
+                while word < 6 {
+                    let mut speed = fix32::load_words(puff, 22 + word);
+                    if word == 2 {
+                        speed = speed + lift;
+                    }
+                    let position = fix32::load_words(puff, 2 + word);
+                    fix32::store_words(puff, 2 + word, position + fmul_lo32(speed, dt) * scale);
+                    word += 2;
                 }
-                p(
+            }
+            if lift != fix32::zero() {
+                let next = lift - gravity;
+                fix32::store_words(
                     puff,
-                    1 + axis,
-                    g(puff, 1 + axis) + integer::sar(fmul_lo32(speed, dt), 8),
+                    28,
+                    if next < fix32::zero() {
+                        fix32::zero()
+                    } else {
+                        next
+                    },
                 );
-                axis += 1;
             }
-            let lift = g(at(puff, 28), 0);
-            if lift != n(0) {
-                let mut next = lift - fmul_lo32(dt, n(8));
-                if next < n(0) {
-                    next = n(0);
-                }
-                p(at(puff, 28), 0, next);
-            }
-            p(puff, 6, g(puff, 6) + integer::sar(dt, 1));
-            p(puff, 7, g(puff, 7) + integer::sar(dt, 1));
-            let omega = g(at(puff, 30), 0);
-            puff[20u16] = puff[20u16] + integer::sar(fmul_lo32(dt, omega), 8).lo_bits();
-            let mut step = fmul_lo32(dt, n(2));
-            if omega < n(1) {
-                step = -step;
-            }
-            p(at(puff, 30), 0, omega - step);
-            let fade = integer::sar(dt, 4);
-            if fade < fix32::from_words(particle_sprite::color(puff, 0), 0) {
-                axis = 0;
-                while axis < 3 {
-                    particle_sprite::put_color(
-                        puff,
-                        axis,
-                        (fix32::from_words(particle_sprite::color(puff, axis), 0) - fade).lo_bits(),
-                    );
-                    axis += 1;
-                }
+            fix32::store_words(puff, 12, fix32::load_words(puff, 12) + growth);
+            fix32::store_words(puff, 14, fix32::load_words(puff, 14) + growth);
+            let omega = fix32::load_words(puff, 30);
+            puff[20u16] = puff[20u16] + (fmul_lo32(dt, omega) * scale).lo_bits();
+            let spin = if omega < fix32::from_words(1, 0) {
+                -spin_step
+            } else {
+                spin_step
+            };
+            fix32::store_words(puff, 30, omega - spin);
+            let rg = puff[18u16];
+            let red = rg & 255;
+            if fade < fix32::from_words(red, 0) {
+                let rest = fade.lo_bits();
+                particle_sprite::rgb(
+                    puff,
+                    red - rest,
+                    (rg >> 8) - rest,
+                    (puff[19u16] & 255) - rest,
+                );
             } else {
                 puff[32u16] = 0;
             }

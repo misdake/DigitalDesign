@@ -10,6 +10,25 @@ pub const APPLICATION: Definition = Definition {
     options: &[
         BuildOption::environment("reference", "TANKRACER_REFERENCE", OptionValues::InputFile),
         BuildOption::integer_constant("steps", "DRIVING_STEPS", 14, 1, 96),
+        BuildOption::environment("recording", "TANKRACER_RECORDING", OptionValues::InputFile),
+        BuildOption::environment(
+            "race-frame",
+            "TANKRACER_RACE_SNAPSHOT",
+            OptionValues::InputFile,
+        ),
+        BuildOption::environment(
+            "spark-qualification",
+            "TANKRACER_SPARK_QUALIFICATION",
+            OptionValues::InputFile,
+        ),
+        BuildOption::environment(
+            "sample-stride",
+            "TANKRACER_RECORDING_STRIDE",
+            OptionValues::Integer {
+                minimum: 1,
+                maximum: 65535,
+            },
+        ),
         BuildOption::environment(
             "case",
             "TANKRACER_DRIVING_CASE",
@@ -23,6 +42,7 @@ pub const APPLICATION: Definition = Definition {
             "TANKRACER_DRIVING_SCOPE",
             OptionValues::Choices(&[
                 "full",
+                "recording",
                 "debris",
                 "prefix",
                 "pickup",
@@ -57,7 +77,20 @@ pub const APPLICATION: Definition = Definition {
         ),
     ],
     inputs: |context| {
+        if let Some(file) = std::env::var_os("TANKRACER_RACE_SNAPSHOT") {
+            let file = std::path::PathBuf::from(file);
+            (context.watch)(&file);
+            for name in ["scene", "live", "lifetime", "identity"] {
+                (context.watch)(&file.with_file_name(format!("recorded-frame-{name}.bin")));
+            }
+        }
+        if let Some(file) = std::env::var_os("TANKRACER_SPARK_QUALIFICATION") {
+            (context.watch)(&std::path::PathBuf::from(file));
+        }
         context.inputs(&[
+            "applications/tankracer/tools/spark_replay.py",
+            "applications/tankracer/driving/recorded_race.rs",
+            "applications/tankracer/tools/recorded_frame_pack.py",
             "applications/tankracer/driving/frame_check.rs",
             "applications/tankracer/driving/game_update.rs",
             "applications/tankracer/driving/parent_check.rs",
@@ -72,6 +105,7 @@ pub const APPLICATION: Definition = Definition {
             "applications/tankracer/driving/scene_boot.rs",
             "applications/tankracer/tools/scene_boot_assets.py",
             "applications/tankracer/tools/terrain_map_pack.py",
+            "applications/tankracer/tools/route_hint_pack.py",
             "applications/tankracer/tools/scene_initial_assets.py",
             "applications/tankracer/tools/scene_initial_oracle.rs",
             "applications/tankracer/tools/scene_actor_initial_oracle.rs",
@@ -102,6 +136,7 @@ pub const APPLICATION: Definition = Definition {
             "applications/tankracer/tools/reference_meshes.rs",
             "applications/tankracer/tools/driving_oracle.rs",
             "applications/tankracer/tools/driving_ground.rs",
+            "applications/tankracer/tools/recording_driving.rs",
             "applications/tankracer/tools/driving_capture.rs",
             "applications/tankracer/tools/sampling_snapshot.rs",
             "applications/tankracer/tools/reference_contact.rs",
@@ -163,7 +198,12 @@ pub const APPLICATION: Definition = Definition {
         // DSEG2/3 hold the collision stage. Heap, stack and hot car state stay
         // in the lower 64 KiB; the source installs mappings after its prologue.
         application.source.stack_top = Some(0x8000);
-        application.source.heap_begin = Some(0x400);
+        application.source.heap_begin =
+            Some(if std::env::var_os("TANKRACER_RACE_SNAPSHOT").is_some() {
+                0x200
+            } else {
+                0x400
+            });
         application.source.heap_words = Some(0x400);
         application.source.ordinary_dirs.insert(
             0,

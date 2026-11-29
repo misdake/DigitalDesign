@@ -8,6 +8,8 @@ pub const GUARD_WORD: u16 = 12210;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }
+#[inline]
+#[link_cseg = "frame"]
 pub fn contains(object: u16) -> bool {
     object == 125 || object == 239
 }

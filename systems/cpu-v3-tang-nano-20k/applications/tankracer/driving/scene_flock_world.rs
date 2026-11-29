@@ -7,6 +7,8 @@ const ROW: u16 = 348;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }
+#[inline]
+#[link_cseg = "frame"]
 pub fn contains(object: u16) -> bool {
     object >= 183 && object <= 185
 }

@@ -161,8 +161,8 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
         r#"
  let fields=pointer(0x7200);let player_angle=pointer(0x7224);
  let input=player_control::Input{drive:fields,state:at(fields,14),countdown:at(fields,18),analog_latch:at(fields,20)};
- let car=scene_player::Car{input,collision:player_control::Collision{counters:pointer(0x6105),ground_delta:at(fields,46),tank_delta:at(fields,52),obstacle_impulse:at(fields,58)},route:player_route::Car{route:at(fields,70),race:at(fields,92)},brake:player_control::Brake{saved_turn:at(fields,38),reverse_braking:at(fields,40),drive:fields,max_turn:at(fields,42),yaw_lock:at(fields,44)},turret:at(fields,22),angle:player_angle,speed:at(fields,60),effect_timer:at(fields,62),temporary_timer:at(fields,64),material:at(fields,66),weather:at(fields,68),position:pointer(0x7480),rotational_drag:pointer(0x74a0)[0u16] as i16};
- let mut player_stage=scene_player::Stage{car,frame:scene_player::Frame{entity:launch.owner.entity,number:integer::from_i16(0),dt:integer::from_i16(0),keys:0,has_keys:false,start_stage:integer::from_i16(4),race_active:pointer(0x74a4)[0u16]!=0,mode:integer::from_i16(0)},routes:player_route::Routes{header:pointer(0xc000),points:pointer(0xc100),count:pointer(0x74a2)[0u16],ranges:pointer(0xd000),items:pointer(0xd100)},route_count:pointer(0x74a3)[0u16],route_page:135,weather_table:pointer(0x7380),slides:pointer(0x7300),slide_count:pointer(0x74a1)[0u16],tuning:pointer(0x7460),laps:lap_context.as_array(),fire:view_of(&mut fire),launch_eligible:at(fields,98)};
+ let car=scene_player::Car{input,collision:player_control::Collision{counters:pointer(0x6105),ground_delta:at(fields,46),tank_delta:at(fields,52),obstacle_impulse:at(fields,58)},route:player_route::Car{route:at(fields,70),race:at(fields,92),limit_laps:false},brake:player_control::Brake{saved_turn:at(fields,38),reverse_braking:at(fields,40),drive:fields,max_turn:at(fields,42),yaw_lock:at(fields,44)},turret:at(fields,22),angle:player_angle,speed:at(fields,60),effect_timer:at(fields,62),temporary_timer:at(fields,64),material:at(fields,66),weather:at(fields,68),position:pointer(0x7480),rotational_drag:pointer(0x74a0)[0u16] as i16};
+ let mut player_stage=scene_player::Stage{car,frame:scene_player::Frame{entity:launch.owner.entity,number:integer::from_i16(0),dt:integer::from_i16(0),keys:0,has_keys:false,start_stage:integer::from_i16(4),race_active:pointer(0x74a4)[0u16]!=0,mode:integer::from_i16(0)},routes:player_route::Routes{header:pointer(0xc000),points:pointer(0xc100),count:pointer(0x74a2)[0u16],ranges:pointer(0xd000),items:pointer(0xd100),packed_ranges:false,hints:pointer(0),hint_page:65535},route_count:pointer(0x74a3)[0u16],route_page:135,weather_table:pointer(0x7380),slides:pointer(0x7300),slide_count:pointer(0x74a1)[0u16],tuning:pointer(0x7460),laps:lap_context.as_array(),fire:view_of(&mut fire),launch_eligible:at(fields,98)};
 "#
     } else {
         ""
@@ -267,19 +267,19 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
     };
     let ufo_context = if projectile_ufo {
         r#"
- let ufo_context=scene_ufos::Context{class:g(pointer(0x66d0),0),resources_present:pointer(0x66d2)[0u16]!=0,mesh:g(pointer(0x66d4),0),material:g(pointer(0x66d6),0),cars:scene_ufos::Cars{records:ufo_cars.as_array(),count:3,present:pointer(0x64d5)[0u16]!=0}};
+ let ufo_context=scene_ufos::Context{class:g(pointer(0x66d0),0),resources_present:pointer(0x66d2)[0u16]!=0,mesh:g(pointer(0x66d4),0),material:g(pointer(0x66d6),0),cars:scene_ufos::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},records:ufo_cars.as_array(),count:3,present:pointer(0x64d5)[0u16]!=0}};
 "#
     } else if projectile_area {
         r#"
  let no_ufos:Buf<scene_ufos::Car,0>=Buf::new([]);
- let ufo_context=scene_ufos::Context{class:integer::from_i16(-1),resources_present:false,mesh:integer::from_i16(0),material:integer::from_i16(0),cars:scene_ufos::Cars{records:no_ufos.as_array(),count:0,present:false}};
+ let ufo_context=scene_ufos::Context{class:integer::from_i16(-1),resources_present:false,mesh:integer::from_i16(0),material:integer::from_i16(0),cars:scene_ufos::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},records:no_ufos.as_array(),count:0,present:false}};
 "#
     } else {
         ""
     };
     let ufo_call = if ufos {
         r#"
- let request=scene_ufos::Spawn{class:g(pointer(0x6310),0),resources_present:pointer(0x6312)[0u16]!=0,mesh:g(pointer(0x6314),0),material:g(pointer(0x6316),0),target:g(c,1),emitter_present:g(c,2)!=integer::from_i16(0),emitter:g(c,3),destination:pointer(0x6318),cars:scene_ufos::Cars{records:ufo_cars.as_array(),count:3,present:pointer(0x6313)[0u16]!=0}};
+ let request=scene_ufos::Spawn{class:g(pointer(0x6310),0),resources_present:pointer(0x6312)[0u16]!=0,mesh:g(pointer(0x6314),0),material:g(pointer(0x6316),0),target:g(c,1),emitter_present:g(c,2)!=integer::from_i16(0),emitter:g(c,3),destination:pointer(0x6318),cars:scene_ufos::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},records:ufo_cars.as_array(),count:3,present:pointer(0x6313)[0u16]!=0}};
  let spawned=scene_ufos::spawn(&scene,&mut store,&mut runtime,&mut world,&mut weapons,&request);
  if spawned<integer::from_i16(0){status=spawned;}else{entity=spawned;}
 "#
@@ -296,7 +296,7 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
     let weapon_call = if mode == "scene-weapon-explosion" {
         r#"
  let start=scene_explosions::Spawn{class:g(pointer(0x2372),0),frame:g(c,5),position:pointer(0x2376),context:explosion::Context{resources:pointer(0x2368),seed:runtime.seed,sine:launch.context.tables.sine}};
- let request=scene_explosions::WeaponSpawn{start,kind:g(c,1).lo_bits(),stamp:g(c,2),camera:pointer(0x238a),materials:pointer(0x2380),has_contact:g(c,3)!=integer::from_i16(0),vehicle:pointer(0x23b1)[0u16],local_point:pointer(0x239e),world_point:pointer(0x23a4),velocity:pointer(0x23aa),vehicles:hit_cars.as_array(),vehicle_count:pointer(0x23bc)[0u16]};
+ let request=scene_explosions::WeaponSpawn{start,kind:g(c,1).lo_bits(),stamp:g(c,2),camera:pointer(0x238a),materials:pointer(0x2380),has_contact:g(c,3)!=integer::from_i16(0),vehicle:pointer(0x23b1)[0u16],local_point:pointer(0x239e),world_point:pointer(0x23a4),velocity:pointer(0x23aa),vehicles:hit_cars.as_array(),vehicle_first:0,vehicle_count:pointer(0x23bc)[0u16]};
  let spawned=scene_explosions::spawn_weapon(&scene,&mut store,&mut runtime,&mut world,&mut weapons,&request);
  if spawned<integer::from_i16(0){status=spawned;}else{entity=spawned;}
 "#
@@ -324,7 +324,7 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
     let explosion_tick_call = if vehicle_views {
         r#"
  entity=g(c,3);
- let step=scene_explosions::Tick{call:scene_creation::Call{entity,slot:g(c,2).lo_bits()},dt:g(c,1),resources:pointer(0x2368),sine:launch.context.tables.sine,simulation:pointer(0x23bd)[0u16]!=0,vehicles:explosion_cars.as_array(),vehicle_count:pointer(0x23bc)[0u16]};
+ let step=scene_explosions::Tick{call:scene_creation::Call{entity,slot:g(c,2).lo_bits()},dt:g(c,1),resources:pointer(0x2368),sine:launch.context.tables.sine,simulation:pointer(0x23bd)[0u16]!=0,vehicles:explosion_cars.as_array(),live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},vehicle_count:pointer(0x23bc)[0u16]};
  status=scene_explosions::dispatch(&scene,&mut store,&mut runtime,&mut world,&mut weapons,&step);
 "#
     } else {
@@ -366,7 +366,7 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
         r#"
  let fire_cars:Buf<projectile_sweep::Car,3>=Buf::new([flight_car(0),flight_car(1),flight_car(2)]);
  let row=pointer(0x6100);
- let mut fire=scene_fire::Fire{car:scene_fire::Car{player:pointer(0x6164)[0u16]!=0,inventory:row,cooldown:at(row,3),impact:at(row,5),collision_size:at(row,7),recoil_rate:at(row,9),pitch_rate:at(row,11),recoil_mode:at(row,13),boost_control:at(row,15),spin:at(row,27)},mode:integer::from_i16(0),launch:view_of(&mut launch),mine:view_of(&mut placement),boost_feedback:at(row,57),spin_shared:at(row,63),cars:projectile_sweep::Cars{records:fire_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},shot:pointer(0x6160)};
+ let mut fire=scene_fire::Fire{car:scene_fire::Car{player:pointer(0x6164)[0u16]!=0,inventory:row,cooldown:at(row,3),impact:at(row,5),collision_size:at(row,7),recoil_rate:at(row,9),pitch_rate:at(row,11),recoil_mode:at(row,13),boost_control:at(row,15),spin:at(row,27)},mode:integer::from_i16(0),launch:view_of(&mut launch),mine:view_of(&mut placement),boost_feedback:at(row,57),spin_shared:at(row,63),cars:projectile_sweep::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},bounds:unsafe{Ptr::from_addr(0).as_u16_array()},effects_page:65535,records:fire_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},shot:pointer(0x6160)};
 "#
     } else {
         ""
@@ -397,7 +397,7 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
  entity=g(c,3);let id=scene_lifecycle::object(&store,entity);
  let mut action=projectile_flight::zero();
  if id<integer::from_i16(0){status=id;}else{
-  let step=scene_projectiles::Frame{object:id.lo_bits(),flight:projectile_flight::Frame{dt:g(c,1),number:g(c,2),entity,carrier_present:g(c,5).lo_bits()&1!=0,carrier_basis:pointer(0x6500),carrier_position:pointer(0x6512),carrier_released:g(c,5).lo_bits()&2!=0,cars:projectile_sweep::Cars{records:flying_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},overlay:pointer(0x6520)},context:launch.context,map:view_of(&mut map),terrain_present:pointer(0x6640)[0u16]!=0,resources_present:launch.resources_present};
+  let step=scene_projectiles::Frame{object:id.lo_bits(),flight:projectile_flight::Frame{dt:g(c,1),number:g(c,2),entity,carrier_present:g(c,5).lo_bits()&1!=0,carrier_basis:pointer(0x6500),carrier_position:pointer(0x6512),carrier_released:g(c,5).lo_bits()&2!=0,cars:projectile_sweep::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},bounds:unsafe{Ptr::from_addr(0).as_u16_array()},effects_page:65535,records:flying_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},overlay:pointer(0x6520)},context:launch.context,map:view_of(&mut map),terrain_present:pointer(0x6640)[0u16]!=0,resources_present:launch.resources_present};
   status=scene_projectiles::advance(&mut world,&weapons,&step,&mut action);
   let mut zero=pointer(0x6660);let mut i=0u16;while i<41{zero[i]=0;i+=1;}
   if status==integer::from_i16(0){
@@ -417,7 +417,7 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
  let mut reflected=pointer(0x6690);reflected[0u16]=0;
  if id<integer::from_i16(0){status=id;}else{
   let vehicle=g(c,1).lo_bits();let mut spin=pointer(0x6550);if vehicle<3{spin=at(spin,vehicle*2);}
-  let request=scene_projectiles::Reflection{object:id.lo_bits(),vehicle,cars:projectile_sweep::Cars{records:flying_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},spin,context:launch.context,simulation:g(c,5)!=integer::from_i16(0)};
+  let request=scene_projectiles::Reflection{object:id.lo_bits(),vehicle,cars:projectile_sweep::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},bounds:unsafe{Ptr::from_addr(0).as_u16_array()},effects_page:65535,records:flying_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},spin,context:launch.context,simulation:g(c,5)!=integer::from_i16(0)};
   let result=scene_projectiles::reflect(&mut world,&weapons,&request);
   if result<integer::from_i16(0){status=result;}else{reflected[0u16]=result.lo_bits();}
  }
@@ -430,14 +430,14 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
  let parts:Buf<tank_hit::Part,6>=Buf::new([damage_part(0,0),damage_part(0,1),damage_part(1,0),damage_part(1,1),damage_part(2,0),damage_part(2,1)]);
  let mut part_rows=parts.as_array();
  let direct_cars:Buf<scene_projectile_impact::HitVehicle,3>=Buf::new([damage_car(0,view_of(&mut part_rows[0u16])),damage_car(1,view_of(&mut part_rows[2u16])),damage_car(2,view_of(&mut part_rows[4u16]))]);
- let damage=scene_projectile_impact::Damage{effect_page:128,cars:direct_cars.as_array(),count:3,shell:pointer(0x66a0),homer:pointer(0x66b1),cup:params[60u16],temporary:temporary::State{core:pointer(0x9c24),rows:pointer(0x9c76)},present:pointer(0x66c0)[0u16]!=0};
+ let damage=scene_projectile_impact::Damage{effect_page:128,cars:direct_cars.as_array(),first:0,count:3,shell:pointer(0x66a0),homer:pointer(0x66b1),cup:params[60u16],temporary:temporary::State{core:pointer(0x9c24),rows:pointer(0x9c76)},present:pointer(0x66c0)[0u16]!=0};
  let area_cars:Buf<scene_projectile_impact::Car,8>=Buf::new([area_car(0),area_car(1),area_car(2),area_car(3),area_car(4),area_car(5),area_car(6),area_car(7)]);
  let area_hits:Buf<scene_explosions::HitVehicle,8>=Buf::new([area_hit(0),area_hit(1),area_hit(2),area_hit(3),area_hit(4),area_hit(5),area_hit(6),area_hit(7)]);
 "#
     } else if projectile_area {
         r#"
  let no_damage:Buf<scene_projectile_impact::HitVehicle,0>=Buf::new([]);
- let damage=scene_projectile_impact::Damage{effect_page:128,cars:no_damage.as_array(),count:0,shell:pointer(0x66a0),homer:pointer(0x66b1),cup:0,temporary:temporary::State{core:pointer(0x9c24),rows:pointer(0x9c76)},present:false};
+ let damage=scene_projectile_impact::Damage{effect_page:128,cars:no_damage.as_array(),first:0,count:0,shell:pointer(0x66a0),homer:pointer(0x66b1),cup:0,temporary:temporary::State{core:pointer(0x9c24),rows:pointer(0x9c76)},present:false};
  let area_cars:Buf<scene_projectile_impact::Car,8>=Buf::new([area_car(0),area_car(1),area_car(2),area_car(3),area_car(4),area_car(5),area_car(6),area_car(7)]);
  let area_hits:Buf<scene_explosions::HitVehicle,8>=Buf::new([area_hit(0),area_hit(1),area_hit(2),area_hit(3),area_hit(4),area_hit(5),area_hit(6),area_hit(7)]);
 "#
@@ -448,8 +448,8 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
         r#"
  entity=g(c,3);let id=scene_lifecycle::object(&store,entity);let mut action=projectile_flight::zero();
  if id<integer::from_i16(0){status=id;}else{
-  let flight=scene_projectiles::Frame{object:id.lo_bits(),flight:projectile_flight::Frame{dt:g(c,1),number:g(c,2),entity,carrier_present:false,carrier_basis:pointer(0x6500),carrier_position:pointer(0x6512),carrier_released:false,cars:projectile_sweep::Cars{records:flying_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},overlay:pointer(0x6520)},context:launch.context,map:view_of(&mut map),terrain_present:pointer(0x6640)[0u16]!=0,resources_present:launch.resources_present};
-  let impact=scene_projectile_impact::Impact{object:id.lo_bits(),action:view_of(&mut action),resources_present:launch.resources_present,terrain_present:pointer(0x6640)[0u16]!=0,simulation:pointer(0x23bd)[0u16]!=0,crater:g(pointer(0x6560),0),map:view_of(&mut map),marks:projectile_marks::State{core:pointer(0x9bee)},class:g(pointer(0x2372),0),resources:pointer(0x2368),camera:pointer(0x238a),materials:pointer(0x2380),frame:g(c,2),stamp:g(c,5),sine:launch.context.tables.sine,hits:area_hits.as_array(),cars:area_cars.as_array(),vehicle_count:pointer(0x23bc)[0u16],has_vehicles:pointer(0x64d5)[0u16]!=0,slots:pointer(0x64cc),camera_impulse:pointer(0x6312)};
+  let flight=scene_projectiles::Frame{object:id.lo_bits(),flight:projectile_flight::Frame{dt:g(c,1),number:g(c,2),entity,carrier_present:false,carrier_basis:pointer(0x6500),carrier_position:pointer(0x6512),carrier_released:false,cars:projectile_sweep::Cars{live:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},bounds:unsafe{Ptr::from_addr(0).as_u16_array()},effects_page:65535,records:flying_cars.as_array(),count:3,slots:pointer(0x64cc),present:pointer(0x64d5)[0u16]!=0},overlay:pointer(0x6520)},context:launch.context,map:view_of(&mut map),terrain_present:pointer(0x6640)[0u16]!=0,resources_present:launch.resources_present};
+  let impact=scene_projectile_impact::Impact{object:id.lo_bits(),action:view_of(&mut action),resources_present:launch.resources_present,terrain_present:pointer(0x6640)[0u16]!=0,simulation:pointer(0x23bd)[0u16]!=0,crater:g(pointer(0x6560),0),map:view_of(&mut map),marks:projectile_marks::State{core:pointer(0x9bee)},class:g(pointer(0x2372),0),resources:pointer(0x2368),camera:pointer(0x238a),materials:pointer(0x2380),frame:g(c,2),stamp:g(c,5),sine:launch.context.tables.sine,hits:area_hits.as_array(),hit_first:0,hit_count:pointer(0x23bc)[0u16],cars:area_cars.as_array(),live_cars:unsafe{Ptr::from_addr(0).as_array::<driving::Car>()},vehicle_count:pointer(0x23bc)[0u16],has_vehicles:pointer(0x64d5)[0u16]!=0,slots:pointer(0x64cc),camera_impulse:pointer(0x6312)};
   let mut tick=scene_projectile_impact::Tick{call:scene_creation::Call{entity,slot:12},flight,impact,damage,ufos:ufo_context};
   status=scene_projectile_impact::dispatch(&scene,&mut store,&mut runtime,&mut world,&mut weapons,&mut tick);
  }
@@ -1449,11 +1449,9 @@ fn main(){
                     }
                 }
                 if paged {
-                    assert!(
-                        memory[136 * 16384 + 2048..137 * 16384]
-                            .iter()
-                            .all(|x| *x == 0x79ab)
-                    );
+                    assert!(memory[136 * 16384 + 2048..137 * 16384]
+                        .iter()
+                        .all(|x| *x == 0x79ab));
                     assert!(memory[0x5000..0x5800].iter().all(|x| *x == 0x79ab));
                 }
                 if creation {
@@ -1755,11 +1753,9 @@ fn main(){
                         &geometry,
                         &format!("{label} damage geometry"),
                     )?;
-                    assert!(
-                        memory[129 * 16384 + geometry.len()..130 * 16384]
-                            .iter()
-                            .all(|v| *v == 0x79ab)
-                    );
+                    assert!(memory[129 * 16384 + geometry.len()..130 * 16384]
+                        .iter()
+                        .all(|v| *v == 0x79ab));
                 }
                 if mine_hit {
                     for (address, name) in [
@@ -2322,13 +2318,11 @@ fn main(){
     }
     if projectile_direct {
         report["temporary_state_bytes"] = json!(548);
-        report["maximum_damage_geometry_bytes"] = json!(
-            cases
-                .iter()
-                .map(|case| case["initial"]["damage_geometry"].as_array().unwrap().len() * 2)
-                .max()
-                .unwrap_or(0)
-        );
+        report["maximum_damage_geometry_bytes"] = json!(cases
+            .iter()
+            .map(|case| case["initial"]["damage_geometry"].as_array().unwrap().len() * 2)
+            .max()
+            .unwrap_or(0));
     }
     fs::write(
         output.join(format!("{label}-report.json")),

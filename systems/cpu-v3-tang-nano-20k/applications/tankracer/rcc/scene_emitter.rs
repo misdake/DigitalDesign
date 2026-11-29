@@ -152,12 +152,7 @@ fn spawn(
         write_dseg_page(3, bank);
     }
     let state = projectile::view(at(scene_creation::record(weapons, id, 3), 30));
-    let mut all = state.core;
-    i = 0;
-    while i < 610 {
-        all[i] = 0;
-        i += 1;
-    }
+    scene_creation::clear_weapon_words(state.core, 610);
     p(state.core, 2, n(4));
     p(state.core, 4, g(emission.launch, 15));
     i = 0;
@@ -249,8 +244,16 @@ pub fn dispatch(
             }
             let data = tick.records[index].data;
             let collider: Buf<u16, 60> = Buf::new([0; 60]);
-            let raw = collider.as_array();
-            if !scene_world::load_collider(world, object.lo_bits(), raw) {
+            let mut raw = collider.as_array();
+            let object = object.lo_bits();
+            if object >= world.count {
+                return n(-1);
+            }
+            if object < world.fixed_count {
+                // Trigger and launch read the fixed collider before any
+                // factory runs. The fixed bank stays mapped through them.
+                raw = at(world.colliders, object * 60);
+            } else if !scene_world::load_collider(world, object, raw) {
                 return n(-1);
             }
             let mut basis = at(raw, 8);

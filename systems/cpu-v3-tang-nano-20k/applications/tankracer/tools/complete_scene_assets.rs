@@ -7,6 +7,9 @@ fn ints(out: &mut Vec<u16>, values: impl IntoIterator<Item = i32>) {
     }
 }
 pub fn capture(world: &SinglePlayer) -> Vec<u16> {
+    capture_for(world, [0, 1])
+}
+pub fn capture_for(world: &SinglePlayer, owners: [usize; 2]) -> Vec<u16> {
     let mut out = Vec::new();
     let values = pickup_snapshot::values(&world.shared.pickup, &world.shared.pool);
     ints(&mut out, values[..3386].iter().copied());
@@ -15,7 +18,7 @@ pub fn capture(world: &SinglePlayer) -> Vec<u16> {
     out.resize(6800, 0);
     ints(&mut out, [world.shared.pool.quad_count as i32]);
     out.resize(6810, 0);
-    for i in 0..2 {
+    for i in owners {
         out.extend(car(world, i));
     }
     assert_eq!(out.len(), 8722);
@@ -82,7 +85,7 @@ pub fn capture(world: &SinglePlayer) -> Vec<u16> {
     ints(&mut out, world.camera_forward);
     assert_eq!(out.len(), 10186);
     let (spray, smoke, pickup, _, _, _) =
-        rcc_car_probe::effect_config(world, tankracer_game::object_query::TankId(0));
+        rcc_car_probe::effect_config(world, tankracer_game::object_query::TankId(owners[0]));
     for s in spray.styles {
         ints(
             &mut out,
@@ -106,57 +109,69 @@ pub fn capture(world: &SinglePlayer) -> Vec<u16> {
     );
     out.extend(pickup.palette.into_iter().flatten().map(u16::from));
     assert_eq!(out.len(), 10358);
-    for car in world.vehicles.entries[..2].iter().flatten() {
-        let d = &car.input.drive;
-        let track = car.model.parts[tankracer_assets::config::Part::LeftTrack.slot()].as_ref();
-        let bounds = car.model.geometry_bounds;
-        ints(
-            &mut out,
-            [
-                car.inactive_height,
-                d.throttle,
-                d.brake,
-                d.steering,
-                d.action_flags as i32,
-                i32::from(d.alternate),
-                i32::from(d.alternate_lateral),
-                i32::from(d.alternate_rotation),
-                i32::from(track.is_some()),
-                track.map_or(0, |p| i32::from(p.source.bounds[1][2])),
-                bounds.min[0],
-                bounds.max[0],
-                bounds.min[2],
-                bounds.max[2],
-            ],
-        );
+    for car in owners.map(|i| world.vehicles.entries[i].as_ref().unwrap()) {
+        out.extend(metadata(car));
     }
     assert_eq!(out.len(), 10414);
-    for car in world.vehicles.entries[..2].iter().flatten() {
-        let t = car.turret;
-        ints(
-            &mut out,
-            [
-                i32::from(car.input.start_held),
-                i32::from(car.input.fast_start),
-                i32::from(car.brake.saved_turn),
-                car.model.config.tank.drive.max_turn,
-                car.physics.yaw_lock,
-                t.velocity,
-                t.cooldown,
-                i32::from(t.centering),
-                i32::from(t.moving),
-                i32::from(t.center_lock),
-                i32::from(t.pressed[0]),
-                i32::from(t.pressed[1]),
-                i32::from(car.race.driving),
-            ],
-        );
+    for car in owners.map(|i| world.vehicles.entries[i].as_ref().unwrap()) {
+        out.extend(input(car));
     }
     ints(
         &mut out,
         [i32::from(world.shared.input.steering_analog_latch)],
     );
     assert_eq!(out.len(), WORDS);
+    out
+}
+
+pub fn metadata(car: &tankracer_game::vehicle_startup::Player) -> Vec<u16> {
+    let mut out = Vec::new();
+    let d = &car.input.drive;
+    let track = car.model.parts[tankracer_assets::config::Part::LeftTrack.slot()].as_ref();
+    let bounds = car.model.geometry_bounds;
+    ints(
+        &mut out,
+        [
+            car.inactive_height,
+            d.throttle,
+            d.brake,
+            d.steering,
+            d.action_flags as i32,
+            i32::from(d.alternate),
+            i32::from(d.alternate_lateral),
+            i32::from(d.alternate_rotation),
+            i32::from(track.is_some()),
+            track.map_or(0, |p| i32::from(p.source.bounds[1][2])),
+            bounds.min[0],
+            bounds.max[0],
+            bounds.min[2],
+            bounds.max[2],
+        ],
+    );
+    out
+}
+
+pub fn input(car: &tankracer_game::vehicle_startup::Player) -> Vec<u16> {
+    let mut out = Vec::new();
+    let t = car.turret;
+    ints(
+        &mut out,
+        [
+            i32::from(car.input.start_held),
+            i32::from(car.input.fast_start),
+            i32::from(car.brake.saved_turn),
+            car.model.config.tank.drive.max_turn,
+            car.physics.yaw_lock,
+            t.velocity,
+            t.cooldown,
+            i32::from(t.centering),
+            i32::from(t.moving),
+            i32::from(t.center_lock),
+            i32::from(t.pressed[0]),
+            i32::from(t.pressed[1]),
+            i32::from(car.race.driving),
+        ],
+    );
     out
 }
 

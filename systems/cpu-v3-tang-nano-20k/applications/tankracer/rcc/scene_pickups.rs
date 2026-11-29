@@ -5,13 +5,6 @@ use crate::{
     scene_parent, scene_query, spatial,
 };
 
-pub struct Frame {
-    pub motion: powerup::Frame,
-    pub has_vehicles: bool,
-    pub has_player: bool,
-    pub result: Array<u16>,
-    pub auxiliary: scene_parent::Frame,
-}
 pub struct Collection {
     pub inventory: Array<u16>,
     pub amounts: Array<u16>,
@@ -42,74 +35,34 @@ pub fn flight(actor: &scene_parent::Actor) -> powerup::State {
         parachute: at(actor.state, 28),
     }
 }
-pub fn tick(
-    scene: &scene_query::Scene,
+pub fn activate(
     state: &mut scene_parent::State,
     grid: &mut spatial::Grid,
-    actor: &mut scene_parent::Actor,
-    frame: &Frame,
+    object: u16,
+    collider: Array<u16>,
+    current_mesh: Array<u16>,
 ) -> fix32 {
-    if !frame.has_vehicles {
-        return n(-5);
+    let id = fix32::from_words(object, 0);
+    let status = ordered::append(&mut state.runtime.special, id);
+    if status != 0 {
+        return error(status);
     }
-    if !frame.has_player {
-        return n(-4);
+    let mut row = at(state.lifetime.records, object * 8);
+    let mesh = attitude::get(current_mesh, 0);
+    let present = mesh.hi_bits() == 0 && mesh.lo_bits() < state.resources.count;
+    let inserted = spatial::insert(
+        grid,
+        id,
+        at(collider, 2),
+        present,
+        attitude::get(collider, 28).lo_bits(),
+    );
+    row[4u16] = inserted.cell.x as u16;
+    row[5u16] = inserted.cell.z;
+    row[6u16] = 1;
+    if inserted.status != 0 {
+        return error(inserted.status);
     }
-    if actor.kind != 3 || !actor.has_state {
-        return n(-1);
-    }
-    let collider = actor.fragments.collider;
-    let flags = at(actor.properties, 8);
-    let f = flight(actor);
-    let pose = powerup::Pose {
-        basis: at(collider, 8),
-        position: at(collider, 2),
-    };
-    let action = powerup::phase(&f, &pose, flags, &frame.motion, &mut state.map);
-    // The source commits the external basis even when phase returns an error.
-    let mut out = collider;
-    let mut i = 0u16;
-    while i < 18 {
-        out[26 + i] = collider[8 + i];
-        i += 1;
-    }
-    attitude::put(collider, 29, n(1));
-    if action < n(0) {
-        return action;
-    }
-    if action == n(1) {
-        let status = ordered::append(
-            &mut state.runtime.special,
-            fix32::from_words(actor.fragments.id, 0),
-        );
-        if status != 0 {
-            return error(status);
-        }
-        let row = at(state.lifetime.records, actor.fragments.id * 8);
-        let mesh = attitude::get(actor.fragments.current_mesh, 0);
-        let present = mesh.hi_bits() == 0 && mesh.lo_bits() < state.resources.count;
-        let inserted = spatial::insert(
-            grid,
-            fix32::from_words(actor.fragments.id, 0),
-            pose.position,
-            present,
-            attitude::get(collider, 28).lo_bits(),
-        );
-        let mut row = row;
-        row[4u16] = inserted.cell.x as u16;
-        row[5u16] = inserted.cell.z;
-        row[6u16] = 1;
-        if inserted.status != 0 {
-            return error(inserted.status);
-        }
-    } else if action == n(2) {
-        let status = scene_parent::auxiliary_tick(scene, state, grid, actor, &frame.auxiliary);
-        if status != n(0) {
-            return status;
-        }
-    }
-    powerup::finish_frame(&f, flags, frame.motion.dt);
-    attitude::put(frame.result, 0, n(0));
     n(0)
 }
 pub fn collect(

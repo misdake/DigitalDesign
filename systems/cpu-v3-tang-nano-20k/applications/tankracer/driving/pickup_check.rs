@@ -12,6 +12,7 @@ pub fn load_pickups(
     let mut result = Pickups {
         enabled: driving_has_pickup(case) || driving_has_player(case),
         bindings: meta,
+        dense_first: 65535,
         flights: at(world.properties, FLIGHT_WORD as i16),
         meta: at(meta, 780),
         page: world.grid.page,
@@ -35,6 +36,16 @@ pub fn load_pickups(
         DRIVING_PICKUP_BINDINGS
     };
     read(result.bindings, bindings, fix32::zero(), 780);
+    let first = result.bindings[0u16];
+    if first <= 65505 {
+        let mut i = 1u16;
+        while i < 30 && result.bindings[i * 26] == first + i {
+            i += 1;
+        }
+        if i == 30 {
+            result.dense_first = first;
+        }
+    }
     read(result.meta, DRIVING_PICKUP_CONFIG, fix32::zero(), 51);
     if driving_has_player(case) {
         if DRIVING_PLAYER_PICKUP_FLIGHTS.byte_len_hi != 0

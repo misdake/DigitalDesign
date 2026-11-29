@@ -26,7 +26,7 @@ fn main(){
  let previous=read_dseg_page(2);let previous3=read_dseg_page(3);unsafe{write_dseg_page(2,138);write_dseg_page(3,137);}
  let s=ptr(0x8000);let pool=at(s,4844);let capture=at(s,11620);
  let banks:Buf<impact::Batch,4>=Buf::new([impact::batch_zero(),impact::batch_zero(),impact::batch_zero(),impact::batch_zero()]);
- let mut live_impacts=impact::State{page:65535,batches:banks.as_array(),next:fix32::zero()};
+ let mut live_impacts=impact::State{visuals:Ptr::from_addr(0),page:65535,batches:banks.as_array(),next:fix32::zero()};
  let mut live_quads=quad_pool::Pool{records:pool,exhausted:at(pool,5108),count:g(pool,2570)};
  let mut context=impact::Context{frame:fix32::zero(),seed:at(s,14196),pool:effect_pool::Pool{page:65535,lines:at(pool,5144),count:g(pool,2571),overflow:effect_pool::line_zero(),exhausted:at(pool,6760)},sine:unsafe{ptr(0x2500).as_ptr().as_i16_array()},angle:unsafe{ptr(0x2504).as_ptr().as_i16_array()},forward_offset:ptr(0x2520),reverse_offset:ptr(0x2526)};
  let overflow=unsafe{view_of(&mut context.pool.overflow).as_ptr().as_u16_array()};copy(overflow,at(pool,6744),16);
@@ -38,6 +38,7 @@ fn main(){
  let mut world=ground::World::begin(cells,fix32::zero(),ptr(0x2600));
  unsafe{write_dseg_page(3,137);}
  let state=vehicle_inactive::State{
+ packed_attitude:ptr(0),
  poses:vehicle_pose::State{physical_position:s,reference:at(s,6),base_position:at(s,24),body_basis:at(s,30),body_position:at(s,48),tracks:at(s,54),turret:at(s,102),gun:at(s,126),attachments:at(s,150),bottom_position:at(s,198),recoil:at(s,204)},
  previous:at(s,208),velocity:at(s,214),angular:at(s,220),acceleration:at(s,226),pivot:at(s,230),rates:at(s,331),travel:at(s,284),travel_stride:1,hull:at(s,292),sample:at(s,437),local_velocity:at(s,339),track_speed:at(s,345),load:at(s,355),vertical_delta:at(s,417),boost:at(s,643),core:at(s,651),spin:at(s,671),boost_control:at(s,689),pose_config:at(s,1661),pose_input:at(s,1715),stored_input:at(s,777),height:at(s,717),spray:at(s,921),smoke:at(s,1295),lights:at(s,1645),debris:at(s,1655),cooldown:at(s,847),contacts:at(s,252),contact_stride:4,reverse_braking:at(s,797),disabled:at(s,849)
  };
@@ -156,16 +157,12 @@ fn main(){
                     }
                     checked += 1;
                 }
-                assert!(
-                    memory[138 * 16384 + WORDS..139 * 16384]
-                        .iter()
-                        .all(|v| *v == 0x79ab)
-                );
-                assert!(
-                    memory[137 * 16384..138 * 16384]
-                        .iter()
-                        .all(|v| *v == 0xb63c)
-                );
+                assert!(memory[138 * 16384 + WORDS..139 * 16384]
+                    .iter()
+                    .all(|v| *v == 0x79ab));
+                assert!(memory[137 * 16384..138 * 16384]
+                    .iter()
+                    .all(|v| *v == 0xb63c));
                 assert_eq!(&memory[0x2400..0x2700], &immutable);
                 for (tick, f) in controls.iter().enumerate() {
                     for (i, v) in f.as_array().unwrap().iter().enumerate() {

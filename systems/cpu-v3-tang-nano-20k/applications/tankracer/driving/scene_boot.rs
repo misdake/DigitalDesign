@@ -484,7 +484,7 @@ pub fn construct(
     }
     require(cursor == h[5u16] && pickup == 30 && train_index == 2 && emitter_index == 5);
     while state.runtime.queues.notifications.count != 0 {
-        let entity = g(state.runtime.queues.notifications.items, 0);
+        let entity = ordered::get(&state.runtime.queues.notifications, 0);
         ordered::remove_at(&mut state.runtime.queues.notifications, 0);
         require(lifecycle::disable(&mut state.runtime.ticks, entity, state.lifetime.limit) < 2);
     }

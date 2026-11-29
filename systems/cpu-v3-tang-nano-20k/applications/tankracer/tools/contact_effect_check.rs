@@ -20,8 +20,9 @@ fn main(){
  let mut surface=deformation::disabled(ptr(0x2400),records.as_array());
  let count=ptr(0x2300)[1u16];let mut tick=0u16;
  while tick<count{
-  let env:Buf<u16,20>=Buf::new([0;20]);let e=env.as_array();copy(e,ptr(0x3000+tick*8),8);copy(at(e,8),ptr(0x2500),12);
-  let status=ground::sample(&mut state,&mut world,ptr(0x2480),ptr(0x2400),e,&mut surface);
+  let e=ptr(0x3000+tick*8);
+  let f=ground::SampleFrame{dt:g(e,0),number:g(e,1).lo_bits(),player:g(e,2),force_surface:g(e,3)!=fix32::zero(),auxiliary:ptr(0x2500)};
+  let status=ground::sample(&mut state,&mut world,ptr(0x2480),ptr(0x2400),&f,&mut surface);
   let page=read_dseg_page(3);let out=ptr(0x4000);copy(out,raw,206);p(out,103,world.seed);
   unsafe{write_dseg_page(3,137);}p(out,104,g(ptr(0xc000),44));p(out,105,g(ptr(0xc000),89));unsafe{write_dseg_page(3,page);}
   unsafe{Ptr::from_addr(0xfe).write(0,status);Ptr::from_addr(0xfd).write(0,page);Ptr::from_addr(0xff).write(0,tick+1);}tick+=1;

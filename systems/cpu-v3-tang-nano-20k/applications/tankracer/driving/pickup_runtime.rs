@@ -7,6 +7,7 @@ static PICKUP_MATERIALS: Buf<u16, 4> = Buf::new([5, 0, 6, 0]);
 pub struct Pickups {
     pub enabled: bool,
     pub bindings: Array<u16>,
+    pub dense_first: u16,
     pub flights: Array<u16>,
     pub meta: Array<u16>,
     pub page: u16,
@@ -26,6 +27,12 @@ pub struct PickupContact {
 }
 pub fn pickup_index(store: &Pickups, object: u16) -> u16 {
     if !store.enabled {
+        return 65535;
+    }
+    if store.dense_first != 65535 {
+        if object >= store.dense_first && object - store.dense_first < 30 {
+            return object - store.dense_first;
+        }
         return 65535;
     }
     let mut i = 0u16;
@@ -156,6 +163,40 @@ pub fn pickup_contact(
     }
     status
 }
+fn tick_pickup_fragments(
+    scene: &scene_query::Scene,
+    state: &mut scene_parent::State,
+    world: &mut scene_world::World,
+    components: &scenery_contact::Components,
+    store: &Pickups,
+    frame: &scenery_contact::Frame,
+) -> fix32 {
+    let selected = pickup_index(store, frame.object);
+    let mut actor = pickup_actor(store, selected, components, world, state);
+    let result: Buf<u16, 2> = Buf::new([0; 2]);
+    let row = at(components.records, (frame.object * 8) as i16);
+    let step = scene_parent::Frame {
+        auxiliary: scene_fragments::Frame {
+            entity: attitude::get(actor.fragments.collider, 0),
+            dt: frame.dt,
+            mode: fix32::zero(),
+            sine: store.sine,
+            result: result.as_array(),
+        },
+        result: result.as_array(),
+        group: frame.number,
+        player: at(state.cars[state.slots[0u16]].motion, 18),
+        has_player: true,
+        peer: frame.peer_basis,
+        has_peer: frame.peer_valid,
+        tuning: at(components.config, row[2u16] as i16),
+        angle: components.tables.angle,
+        inverse_cosine: unsafe { addr_of(&DRIVING_INVERSE_COSINE).as_i16_array() },
+    };
+    let status = scene_parent::auxiliary_tick(scene, state, &mut world.grid, &mut actor, &step);
+    save_pickup(&actor);
+    status
+}
 pub fn pickup_tick(
     scene: &scene_query::Scene,
     state: &mut scene_parent::State,
@@ -166,74 +207,113 @@ pub fn pickup_tick(
 ) -> fix32 {
     spatial::select(&world.grid);
     let selected = pickup_index(store, frame.object);
+    let missing = fix32::from_words(65535, 65535);
     if selected == 65535 {
-        return integer::from_i16(-1);
+        return missing;
     }
-    let mut actor = pickup_actor(store, selected, components, world, state);
-    let class = attitude::get(actor.properties, 0);
+    let definition = unsafe {
+        store
+            .bindings
+            .as_ptr()
+            .add((selected * 26) as i16)
+            .as_u16_array()
+    };
+    let object = definition[0u16];
+    let properties = unsafe {
+        world
+            .properties
+            .as_ptr()
+            .add((object * 16) as i16)
+            .as_u16_array()
+    };
+    let class = attitude::get(properties, 0);
     if class < fix32::zero() || class >= fix32::from_words(scene.header[4u16], 0) {
-        return integer::from_i16(-1);
+        return missing;
     }
     let saved = attitude::get(state.runtime.slot, 0);
-    attitude::put(state.runtime.slot, 0, integer::from_i16(12));
+    attitude::put(state.runtime.slot, 0, fix32::from_words(12, 0));
     let method = scene.method(class.lo_bits(), 12);
-    let mut status = fix32::zero();
     if method.status == 4 {
-        return integer::from_i16(-1);
+        return missing;
     }
     if method.status == 2 {
-        return status;
+        return fix32::zero();
     }
     if method.status == 1 {
         if method.id != 114 {
-            return integer::from_i16(-5);
+            return fix32::from_words(65531, 65535);
         }
-        let result: Buf<u16, 2> = Buf::new([0; 2]);
-        let row = at(components.records, (frame.object * 8) as i16);
-        let entity = attitude::get(actor.fragments.collider, 0);
-        let step = scene_pickups::Frame {
-            motion: powerup::Frame {
-                dt: frame.dt,
-                number: frame.number,
-                entity: entity,
-                player: at(state.cars[state.slots[0u16]].motion, 18),
-                camera: frame.camera,
-                visibility: actor.definition[24u16],
-                auxiliary_active: actor.fragments.active[0u16] != 0,
-                separation: attitude::get(store.meta, 0),
-                diameter: attitude::get(store.meta, 1),
-                sine: store.sine,
-                angle: components.tables.angle,
-            },
-            has_vehicles: true,
-            has_player: true,
-            result: result.as_array(),
-            auxiliary: scene_parent::Frame {
-                auxiliary: scene_fragments::Frame {
-                    entity: entity,
-                    dt: frame.dt,
-                    mode: fix32::zero(),
-                    sine: store.sine,
-                    result: result.as_array(),
-                },
-                result: result.as_array(),
-                group: frame.number,
-                player: at(state.cars[state.slots[0u16]].motion, 18),
-                has_player: true,
-                peer: frame.peer_basis,
-                has_peer: frame.peer_valid,
-                tuning: at(components.config, row[2u16] as i16),
-                angle: components.tables.angle,
-                inverse_cosine: unsafe { addr_of(&DRIVING_INVERSE_COSINE).as_i16_array() },
-            },
+        let collider = unsafe {
+            world
+                .colliders
+                .as_ptr()
+                .add((object * 60) as i16)
+                .as_u16_array()
         };
-        status = scene_pickups::tick(scene, state, &mut world.grid, &mut actor, &step);
-        save_pickup(&actor);
+        let core = unsafe {
+            store
+                .flights
+                .as_ptr()
+                .add((selected * 54) as i16)
+                .as_u16_array()
+        };
+        let collider_ptr = collider.as_ptr();
+        let flight = powerup::State {
+            core: core,
+            parachute: unsafe { core.as_ptr().add(28).as_u16_array() },
+        };
+        let flags = unsafe { properties.as_ptr().add(8).as_u16_array() };
+        let pose = powerup::Pose {
+            basis: unsafe { collider_ptr.add(8).as_u16_array() },
+            position: unsafe { collider_ptr.add(2).as_u16_array() },
+        };
+        let entity = attitude::get(collider, 0);
+        let motion = powerup::Frame {
+            dt: frame.dt,
+            number: frame.number,
+            entity: entity,
+            player: unsafe {
+                state.cars[state.slots[0u16]]
+                    .motion
+                    .as_ptr()
+                    .add(18)
+                    .as_u16_array()
+            },
+            camera: frame.camera,
+            visibility: definition[24u16],
+            auxiliary_active: definition[10u16] != 0,
+            separation: attitude::get(store.meta, 0),
+            diameter: attitude::get(store.meta, 1),
+            sine: store.sine,
+            angle: components.tables.angle,
+        };
+        let action = powerup::phase(&flight, &pose, flags, &motion, &mut state.map);
+        // The external basis is published even when the flight phase fails.
+        let external_basis = unsafe { collider_ptr.add(26).as_u16_array() };
+        vehicle_pose::copy_basis(external_basis, pose.basis);
+        let activate = fix32::from_words(1, 0);
+        attitude::put(collider, 29, activate);
+        if action < fix32::zero() {
+            return action;
+        }
+        if action == activate {
+            let status =
+                scene_pickups::activate(state, &mut world.grid, object, collider, unsafe {
+                    definition.as_ptr().add(6).as_u16_array()
+                });
+            if status != fix32::zero() {
+                return status;
+            }
+        } else if action == fix32::from_words(2, 0) {
+            let status = tick_pickup_fragments(scene, state, world, components, store, frame);
+            if status != fix32::zero() {
+                return status;
+            }
+        }
+        powerup::finish_frame(&flight, flags, frame.dt);
     }
-    if status == fix32::zero() {
-        attitude::put(state.runtime.slot, 0, saved);
-    }
-    status
+    attitude::put(state.runtime.slot, 0, saved);
+    fix32::zero()
 }
 pub fn fade_pickups(store: &mut Pickups, car: &driving::Car, number: fix32, dt: fix32) -> fix32 {
     if !store.enabled {

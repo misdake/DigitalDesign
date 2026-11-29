@@ -1,6 +1,6 @@
 //! Stream original collision records and class slots from immutable scene assets.
 use crate::dsl_rt::*;
-use crate::gpu_window::gpu_window_asset_read;
+use crate::gpu_window::{gpu_memory_faulted, gpu_window_asset_read};
 use crate::static_assets::AssetBytes;
 use crate::{attitude, collision, integer, object_query, ordered, scene_world, spatial};
 pub struct Record {
@@ -16,6 +16,8 @@ pub struct Scene {
     pub asset: AssetBytes,
     pub header: Buf<u16, 16>,
     pub cells: Buf<u16, 128>,
+    first_page_words: u16,
+    tick_methods: Array<u16>,
     pub valid: bool,
 }
 pub struct Method {
@@ -55,6 +57,8 @@ impl Scene {
             asset: asset,
             header: Buf::new([0; 16]),
             cells: Buf::new([0; 128]),
+            first_page_words: 0,
+            tick_methods: unsafe { Ptr::from_addr(0).as_u16_array() },
             valid: false,
         };
         if asset.byte_len_hi > 1
@@ -88,6 +92,17 @@ impl Scene {
             }
             i += 1;
         }
+        let page_limit = 16384 - ((asset.first_sector & 255) << 6);
+        let mut span = len;
+        if page_limit < span {
+            span = page_limit;
+        }
+        // A normal asset read certifies the range through the last word.
+        // Class headers and common method slots then share one DSEG3 view.
+        let probe: Buf<u16, 1> = Buf::new([0; 1]);
+        if read(&scene, span - 1, probe.as_array(), 1) {
+            scene.first_page_words = span;
+        }
         scene.valid = true;
         scene
     }
@@ -115,6 +130,16 @@ impl Scene {
                 return 7;
             }
             let raw = unsafe { view_of(&mut record).as_ptr().as_u16_array() };
+            if i >= world.fixed_count {
+                let fields = unsafe { raw.as_ptr().add(60).as_u16_array() };
+                if !scene_world::store_collider(world, i, raw)
+                    || !scene_world::store_properties(world, i, fields)
+                {
+                    return 4;
+                }
+                i += 1;
+                continue;
+            }
             let mut j = 0u16;
             while j < 60 {
                 colliders[i * 60 + j] = raw[j];
@@ -154,39 +179,119 @@ impl Scene {
             &mut world.deformables,
         )
     }
+    // Tick descriptors are immutable for the selected scene. Resolve them
+    // once while loading and keep the ordinary decoder for failed rows.
+    pub fn prepare_ticks(&mut self, mut storage: Array<u16>, capacity: u16) {
+        let count = self.header[4u16];
+        if !self.valid || count > capacity {
+            return;
+        }
+        let mut class = 0u16;
+        while class < count {
+            let method = self.method(class, 12);
+            let maximum = method.maximum.lo_bits();
+            // Bits 14..15: status, 9..13: maximum slot, 0..8: method ID.
+            // Status 3 sends an uncached row through the full decoder.
+            storage[class] = 3 << 14;
+            if method.status < 3 && method.id < 512 && method.maximum.hi_bits() == 0 && maximum < 32
+            {
+                storage[class] = (method.status << 14) | (maximum << 9) | method.id;
+            }
+            class += 1;
+        }
+        self.tick_methods = storage;
+    }
+
     pub fn method(&self, class: u16, slot: u16) -> Method {
+        if !self.valid || class >= self.header[4u16] || gpu_memory_faulted() {
+            return Method {
+                status: 4,
+                id: 0,
+                maximum: fix32::zero(),
+            };
+        }
+        if slot == 12 && self.tick_methods.as_ptr().addr() != 0 {
+            let cached = self.tick_methods[class];
+            let status = cached >> 14;
+            if status != 3 {
+                return Method {
+                    status,
+                    id: cached & 511,
+                    maximum: fix32::from_words((cached >> 9) & 31, 0),
+                };
+            }
+        }
+        self.method_from_asset(class, slot)
+    }
+    // Cached Tick methods do not need the borrowed page or the read buffers.
+    #[inline(never)]
+    fn method_from_asset(&self, class: u16, slot: u16) -> Method {
         let mut result = Method {
             status: 4,
             id: 0,
-            maximum: n(0),
+            maximum: fix32::zero(),
         };
-        if !self.valid || class >= self.header[4u16] {
-            return result;
-        }
+        let class_offset = self.header[6u16] + class * 4;
+        let sector = self.asset.first_sector;
+        let saved = read_dseg_page(3);
+        let page = sector >> 8;
+        let asset_base = 0xc000 | ((sector & 255) << 6);
         let entry: Buf<u16, 4> = Buf::new([0; 4]);
-        let row = entry.as_array();
-        if !read(&self, self.header[6u16] + class * 4, row, 4) {
+        let mut row = entry.as_array();
+        let mut direct = false;
+        if self.first_page_words >= 4 && class_offset <= self.first_page_words - 4 {
+            if saved != page {
+                unsafe {
+                    write_dseg_page(3, page);
+                }
+            }
+            if read_dseg_page(3) == page {
+                row = unsafe { Ptr::from_addr(asset_base + class_offset).as_u16_array() };
+                direct = true;
+            } else {
+                unsafe {
+                    write_dseg_page(3, saved);
+                }
+            }
+        }
+        if !direct && !read(&self, class_offset, row, 4) {
             return result;
         }
         result.maximum = fix32::from_words(row[0u16], row[1u16]);
+        let mut slow_slot = 65535u16;
         if fix32::from_words(slot, 0) > result.maximum {
             result.status = 2;
-            return result;
-        }
-        if slot >= row[2u16]
-            || row[3u16] > self.header[2u16]
-            || slot >= self.header[2u16] - row[3u16]
+        } else if slot < row[2u16]
+            && row[3u16] <= self.header[2u16]
+            && slot < self.header[2u16] - row[3u16]
         {
-            return result;
+            let offset = row[3u16] + slot;
+            if direct && offset < self.first_page_words {
+                let words = unsafe { Ptr::from_addr(asset_base + offset).as_u16_array() };
+                let method_id: u16 = words[0u16];
+                result.status = 0;
+                if method_id != 65535 {
+                    result.status = 1;
+                    result.id = method_id;
+                }
+            } else {
+                slow_slot = offset;
+            }
         }
-        let value: Buf<u16, 1> = Buf::new([0; 1]);
-        if !read(&self, row[3u16] + slot, value.as_array(), 1) {
-            return result;
+        if direct && saved != page {
+            unsafe {
+                write_dseg_page(3, saved);
+            }
         }
-        result.status = 0;
-        if value[0u16] != 65535 {
-            result.status = 1;
-            result.id = value[0u16];
+        if slow_slot != 65535 {
+            let value: Buf<u16, 1> = Buf::new([0; 1]);
+            if read(&self, slow_slot, value.as_array(), 1) {
+                result.status = 0;
+                if value[0u16] != 65535 {
+                    result.status = 1;
+                    result.id = value[0u16];
+                }
+            }
         }
         result
     }

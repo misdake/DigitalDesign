@@ -92,7 +92,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     } else {
         assets["updates"].as_u64()
     };
-    let tags = boundaries(app, &manifest, false)?;
+    let tags = boundaries(app, &manifest, false, false, false)?;
     let buffers: Value =
         serde_json::from_slice(&bound(app, &manifest, "application.buffers.json")?)?;
     let weapons = buffers

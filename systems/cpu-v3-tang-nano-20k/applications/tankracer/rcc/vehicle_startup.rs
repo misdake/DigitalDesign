@@ -128,6 +128,8 @@ pub fn construct(
             &vehicle_pose::Environment {
                 timer: 0,
                 values: env,
+                recoil: g(env, 6),
+                pitch: g(env, 7),
             },
             model.sine,
             model.angle,

@@ -89,7 +89,7 @@ pub fn disable(t: &mut Ticks, id: fix32, limit: fix32) -> u16 {
         }
         t.next = n(-1);
         if found.index + 1 < t.order.count {
-            t.next = attitude::get(t.order.items, found.index + 1);
+            t.next = ordered::get(&t.order, found.index + 1);
         }
     }
     let status = ordered::remove_first(&mut t.order, id, limit);
@@ -154,25 +154,37 @@ pub fn begin(t: &Ticks, limit: fix32) -> Pass {
         return pass;
     }
     if t.order.count != 0 {
-        pass.current = attitude::get(t.order.items, 0);
+        pass.current = ordered::get(&t.order, 0);
     }
     pass
 }
 // Save the successor before dispatch. The caller resumes only after success.
 pub fn prepare(t: &mut Ticks, pass: &mut Pass, limit: fix32) -> u16 {
+    let end = fix32::from_words(65535, 65535);
     if pass.status != 0 {
         return pass.status;
     }
-    if pass.current == n(-1) {
-        t.next = n(-1);
+    if pass.current == end {
+        t.next = end;
         return 0;
     }
-    if exhausted(pass.work, limit) {
+    // Wrapping add of the sign bit maps the unsigned work counter to CMP.
+    let sign = fix32::from_words(0, 32768);
+    if pass.work + sign >= limit + sign {
         return 3;
     }
-    pass.work = pass.work + n(1);
+    pass.work = pass.work + fix32::from_words(1, 0);
     let mut index = pass.position;
-    if index >= t.order.count || attitude::get(t.order.items, index) != pass.current {
+    let order = t.order.items;
+    let packed = ordered::is_packed(&t.order);
+    let matches = if index >= t.order.count {
+        false
+    } else if packed {
+        pass.current.hi_bits() == 0 && order[index] == pass.current.lo_bits()
+    } else {
+        fix32::load_words(order, index * 2) == pass.current
+    };
+    if !matches {
         let found = ordered::find(&t.order, pass.current, fix32::from_words(0, 1));
         if !found.found {
             return 5;
@@ -180,9 +192,13 @@ pub fn prepare(t: &mut Ticks, pass: &mut Pass, limit: fix32) -> u16 {
         index = found.index;
     }
     pass.position = index + 1;
-    t.next = n(-1);
+    t.next = end;
     if pass.position < t.order.count {
-        t.next = attitude::get(t.order.items, pass.position);
+        t.next = if packed {
+            fix32::from_words(order[pass.position], 0)
+        } else {
+            fix32::load_words(order, pass.position * 2)
+        };
     }
     1
 }
@@ -220,7 +236,7 @@ pub fn pop(q: &mut Queues, drain: &mut Drain, limit: fix32) -> Event {
         drain.work = drain.work + n(1);
         if drain.destroy {
             if q.destruction.count != 0 {
-                event.id = attitude::get(q.destruction.items, 0);
+                event.id = ordered::get(&q.destruction, 0);
                 ordered::remove_at(&mut q.destruction, 0);
                 event.status = 1;
                 event.destroy = true;
@@ -228,7 +244,7 @@ pub fn pop(q: &mut Queues, drain: &mut Drain, limit: fix32) -> Event {
             return event;
         }
         if q.notifications.count != 0 {
-            event.id = attitude::get(q.notifications.items, 0);
+            event.id = ordered::get(&q.notifications, 0);
             ordered::remove_at(&mut q.notifications, 0);
             event.status = 1;
             event.destroy = drain.destroy;

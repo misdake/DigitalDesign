@@ -1,5 +1,121 @@
 //! RCC controls compared at every call against the original finish-owner path.
 use super::*;
+
+pub fn check_recorded_rails(output: &Path, fixture: &Path) -> Result<Value, Box<dyn Error>> {
+    let data: Value = serde_json::from_slice(&fs::read(fixture)?)?;
+    assert_eq!(data["version"], 1);
+    let trace = data["trace"]
+        .as_array()
+        .ok_or("missing recorded frame trace")?;
+    let dt = data["raw_dt"]
+        .as_i64()
+        .ok_or("missing frame dt")?
+        .clamp(10, 100) as i32;
+    let mut rows = Vec::new();
+    for before in trace
+        .iter()
+        .filter(|e| e["event"] == "opponent-path" && e["driving"] == true && e["far"] == true)
+    {
+        let id = &before["id"];
+        let after = trace
+            .iter()
+            .find(|e| e["event"] == "opponent-after-decisions" && &e["id"] == id)
+            .ok_or("missing opponent after-state")?;
+        // Route refresh is a distinct operation after the rail integrator.
+        if before["flags"].as_u64().unwrap() & 8 == 0 && before["velocity"] == after["velocity"] {
+            rows.push((before, after));
+        }
+    }
+    if rows.is_empty() || rows.len() > 7 {
+        return Err("selected frame has no independent recorded rail advances".into());
+    }
+    let cars = data["before"]["vehicles"]
+        .as_array()
+        .ok_or("missing car owners")?;
+    assert_eq!(cars.len(), 8);
+    let mut rails = [None; 8];
+    for (i, car) in cars.iter().enumerate() {
+        rails[i] = rows.iter().find(|(before, _)| before["id"] == car["id"]);
+        if let Some((before, _)) = rails[i] {
+            for axis in 0..3 {
+                assert_eq!(car["core"][89 + axis], before["velocity"][axis]);
+                assert_eq!(car["core"][98 + axis], before["position"][axis]);
+            }
+        }
+    }
+    let code = compile(
+        "finish-drive",
+        r#"
+mod finish_drive;
+fn at(data: Array<u16>, words: u16) -> Array<u16> {
+    unsafe { data.as_ptr().add(words as i16).as_u16_array() }
+}
+fn main() {
+    let schedule = unsafe { Ptr::from_addr(0x2000).as_u16_array() };
+    let snapshots = unsafe { Ptr::from_addr(0x2200).as_u16_array() };
+    let state = unsafe { Ptr::from_addr(0x4200).as_u16_array() };
+    let guns = unsafe { Ptr::from_addr(0x4b00).as_u16_array() };
+    let dt = attitude::get(schedule, 0);
+    let mut index = 0u16;
+    while index < 8 {
+        let gun = unsafe { at(guns, index * 24).as_ptr().as_i16_array() };
+        let mut car = driving::bind_core(at(state, index * 266), gun, schedule, index);
+        driving::load_core(&mut car, at(snapshots, index * 590), 24);
+        if schedule[2 + index] != 0 {
+            finish_drive::advance_rail(at(car.motion, 18), car.motion, dt);
+        }
+        index += 1;
+    }
+    halt(0x600d);
+}
+"#,
+        output,
+    )?;
+    let mut cpu = CpuV3Sim::default();
+    cpu.set_boot_window(&code.words);
+    let memory = cpu.physical_memory_mut();
+    memory[0x2000..0x2002].copy_from_slice(&words(dt));
+    for (i, car) in cars.iter().enumerate() {
+        assert_eq!(car["core"].as_array().unwrap().len(), 295);
+        memory[0x2002 + i] = u16::from(rails[i].is_some());
+        write_i32(memory, 0x2200 + i * 590, &car["core"]);
+    }
+    for steps in 1..=60_000 {
+        if let StepOutcome::Halted { signal } = cpu.step().map_err(|e| format!("{e:?}"))? {
+            assert_eq!(signal, PASS);
+            let memory = cpu.physical_memory_slice();
+            for (i, car) in cars.iter().enumerate() {
+                let core = car["core"].as_array().unwrap();
+                let mut expected = core[..133].to_vec();
+                if let Some((_, after)) = rails[i] {
+                    expected[98..101].clone_from_slice(after["position"].as_array().unwrap());
+                }
+                assert_eq!(
+                    read_i32(memory, 0x4200 + i * 266, 133),
+                    json!(expected),
+                    "recorded car {} core",
+                    car["id"]
+                );
+                for (j, value) in core[271..].iter().enumerate() {
+                    assert_eq!(
+                        memory[0x4b00 + i * 24 + j],
+                        value.as_i64().unwrap() as u16,
+                        "recorded car {} gun {j}",
+                        car["id"]
+                    );
+                }
+            }
+            return Ok(json!({
+                "sequence":data["sequence"],"physics_dt":dt,"rail_updates":rows.len(),
+                "vehicle_owners":cars.len(),"checked_i32":cars.len()*133,"checked_gun_i16":cars.len()*24,
+                "instruction_steps_including_setup":steps,
+                "scope":"Eight recorded vehicle core rows and far-opponent base-position arithmetic",
+            }));
+        }
+    }
+    Err("recorded rail instruction bound exhausted".into())
+}
+
 pub fn run(output: &Path, fixture: &Path) -> Result<Value, Box<dyn Error>> {
     let data: Value = serde_json::from_slice(&fs::read(fixture.join("finish-drive.json"))?)?;
     let code = compile(
@@ -25,7 +141,7 @@ fn main(){
   fixed_count:count,dynamic_page:0,dynamic_capacity:0,grid:grid,deformables:empty};
  let routes=finish_drive::Routes{indices:indices,points:points,count:count,
   point_count:ptr(0x1ff6)[0u16],collider_page:collider_page};
- let race=player_route::Car{route:ptr(0x1300),race:ptr(0x1320)};
+ let race=player_route::Car{route:ptr(0x1300),race:ptr(0x1320),limit_laps:true};
  let config=finish_drive::Config{values:config_values,angle:unsafe{Ptr::from_addr(0x6400).as_i16_array()}};
  if banked{
   if finish_drive::load_collider(&routes,&world,count,ptr(0x1900)){halt(0x7f92);}

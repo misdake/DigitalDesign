@@ -75,13 +75,11 @@ pub fn advance(
     let saved2 = read_dseg_page(2);
     let saved3 = read_dseg_page(3);
     let pose: Buf<u16, 24> = Buf::new([0; 24]);
-    let mut words = pose.as_array();
+    let words = pose.as_array();
     let raw = collider(world, id);
-    let mut i = 0u16;
-    while i < 24 {
-        words[i] = raw[2 + i];
-        i += 1;
-    }
+    vec4::store_words(words, 0, vec4::load_words(raw, 2));
+    vec4::store_words(words, 8, vec4::load_words(raw, 10));
+    vec4::store_words(words, 16, vec4::load_words(raw, 18));
     unsafe {
         write_dseg_page(3, saved3);
         write_dseg_page(
@@ -111,19 +109,20 @@ pub fn advance(
         write_dseg_page(2, saved2);
     }
     // Pose writes precede an advance failure; external basis commits only on success.
-    let mut raw = collider(world, id);
-    i = 0;
-    while i < 24 {
-        raw[2 + i] = words[i];
-        i += 1;
-    }
+    let raw = collider(world, id);
+    let position = vec3::load_words(words, 0);
+    let basis_x = vec3::load_words(words, 6);
+    let basis_y = vec3::load_words(words, 12);
+    let basis_z = vec3::load_words(words, 18);
+    vec3::store_words(raw, 2, position);
+    vec3::store_words(raw, 8, basis_x);
+    vec3::store_words(raw, 14, basis_y);
+    vec3::store_words(raw, 20, basis_z);
     if status == n(0) {
-        i = 0;
-        while i < 18 {
-            raw[26 + i] = words[6 + i];
-            i += 1;
-        }
-        attitude::put(raw, 29, n(1));
+        vec3::store_words(raw, 26, basis_x);
+        vec3::store_words(raw, 32, basis_y);
+        vec3::store_words(raw, 38, basis_z);
+        fix32::store_words(raw, 58, fix32::from_words(1, 0));
     }
     unsafe {
         write_dseg_page(3, saved3);
@@ -196,10 +195,7 @@ pub fn reflect(
     weapons: &scene_creation::Weapons,
     frame: &Reflection,
 ) -> fix32 {
-    if !frame.cars.present
-        || frame.vehicle >= frame.cars.count
-        || !frame.cars.records[frame.vehicle].present
-    {
+    if !frame.cars.present || !frame.cars.has(frame.vehicle) {
         return n(-4);
     }
     let id = frame.object;
@@ -239,13 +235,11 @@ pub fn reflect(
     }
     let saved2 = read_dseg_page(2);
     let pose: Buf<u16, 24> = Buf::new([0; 24]);
-    let mut words = pose.as_array();
+    let words = pose.as_array();
     let raw = collider(world, id);
-    let mut i = 0u16;
-    while i < 24 {
-        words[i] = raw[2 + i];
-        i += 1;
-    }
+    vec4::store_words(words, 0, vec4::load_words(raw, 2));
+    vec4::store_words(words, 8, vec4::load_words(raw, 10));
+    vec4::store_words(words, 16, vec4::load_words(raw, 18));
     unsafe {
         write_dseg_page(3, saved3);
         write_dseg_page(
@@ -271,12 +265,10 @@ pub fn reflect(
         write_dseg_page(2, saved2);
     }
     // Reflection changes the pose directly; the prior external basis remains live.
-    let mut raw = collider(world, id);
-    i = 0;
-    while i < 24 {
-        raw[2 + i] = words[i];
-        i += 1;
-    }
+    let raw = collider(world, id);
+    vec4::store_words(raw, 2, vec4::load_words(words, 0));
+    vec4::store_words(raw, 10, vec4::load_words(words, 8));
+    vec4::store_words(raw, 18, vec4::load_words(words, 16));
     unsafe {
         write_dseg_page(3, saved3);
     }

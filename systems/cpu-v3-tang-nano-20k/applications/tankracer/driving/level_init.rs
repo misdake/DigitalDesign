@@ -8,6 +8,9 @@ pub fn config(
     angle: Array<i16>,
 ) -> driving::Config {
     read(storage, asset, fix32::zero(), DRIVING_CONFIG_WORDS);
+    config_view(storage, sine, angle)
+}
+pub fn config_view(storage: Array<u16>, sine: Array<i16>, angle: Array<i16>) -> driving::Config {
     driving::Config {
         spring: storage,
         drive: at(storage, 52),

@@ -22,6 +22,7 @@ fn field(row: Array<u16>, word: u16) -> fix32 {
 // contain vertices at row[3]; live loading replaces that view with its resource.
 pub fn component(
     data: Array<u16>,
+    flags: Array<u16>,
     world: &scene_world::World,
     index: u16,
     records: Array<deformation::Record>,
@@ -58,7 +59,7 @@ pub fn component(
             vertex_page: 65535,
             vertices: vertices,
             vertex_count: row[1u16],
-            flags: unsafe { data.as_ptr().add(row[4u16] as i16).as_u16_array() },
+            flags,
             flag_count: row[2u16],
         },
         sampling: deformation::Surface {
@@ -151,16 +152,9 @@ pub fn begin(
     attitude::put(vehicle.material, 0, n(0));
     let endpoint: Buf<u16, 6> = Buf::new([0; 6]);
     let end = endpoint.as_array();
-    let mut i = 0u16;
-    while i < 3 {
-        attitude::put(
-            end,
-            i,
-            fmul_lo32(attitude::get(vehicle.position, i), n(2))
-                - attitude::get(vehicle.previous, i),
-        );
-        i += 1;
-    }
+    let position = vec3::load_words(vehicle.position, 0);
+    let previous = vec3::load_words(vehicle.previous, 0);
+    vec3::store_words(end, 0, position + position - previous);
     let query = object_query::Query {
         start: vehicle.position,
         end: end,
@@ -181,11 +175,7 @@ pub fn begin(
     }
     let saved: Buf<u16, 6> = Buf::new([0; 6]);
     let old = saved.as_array();
-    i = 0;
-    while i < 3 {
-        attitude::put(old, i, attitude::get(vehicle.velocity, i));
-        i += 1;
-    }
+    vec3::store_words(old, 0, vec3::load_words(vehicle.velocity, 0));
     if scene_contact::reflect(vehicle.velocity, hit.normal.as_array(), env) != 0 {
         return n(-2);
     }

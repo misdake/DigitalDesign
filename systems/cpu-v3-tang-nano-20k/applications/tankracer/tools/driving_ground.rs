@@ -37,6 +37,31 @@ impl ground_collision::Effects for Effects<'_> {
     }
 }
 impl State {
+    pub fn recorded(world: &tankracer_game::vehicle_runtime::SinglePlayer) -> Self {
+        use tankracer_assets::config::Part;
+        let car = world.vehicles.entries[world.player.0].as_ref().unwrap();
+        Self {
+            vehicle: car.physics.clone(),
+            damage: car.damage.clone(),
+            mesh: car.model.parts[Part::Body.slot()]
+                .as_ref()
+                .unwrap()
+                .geometry()
+                .clone(),
+            selected: car.model.damage_vertices[0],
+            impacts: world.shared.impacts.clone(),
+            pool: effect_pool::Pool {
+                lines: world.shared.pool.lines,
+                line_count: world.shared.pool.line_count,
+                quads: world.shared.pool.quads,
+                quad_count: world.shared.pool.quad_count,
+                overflow: world.shared.pool.overflow,
+                exhausted_colors: world.shared.pool.exhausted_colors,
+                exhausted_quad: world.shared.pool.exhausted_quad,
+            },
+            delta: car.physics.collision.ground_delta,
+        }
+    }
     // Raw trajectories execute the visible physical branch directly. Export
     // its actual vehicle fields instead of relying on empty scene bindings.
     pub fn bindings(&self) -> Vec<u16> {
