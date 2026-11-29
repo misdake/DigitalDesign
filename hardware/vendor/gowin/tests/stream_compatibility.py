@@ -172,14 +172,18 @@ files=stage_peer(peer,out,ports=False)
 if args.pair_cq_ns:
  # Validate the original peer before injecting delay only into its staged fixture.
  p=out/'bridge.v';source=p.read_text()
- for signal in ['pair_head','read_pair']:
-  declaration=f'reg[63:0]{signal}=0'
+ storage='reg[63:0]pair_bank0=0,pair_bank1=0;'
+ assert source.count(storage)==1, 'missing write-pair storage banks'
+ source=source.replace(storage,'reg[63:0]pair_bank0=0;reg[63:0]pair_bank1=0;',1)
+ for signal,width in [('pair_bank0',64),('pair_bank1',64),('pair_read',1),('read_pair',64)]:
+  vector=f'[{width-1}:0]' if width>1 else ' '
+  declaration=f'reg{vector}{signal}=0'
   assert source.count(declaration)==1, f'missing producer register {signal}'
-  source=source.replace(declaration,f'reg[63:0]{signal}_q=0',1)
+  source=source.replace(declaration,f'reg{vector}{signal}_q=0',1)
   source=re.sub(rf'\b{signal}\s*<=',f'{signal}_q<=',source)
-  declaration_start=source.index(f'reg[63:0]{signal}_q=0')
+  declaration_start=source.index(f'reg{vector}{signal}_q=0')
   declaration_end=source.index(';',declaration_start)+1
-  source=source[:declaration_end]+f'wire[63:0]{signal};assign #({args.pair_cq_ns:.3f}) {signal}={signal}_q;'+source[declaration_end:]
+  source=source[:declaration_end]+f'wire{vector}{signal};assign #({args.pair_cq_ns:.3f}) {signal}={signal}_q;'+source[declaration_end:]
  p.write_text('`timescale 1ns/1ps\n'+source)
 
 for name,cmd in [('compile',[os.environ['IVERILOG_EXE'],'-g2012','-DSTREAM_STATIC_INPUT_DELAY','-s','tb','-o',out/'sim.vvp',*files,out/'tb.v']),('run',[os.environ['VVP_EXE'],out/'sim.vvp'])]:
