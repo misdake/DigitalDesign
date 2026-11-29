@@ -23,18 +23,19 @@ def main():
     if metadata['cells'] != list(range(64)):
         raise ValueError('complete packed-map artifact required')
     directory = struct.unpack('<64H', (assets / 'directory.bin').read_bytes())
-    cell = (directory[0] & 32767) * 64
+    boundary_cell = next((i for i, entry in enumerate(directory) if entry & 255 == 255), None)
+    if boundary_cell is None:
+        raise ValueError('boundary fixture requires a cell in the last sector')
+    cell = (directory[boundary_cell] & 32767) * 64
     tests = [
-        ('baseline', 'directory.bin', 0, 0, 0x600d),
-        ('directory-format', 'directory.bin', 0, 32768, 0x7c12),
-        ('directory-range', 'directory.bin', 0, 4096, 0x7c12),
+        ('baseline', 'directory.bin', boundary_cell, 0, 0x600d),
+        ('directory-format', 'directory.bin', boundary_cell, 32768, 0x7c12),
+        ('directory-range', 'directory.bin', boundary_cell, 4096, 0x7c12),
         ('cell-magic', 'cells.bin', cell, 1, 0x7c03),
         ('cell-crosses-page', 'cells.bin', cell + 3, 64, 0x7c03),
         ('wrong-cell', 'cells.bin', cell + 2, 1, 0x7c12),
         ('query-answer', 'queries.bin', 8, 1, 0x7c12),
     ]
-    if cell % 16384 != 16320:
-        raise ValueError('boundary fixture requires cell zero in the last sector')
     package = artifact.files[artifact.manifest['package']]
     args.output.mkdir(parents=True, exist_ok=False)
     results = []

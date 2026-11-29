@@ -18,6 +18,34 @@ pub struct Hit {
     pub extra3: fix32,
     pub flags: fix32,
 }
+pub struct ContactHint {
+    node: u16,
+    // Map-local cell in the upper byte, original face index in the lower.
+    key: u16,
+}
+pub fn no_contact_hint() -> ContactHint {
+    ContactHint { node: 0, key: 0 }
+}
+pub struct Contact {
+    pub status: u16,
+    pub height: fix32,
+    pub node: fix32,
+    pub surface: u16,
+    pub flags: u16,
+    pub special: bool,
+    pub extra: Array<u16>,
+}
+pub fn empty_contact() -> Contact {
+    Contact {
+        status: 0,
+        height: fix32::zero(),
+        node: fix32::zero(),
+        surface: 0,
+        flags: 0,
+        special: false,
+        extra: unsafe { Ptr::from_addr(0).as_u16_array() },
+    }
+}
 pub struct Normal {
     pub x: fix32,
     pub y: fix32,
@@ -29,16 +57,23 @@ struct Selection {
     mesh: u16,
     face: u16,
     index: u16,
+    local_x: fix32,
+    local_z: fix32,
 }
 pub struct Plane {
     pub status: u16,
     pub height: fix32,
 }
+pub struct Surface {
+    pub status: u16,
+    pub height: fix32,
+    pub material: u16,
+}
 pub struct Terrain {
     saved: u16,
     sector: u16,
     data: Array<u16>,
-    cell: u16,
+    pub cell: u16,
     origin_x: fix32,
     origin_z: fix32,
     shift_x: u16,
@@ -47,7 +82,7 @@ pub struct Terrain {
 }
 
 fn i32_at(data: Array<u16>, at: u16) -> fix32 {
-    fix32::from_words(data[at], data[at + 1])
+    fix32::load_words(data, at)
 }
 fn signed(value: u16) -> fix32 {
     fix32::from_words(value, ((value as i16) >> 15) as u16)
@@ -72,6 +107,35 @@ fn inside(x: fix32, z: fix32, data: Array<u16>, a: u16, b: u16, c: u16) -> bool 
     let cz = signed(data[c + 2]);
     fmul_lo32(x - bx, cz - bz) <= fmul_lo32(z - bz, cx - bx)
         && fmul_lo32(x - cx, az - cz) <= fmul_lo32(z - cz, ax - cx)
+}
+
+#[inline(never)]
+fn on_or_outside(x: fix32, z: fix32, data: Array<u16>, a: u16, b: u16) -> bool {
+    let ax = signed(data[a]);
+    let az = signed(data[a + 2]);
+    let bx = signed(data[b]);
+    let bz = signed(data[b + 2]);
+    fmul_lo32(x - ax, bz - az) >= fmul_lo32(z - az, bx - ax)
+}
+
+// Zero is strict containment. Other values identify the first failed edge.
+fn outside_edge(x: fix32, z: fix32, data: Array<u16>, mesh: u16, face: u16) -> u16 {
+    let vertices = data[mesh + 9];
+    let indices = data[face + 3];
+    let a = vertices + (indices & 255) * 3;
+    let b = vertices + (indices >> 8) * 3;
+    // Retain only the vertex indices when advancing to a neighboring edge.
+    if on_or_outside(x, z, data, a, b) {
+        return 1;
+    }
+    let c = vertices + data[face + 4] * 3;
+    if on_or_outside(x, z, data, b, c) {
+        return 2;
+    }
+    if on_or_outside(x, z, data, c, a) {
+        return 3;
+    }
+    0
 }
 
 impl Terrain {
@@ -106,7 +170,9 @@ impl Terrain {
             halt(0x7c01);
         }
         let page = asset.first_sector >> 8;
-        if self.sector == asset.first_sector && read_dseg_page(3) == page {
+        if self.sector == asset.first_sector {
+            // The immutable header was checked when this sector was selected.
+            self.rebind();
             return;
         }
         if read_dseg_page(3) != page {
@@ -125,6 +191,11 @@ impl Terrain {
             || data[3u16] < 16
             || data[3u16] > asset.sector_count << 6
         {
+            halt(0x7c03);
+        }
+        // Older cell images leave the optional primary directory at zero.
+        let primary = data[13u16];
+        if primary != 0 && (primary >= data[3u16] || data[3u16] - primary < 64) {
             halt(0x7c03);
         }
         self.sector = asset.first_sector;
@@ -154,8 +225,13 @@ impl Terrain {
     }
 
     pub fn cell_at(&self, x: fix32, z: fix32) -> u16 {
-        let gx = integer::sar(integer::sar(x, 3) - self.origin_x, self.shift_x);
-        let gz = integer::sar(integer::sar(z, 3) - self.origin_z, self.shift_z);
+        let world_to_mesh = fix32::from_words(8192, 0);
+        self.cell_scaled(x * world_to_mesh, z * world_to_mesh)
+    }
+
+    pub fn cell_scaled(&self, sx: fix32, sz: fix32) -> u16 {
+        let gx = integer::sar(sx - self.origin_x, self.shift_x);
+        let gz = integer::sar(sz - self.origin_z, self.shift_z);
         if gx < fix32::zero()
             || gx >= fix32::from_words(8, 0)
             || gz < fix32::zero()
@@ -166,15 +242,16 @@ impl Terrain {
         gx.lo_bits() + (gz.lo_bits() << 3)
     }
 
-    fn select(&self, x: fix32, z: fix32) -> Selection {
+    fn select(&self, cell: u16, sx: fix32, sz: fix32) -> Selection {
         let mut selected = Selection {
             status: 0,
             node: 0,
             mesh: 0,
             face: 0,
             index: 0,
+            local_x: fix32::zero(),
+            local_z: fix32::zero(),
         };
-        let cell = self.cell_at(x, z);
         if cell == 65535 {
             return selected;
         }
@@ -183,11 +260,19 @@ impl Terrain {
             return selected;
         }
         let data = self.data;
-        let sx = integer::sar(x, 3);
-        let sz = integer::sar(z, 3);
-        let mut index: u16 = 0;
-        while index < data[9u16] {
-            let node = data[data[10u16] + index];
+        let table = data[13u16];
+        let mut count = data[9u16];
+        let mut list = data[10u16];
+        if table != 0 {
+            let sub_x = integer::sar(sx - self.origin_x, self.shift_x - 3).lo_bits() & 7;
+            let sub_z = integer::sar(sz - self.origin_z, self.shift_z - 3).lo_bits() & 7;
+            let span = data[table + sub_x + sub_z * 8];
+            count = data[span];
+            list = span + 1;
+        }
+        let mut index = 0u16;
+        while index < count {
+            let node = data[list + index];
             let mesh = data[node];
             let dx = sx - i32_at(data, mesh);
             let dz = sz - i32_at(data, mesh + 4);
@@ -219,6 +304,8 @@ impl Terrain {
                             selected.mesh = mesh;
                             selected.face = face;
                             selected.index = face_index;
+                            selected.local_x = dx;
+                            selected.local_z = dz;
                             return selected;
                         }
                         offset += 1;
@@ -231,14 +318,21 @@ impl Terrain {
     }
 
     pub fn query(&self, x: fix32, z: fix32, out: &mut Hit) -> u16 {
-        let selected = self.select(x, z);
+        self.query_cell(self.cell_at(x, z), x, z, out)
+    }
+
+    pub fn query_cell(&self, cell: u16, x: fix32, z: fix32, out: &mut Hit) -> u16 {
+        let scale = fix32::from_words(8192, 0);
+        let sx = x * scale;
+        let sz = z * scale;
+        let selected = self.select(cell, sx, sz);
         if selected.status == 0 {
             out.height = miss_height();
         }
         if selected.status != 1 {
             return selected.status;
         }
-        let result = plane(&selected, self.data, x, z, false);
+        let result = plane(&selected, self.data, false);
         if result.status != 1 {
             return result.status;
         }
@@ -268,19 +362,175 @@ impl Terrain {
         1
     }
 
-    pub fn height(&self, x: fix32, z: fix32) -> Plane {
-        let selected = self.select(x, z);
+    fn select_contact(&self, cell: u16, sx: fix32, sz: fix32, hint: &mut ContactHint) -> Selection {
+        let data = self.data;
+        if hint.node != 0 && hint.key >> 8 == cell && cell == self.cell {
+            let node = hint.node;
+            let mesh = data[node];
+            let mut index = hint.key & 255;
+            let faces = data[mesh + 11];
+            let mut face = faces + index * 6;
+            let x = sx - i32_at(data, mesh);
+            let z = sz - i32_at(data, mesh + 4);
+            // These face keys were installed from the authored bitmap. Its
+            // strict interior has the same first node and face in every bin.
+            if x.abs() <= signed(data[node + 5]) && z.abs() <= signed(data[node + 6]) {
+                let mut edge = outside_edge(x, z, data, mesh, face);
+                if edge != 0 && data[14u16] == 0x4841 {
+                    let bits = data[node + 15];
+                    let mut table = 0u16;
+                    if bits != 0 && data[bits + (index >> 4)] & (1u16 << (index & 15)) != 0 {
+                        table = data[bits - 1];
+                    }
+                    if table != 0 {
+                        let neighbor = byte(data, table, index * 3 + edge - 1);
+                        if neighbor != 255 {
+                            index = neighbor;
+                            face = faces + index * 6;
+                            edge = outside_edge(x, z, data, mesh, face);
+                            if edge == 0 {
+                                hint.key = (cell << 8) | index;
+                            }
+                        }
+                    }
+                }
+                if edge == 0 {
+                    return Selection {
+                        status: 1,
+                        node,
+                        mesh,
+                        face,
+                        index,
+                        local_x: x,
+                        local_z: z,
+                    };
+                }
+            }
+        }
+        let selected = self.select(cell, sx, sz);
+        hint.node = 0;
+        if selected.status == 1 {
+            let bits = data[selected.node + 15];
+            let index = selected.index;
+            if bits != 0 && data[bits + (index >> 4)] & (1u16 << (index & 15)) != 0 {
+                hint.node = selected.node;
+                hint.key = (cell << 8) | index;
+            }
+        }
+        selected
+    }
+    pub fn prime_contact(&self, cell: u16, x: fix32, z: fix32, hint: &mut ContactHint) {
+        let scale = fix32::from_words(8192, 0);
+        let _selected = self.select_contact(cell, x * scale, z * scale, hint);
+    }
+    pub fn contact_scaled(&self, cell: u16, sx: fix32, sz: fix32, out: &mut Contact) {
+        let selected = self.select(cell, sx, sz);
+        self.contact_value(&selected, out);
+    }
+    pub fn contact_cached_scaled(
+        &self,
+        cell: u16,
+        sx: fix32,
+        sz: fix32,
+        hint: &mut ContactHint,
+        out: &mut Contact,
+    ) {
+        let selected = self.select_contact(cell, sx, sz, hint);
+        self.contact_value(&selected, out);
+    }
+    fn contact_value(&self, selected: &Selection, out: &mut Contact) {
+        out.status = selected.status;
+        if selected.status != 1 {
+            return;
+        }
+        let data = self.data;
+        let result = plane(selected, data, false);
+        out.status = result.status;
+        if result.status != 1 {
+            return;
+        }
+        let node = selected.node;
+        let face_flags = data[selected.face + 5];
+        out.height = result.height;
+        out.node = i32_at(data, node + 13);
+        out.surface = data[node + 7];
+        out.special = face_flags & 256 != 0;
+        out.flags = (face_flags & 0x2000) | data[selected.mesh + 6];
+        if data[node + 12] != 0 {
+            out.flags |= 0x20;
+        }
+        if out.flags & 0x10 != 0 {
+            out.extra = unsafe { data.as_ptr().add((node + 8) as i16).as_u16_array() };
+        }
+    }
+
+    // Auxiliary contacts only consume the height and material. Preserve the
+    // solid query's zero-normal error and in-cell selection.
+    pub fn surface_cell(&self, cell: u16, x: fix32, z: fix32, surface: &mut u16) -> Plane {
+        let scale = fix32::from_words(8192, 0);
+        let sx = x * scale;
+        let sz = z * scale;
+        let selected = self.select(cell, sx, sz);
         if selected.status != 1 {
             return Plane {
                 status: selected.status,
                 height: miss_height(),
             };
         }
-        plane(&selected, self.data, x, z, true)
+        let result = plane(&selected, self.data, false);
+        if result.status == 1 {
+            *surface = self.data[selected.node + 7];
+        }
+        result
+    }
+
+    pub fn surface_cached_scaled(
+        &self,
+        cell: u16,
+        sx: fix32,
+        sz: fix32,
+        hint: &mut ContactHint,
+        surface: &mut Surface,
+    ) {
+        let selected = self.select_contact(cell, sx, sz, hint);
+        surface.status = selected.status;
+        if selected.status == 1 {
+            let result = plane(&selected, self.data, false);
+            surface.status = result.status;
+            surface.height = result.height;
+            if result.status == 1 {
+                surface.material = self.data[selected.node + 7];
+            }
+        }
+    }
+
+    pub fn height(&self, x: fix32, z: fix32) -> Plane {
+        self.height_cell(self.cell_at(x, z), x, z)
+    }
+
+    pub fn height_cell(&self, cell: u16, x: fix32, z: fix32) -> Plane {
+        let scale = fix32::from_words(8192, 0);
+        let sx = x * scale;
+        let sz = z * scale;
+        let selected = self.select(cell, sx, sz);
+        if selected.status != 1 {
+            return Plane {
+                status: selected.status,
+                height: miss_height(),
+            };
+        }
+        plane(&selected, self.data, true)
     }
 
     pub fn normal_height(&self, x: fix32, z: fix32, normal: &mut Normal) -> Plane {
-        let selected = self.select(x, z);
+        self.normal_height_cell(self.cell_at(x, z), x, z, normal)
+    }
+
+    pub fn normal_height_cell(&self, cell: u16, x: fix32, z: fix32, normal: &mut Normal) -> Plane {
+        let scale = fix32::from_words(8192, 0);
+        let sx = x * scale;
+        let sz = z * scale;
+        let selected = self.select(cell, sx, sz);
         if selected.status != 1 {
             return Plane {
                 status: selected.status,
@@ -291,7 +541,7 @@ impl Terrain {
         normal.x = signed(data[selected.face]);
         normal.y = signed(data[selected.face + 1]);
         normal.z = signed(data[selected.face + 2]);
-        plane(&selected, data, x, z, true)
+        plane(&selected, data, true)
     }
 
     pub fn fallback(&self, x: fix32, y: fix32, z: fix32, mode: u16, normal: &mut Normal) -> u16 {
@@ -303,9 +553,10 @@ impl Terrain {
             return 4;
         }
         let data = self.data;
-        let sx = integer::sar(x, 3);
-        let sy = integer::sar(y, 3);
-        let sz = integer::sar(z, 3);
+        let scale = fix32::from_words(8192, 0);
+        let sx = x * scale;
+        let sy = y * scale;
+        let sz = z * scale;
         let mut best = fix32::from_words(37856, 4);
         let mut selected: u16 = 0;
         let mut index: u16 = 0;
@@ -367,65 +618,74 @@ impl Terrain {
     }
 }
 
-fn plane(selection: &Selection, data: Array<u16>, x: fix32, z: fix32, vertical: bool) -> Plane {
+// The selected face already has the query in mesh-local coordinates.
+fn plane(selection: &Selection, data: Array<u16>, vertical: bool) -> Plane {
     let mesh = selection.mesh;
     let face = selection.face;
-    let vertex = data[mesh + 9] + (data[face + 3] & 255) * 3;
-    let ox = i32_at(data, mesh);
-    let oy = i32_at(data, mesh + 2);
-    let oz = i32_at(data, mesh + 4);
-    let vx = signed(data[vertex]);
-    let vy = signed(data[vertex + 1]);
-    let vz = signed(data[vertex + 2]);
-    let nx = signed(data[face]);
-    let ny = signed(data[face + 1]);
-    let nz = signed(data[face + 2]);
-    let mut result = Plane {
-        status: 1,
-        height: fix32::zero(),
+    let ny = data[face + 1];
+    if ny == 0 && !vertical {
+        return Plane {
+            status: 2,
+            height: fix32::zero(),
+        };
+    }
+    let packed = data[15u16] == 0x504c;
+    let mut vertex = 0u16;
+    let mut coefficients = 0u16;
+    if packed {
+        coefficients = data[data[selection.node + 15] - 2] + selection.index * 4;
+    } else {
+        vertex = data[mesh + 9] + (data[face + 3] & 255) * 3;
+    }
+
+    // Keep the base height out of the slope calculation and signed division.
+    let mut correction = fix32::zero();
+    if ny != 0 {
+        let bx = data[face];
+        let bz = data[face + 2];
+        if bx | bz != 0 {
+            let nx = fix32::from_words(bx, ((bx as i16) >> 15) as u16);
+            let nz = fix32::from_words(bz, ((bz as i16) >> 15) as u16);
+            let scale = fix32::from_words(8, 0);
+            let numerator = if coefficients != 0 {
+                // Distribute the products in the original wrapping i32 arithmetic.
+                fix32::load_words(data, coefficients + 2)
+                    - fmul_lo32(
+                        fmul_lo32(selection.local_x, nx) + fmul_lo32(selection.local_z, nz),
+                        scale,
+                    )
+            } else {
+                let vx = data[vertex];
+                let vz = data[vertex + 2];
+                let vx = fix32::from_words(vx, ((vx as i16) >> 15) as u16);
+                let vz = fix32::from_words(vz, ((vz as i16) >> 15) as u16);
+                fmul_lo32(
+                    fmul_lo32(vz - selection.local_z, nz) + fmul_lo32(vx - selection.local_x, nx),
+                    scale,
+                )
+            };
+            if numerator == fix32::from_words(0, 32768) && ny == 65535 {
+                return Plane {
+                    status: 2,
+                    height: fix32::zero(),
+                };
+            }
+            correction = integer::div(numerator, fix32::from_words(ny, ((ny as i16) >> 15) as u16));
+        }
+    }
+    let height = if packed {
+        fix32::load_words(data, coefficients)
+    } else {
+        let value = if ny == 0 { data[vertex] } else { data[vertex + 1] };
+        let vertex_height = fix32::from_words(value, ((value as i16) >> 15) as u16);
+        fmul_lo32(
+            fix32::load_words(data, mesh + 2) + vertex_height,
+            fix32::from_words(8, 0),
+        )
     };
-    if ny == fix32::zero() && vertical {
-        result.height = integer::shl(oy + vx, 3);
-        return result;
-    }
-    let numerator = integer::shl(
-        fmul_lo32(oz + vz - integer::sar(z, 3), nz) + fmul_lo32(ox + vx - integer::sar(x, 3), nx),
-        3,
-    );
-    if ny == fix32::zero()
-        || (numerator == fix32::from_words(0, 32768) && ny == fix32::from_words(65535, 65535))
-    {
-        result.status = 2;
-        return result;
-    }
-    result.height = integer::div(numerator, ny) + integer::shl(oy + vy, 3);
-    result
+    Plane { status: 1, height: correction + height }
 }
 
-fn magnitude(value: fix32) -> fix32 {
-    if value < fix32::zero() {
-        return -value;
-    }
-    value
-}
-fn unsigned_greater(a: fix32, b: fix32) -> bool {
-    a.hi_bits() > b.hi_bits() || (a.hi_bits() == b.hi_bits() && a.lo_bits() > b.lo_bits())
-}
-fn quarter(value: fix32) -> fix32 {
-    fix32::from_words(
-        (value.lo_bits() >> 2) | (value.hi_bits() << 14),
-        value.hi_bits() >> 2,
-    )
-}
 fn approximate_distance(x: fix32, y: fix32, z: fix32) -> fix32 {
-    let a = magnitude(x);
-    let b = magnitude(y);
-    let c = magnitude(z);
-    if unsigned_greater(a, b) && unsigned_greater(a, c) {
-        return a + quarter(b) + quarter(c);
-    }
-    if !unsigned_greater(a, b) && unsigned_greater(b, c) {
-        return b + quarter(a) + quarter(c);
-    }
-    c + quarter(a) + quarter(b)
+    integer::distance_xyz(x, y, z)
 }
