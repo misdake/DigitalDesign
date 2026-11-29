@@ -203,17 +203,36 @@ fn gpu_group_shared_matches(slot: u16, meta: Array<u16>) -> bool {
             || (c[GPU_RECORD_VALID] & GPU_BIND_RESPONSE_VALID != 0
                 && gpu_bind_equal(c, GPU_CB_RESPONSE, meta, GPU_GROUP_META_RESPONSE, 4)))
 }
-fn gpu_group_slice_valid(owner: u16, first: u16, end: u16, scene: u16) -> bool {
-    let data = gpu_arena_data(owner);
+fn gpu_group_record_shared_setup(slot: u16, world: u16) -> bool {
+    // The last sector has the same Material24 as every slice. Load only the
+    // sector's final 32 bytes into a legal Material24 staging block.
+    let code: Buf<u16, 8> = Buf::new([
+        3,
+        0x4000,
+        (world << 12) | (48 << 6) | (70 << 3),
+        0x1000 | (world >> 4),
+        1,
+        0x4000,
+        128 | 70,
+        0x6000,
+    ]);
+    gpu_record_append(slot, code.as_array(), 8, code.as_array(), 0, 1)
+}
+fn gpu_group_slice_valid(
+    data: Array<u16>,
+    meta: Array<u16>,
+    first: u16,
+    end: u16,
+    scene: u16,
+) -> bool {
     let marks = data[GPU_PREPARED_SLICE_MARKS];
     if scene == 0
-        || !gpu_group_part_ready(owner)
+        || data[GPU_PREPARED_STATE] != PreparedState::Ready as u16
         || marks == 0
         || data[GPU_PREPARED_LIST_REFS] == 65535
     {
         return false;
     }
-    let meta = unsafe { Ptr::from_addr(data[GPU_PREPARED_META]).as_u16_array() };
     if meta[3u16] != 0 && !gpu_group_shared_matches(scene - 1, meta) {
         return false;
     }
@@ -457,7 +476,7 @@ fn gpu_group_abandon(slot: u16) {
         }
     }
 }
-fn gpu_group_end(slot: u16) -> bool {
+fn gpu_group_end(slot: u16, shared_setup: bool) -> bool {
     if slot != GPU_PREPARED_RECORD || GPU_PREPARED_CONTEXT == 0 {
         return false;
     }
@@ -470,6 +489,17 @@ fn gpu_group_end(slot: u16) -> bool {
         return false;
     }
     let words = c[GPU_RECORD_COMMAND_USED];
+    if shared_setup {
+        if c[GPU_GROUP_SHARED_STATE] & 3 != GPU_GROUP_SHARE_RESPONSE
+            || c[GPU_RECORD_INSTANCE_WORD] == 0
+        {
+            return false;
+        }
+        let world = c[GPU_RECORD_PUSH_BASE] + ((c[GPU_RECORD_INSTANCE_WORD] - 1) >> 6);
+        if !gpu_group_record_shared_setup(slot, world) {
+            return false;
+        }
+    }
     let count = c[GPU_RECORD_FACT_COUNT];
     // Target relocation must see the immutable push span as well as asset reads.
     // The caller preserves both; resource facts do not retain allocations.
@@ -491,6 +521,7 @@ fn gpu_group_end(slot: u16) -> bool {
     }
     gpu_bind_copy(meta, GPU_GROUP_META_EXIT, c, GPU_CB_RENDER, 12);
     gpu_bind_copy(meta, GPU_GROUP_META_RESPONSE, c, GPU_CB_RESPONSE, 4);
+    meta[GPU_GROUP_META_SETUP] = if shared_setup { (words >> 1) + 1 } else { 0 };
     gpu_bind_copy(
         meta,
         GPU_GROUP_META_FACTS,
@@ -552,7 +583,6 @@ fn gpu_group_part_append(slot: u16, owner: u16) -> bool {
         }
     }
     let native = gpu_native_scratch();
-    let desired = unsafe { c.as_ptr().add(GPU_CB_CAMERA as i16).as_u16_array() };
     let mut plan: Buf<u16, 7> = Buf::new([0; 7]);
     plan[GPU_BIND_PLAN_PUSH_END] = c[GPU_RECORD_PUSH_USED];
     if !gpu_bind_scene_current(slot) {
@@ -577,9 +607,6 @@ fn gpu_group_part_append(slot: u16, owner: u16) -> bool {
     let fact_plan = GPU_PREPARED_FACT_PLAN.as_array();
     if !gpu_record_resource_room(slot, facts, count, fact_plan) {
         return false;
-    }
-    if plan[GPU_BIND_PLAN_CHANGES] & GPU_BIND_PLAN_VIEW != 0 {
-        gpu_scene_view_prepare(desired, native);
     }
     if plan[GPU_BIND_PLAN_CODE_WORDS] != 0 && !gpu_bind_emit(slot, native, plan.as_array()) {
         return false;

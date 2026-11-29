@@ -66,6 +66,7 @@ fn main(){
 
 #[test]
 fn public_scene_factories_bind_draw_and_live_ui_record_in_both_profiles() {
+    std::fs::create_dir_all(crate::checked_flat_fixture::output_root()).unwrap();
     for (debug, rgba4444, clamp, atlas_grid) in [
         (false, false, false, 0),
         (true, false, false, 0),
@@ -96,6 +97,22 @@ fn public_scene_factories_bind_draw_and_live_ui_record_in_both_profiles() {
         }
         if atlas_grid == 3 {
             source = source.replace("let state=make_state();", "let mut state=make_state();state.set_lod_bias(fix!(-0.5));state.set_filter(TextureFilter::Trilinear);let state_ptr=state.ptr();state_ptr.set_filter(TextureFilter::Bilinear);state_ptr.set_lod_bias(fix!(-0.5));");
+        }
+        if !debug {
+            source = source
+                .replace(
+                    "let texture=Texture::from_native(TextureDesc{",
+                    "let desc=TextureDesc{",
+                )
+                .replace(
+                    "size_log2:6,full_mip:true});",
+                    "size_log2:6,full_mip:true};",
+                )
+                .replace(
+                    "texture.view()",
+                    "TextureView::from_native(desc,TextureAddressMode::Repeat)",
+                )
+                .replace("drop(texture);", "");
         }
         let parsed = super::gpu_api_resources::parse(&source, "public-b-scene", debug)
             .unwrap_or_else(|error| panic!("{error}"));
@@ -243,15 +260,21 @@ fn main(){
  let again=bank.add_colored(state.ptr(),red.ptr());if r!=again{halt(0xbad);}
  a.reset();a.prepare_unlit(&mut bank,cam.ptr(),model.ptr());
  {let mut p=a.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());p.set_camera(cam.ptr());p.set_state(state.ptr());
- p.draw_unlit(&bank,r,0,1);p.draw_unlit(&bank,u,0,1);p.draw_unlit(&bank,r,0,1);}
+ p.draw_unlit(&bank,r,0,1);p.draw_unlit(&bank,u,0,1);
+ let indices:Buf<u16,2>=Buf::new([0,0]);unsafe{p.draw_unlit_indexed(&bank,r,indices.as_array(),2);}}
  cam.set_pose(Vec3::new(fix32::one(),fix32::zero(),fix32::zero()),Vec3::zero());
  a.patch_unlit(&bank,cam.ptr(),color.ptr(),depth.ptr());
  {let mut p=b.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());p.set_camera(cam.ptr());p.set_state(state.ptr());
- p.draw_colored(model.ptr(),mesh.ptr(),red.ptr());p.draw_colored(model.ptr(),mesh.ptr(),blue.ptr());p.draw_colored(model.ptr(),mesh.ptr(),red.ptr());}
+ p.draw_colored(model.ptr(),mesh.ptr(),red.ptr());p.draw_colored(model.ptr(),mesh.ptr(),blue.ptr());
+ p.draw_colored(model.ptr(),mesh.ptr(),red.ptr());p.draw_colored(model.ptr(),mesh.ptr(),red.ptr());}
  halt(0x600d);
 }"#;
-    for debug in [false, true] {
-        let program = compile_bank_fixture(BANK_SOURCE, debug, "unlit-bank-native");
+    for (debug, capacity) in [(false, 2), (true, 2), (false, 256)] {
+        let source = BANK_SOURCE.replace(
+            "UnlitBank::new(mesh.ptr())",
+            &format!("UnlitBank::with_capacity(mesh.ptr(), {capacity})"),
+        );
+        let program = compile_bank_fixture(&source, debug, "unlit-bank-native");
         let records = match program
             .debug
             .globals
@@ -308,7 +331,7 @@ fn main(){
             snapshots(memory, records, 1),
             "fixed-bank native binding bytes differ"
         );
-        assert_eq!(snapshots(memory, records, 0).len(), 3);
+        assert_eq!(snapshots(memory, records, 0).len(), 4);
         assert_eq!(
             memory[records + 15],
             3,
@@ -390,7 +413,10 @@ fn main(){
             "a.reset();a.prepare_unlit(&mut bank,cam.ptr(),model.ptr());a.reset();",
             "a.reset();a.prepare_unlit(&mut bank,cam.ptr(),model.ptr());bank.add_colored(state.ptr(),red.ptr());",
         ] {
-            let invalid = BANK_SOURCE.replace("a.reset();a.prepare_unlit(&mut bank,cam.ptr(),model.ptr());", replacement);
+            let invalid = BANK_SOURCE.replace(
+                "a.reset();a.prepare_unlit(&mut bank,cam.ptr(),model.ptr());",
+                replacement,
+            );
             let rejected = compile_bank_fixture(&invalid, debug, "unlit-bank-lifecycle");
             let mut cpu = CpuV3Sim::default();
             cpu.set_boot_window(&rejected.words);
@@ -398,12 +424,137 @@ fn main(){
             let mut stopped = false;
             for _ in 0..5_000_000 {
                 if let StepOutcome::Halted { signal } = cpu.step().unwrap() {
-                    assert_ne!(signal, 0x600d, "invalid bank lifecycle accepted: {replacement}");
+                    assert_ne!(
+                        signal, 0x600d,
+                        "invalid bank lifecycle accepted: {replacement}"
+                    );
                     stopped = true;
                     break;
                 }
             }
             assert!(stopped, "bounded rejected-bank timeout");
+        }
+    }
+}
+
+#[test]
+fn linked_unlit_draws_preserve_tint_across_asset_pages() {
+    const SOURCE: &str = r#"mod gpu_api;use gpu_api::*;
+mod static_assets;use static_assets::AssetBytes;
+static MATERIALS:Buf<UnlitMaterial,1>=Buf::new([UnlitMaterial::colored()]);
+fn main(){
+    let memory=CommandMemory{commands:unsafe{GpuMemory::from_sectors(0x9800,512)},push:unsafe{GpuMemory::from_sectors(0x9a00,512)}};
+    let mut gpu=Gpu::init(GpuConfig{object_arena_bytes:8192,command_a:memory,command_b:None});
+    let mut commands=gpu.command_buffer();
+    let camera=Camera::new(CameraDesc::new(Vec3::zero(),Vec3::zero(),Projection::from_focal_pixels(fix32::from_int(200),fix32::from_int(120))));
+    let mut model=Transform::new(Pose::identity());
+    let state=RenderState::new(RenderStateDesc::transparent(Lighting::ambient(fix32::one())));
+    let color=ColorBuffer::from_memory(unsafe{GpuMemory::from_sectors(0x8000,2048)});
+    let depth=DepthBuffer::from_memory(unsafe{GpuMemory::from_sectors(0x9000,2048)});
+    let mesh=Mesh::from_native(MeshDesc{directory_sector:0xa000,directory_word:0,meshlet_count:1,storage:unsafe{GpuMemory::from_sectors(0xa000,16)}});
+    let asset=AssetBytes{first_sector:0xb0ff,sector_count:2,byte_len_lo:256,byte_len_hi:0};
+    let split=AssetBytes{first_sector:0xb1ff,sector_count:2,byte_len_lo:256,byte_len_hi:0};
+    let saved=read_dseg_page(3);
+    {
+        let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
+        pass.set_camera(camera.ptr());
+        pass.set_state(state.ptr());
+        // Three rows end exactly at the 16-bit aperture address wrap.
+        let batch=UnlitAssetDraws{asset,word:49,count:3,half_color:true};
+        unsafe{pass.draw_unlit_asset_batch(model.ptr(),mesh.ptr(),MATERIALS.as_array(),&batch);}
+        if read_dseg_page(3)!=saved{halt(0x6001);}
+        let batch=UnlitAssetDraws{asset:split,word:60,count:3,half_color:true};
+        let world:Buf<u16,24>=Buf::new([0,1,0,0,0,0,0,3,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0]);
+        unsafe{pass.draw_unlit_asset_batch_world(model.ptr(),mesh.ptr(),MATERIALS.as_array(),&batch,world.as_array());}
+        if read_dseg_page(3)!=saved{halt(0x6002);}
+        let mut moved_world=world.as_array();
+        moved_world[7u16]=5;
+        unsafe{pass.draw_unlit_asset_batch_world_from_owners(&mut model,&mesh,MATERIALS.as_array(),&batch,moved_world);}
+        if read_dseg_page(3)!=saved{halt(0x6004);}
+        moved_world[7u16]=7;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,MATERIALS.as_array(),&batch,moved_world);}
+        let model_ref=model.ptr();
+        let canonical=model_ref.world();
+        if canonical.row0.w!=fix!(5){halt(0x6005);}
+        // A staged transient position with no draw must not escape its batch.
+        let empty=UnlitAssetDraws{asset:split,word:0,count:1,half_color:false};
+        moved_world[7u16]=9;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,MATERIALS.as_array(),&empty,moved_world);}
+        unsafe{pass.draw_unlit_asset_batch(model.ptr(),mesh.ptr(),MATERIALS.as_array(),&batch);}
+        if read_dseg_page(3)!=saved{halt(0x6006);}
+    }
+    if dcache_clean_all()!=0{halt(0x6003);}
+    halt(0x600d);
+}"#;
+    let linked: [u16; 15] = [
+        0, 1, 0, 0xccfe, 0xb0f8, 0, 1, 0, 0x0671, 0xa1ee, 0, 1, 0, 0x0671, 0xa1ee,
+    ];
+    for debug in [false, true] {
+        let program = compile_bank_fixture(SOURCE, debug, "linked-unlit-draws");
+        let mut cpu = CpuV3Sim::default();
+        cpu.set_boot_window(&program.words);
+        let memory = cpu.physical_memory_mut();
+        memory[0xa000 * 64..0xa000 * 64 + 2].copy_from_slice(&[0xa001, 1]);
+        for (sector, word) in [(0xb0ff, 49), (0xb1ff, 60)] {
+            let first = sector * 64 + word;
+            memory[first..first + linked.len()].copy_from_slice(&linked);
+        }
+        let finished = (0..1_000_000).any(|_| match cpu.step().unwrap() {
+            StepOutcome::Halted { signal } => {
+                assert_eq!(signal, 0x600d);
+                true
+            }
+            _ => false,
+        });
+        assert!(
+            finished,
+            "linked draw recording exceeded its instruction bound"
+        );
+        let memory = cpu.physical_memory_mut();
+        let mut active_world = None;
+        let mut world_uploads = 0;
+        let mut tints = Vec::new();
+        let mut translations = Vec::new();
+        for [low, high] in memory[0x9800 * 64..0x9800 * 64 + 256].as_chunks::<2>().0 {
+            if high >> 12 == 1 && (low >> 3) & 127 == 80 {
+                world_uploads += 1;
+                let sector = (usize::from(high & 4095) << 4) | usize::from(low >> 12);
+                active_world = Some(&memory[sector * 64..sector * 64 + 64]);
+            } else if high >> 12 == 3 {
+                let world = active_world.expect("draw must have a World binding");
+                assert_eq!(world[56] & 24, 16, "alpha blend with depth write disabled");
+                tints.push([world[60], world[61]]);
+                translations.push([world[6], world[7]]);
+            }
+        }
+        assert_eq!(
+            tints,
+            [[0x667f, 0xb07c], [0x0338, 0xa177], [0x0338, 0xa177]].repeat(5)
+        );
+        assert_eq!(
+            translations,
+            [
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 3],
+                [0, 3],
+                [0, 3],
+                [0, 5],
+                [0, 5],
+                [0, 5],
+                [0, 7],
+                [0, 7],
+                [0, 7],
+                [0, 5],
+                [0, 5],
+                [0, 5]
+            ]
+        );
+        assert_eq!(world_uploads, 10);
+        for (sector, word) in [(0xb0ff, 49), (0xb1ff, 60)] {
+            let first = sector * 64 + word;
+            assert_eq!(&memory[first..first + linked.len()], &linked);
         }
     }
 }

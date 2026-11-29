@@ -109,7 +109,8 @@ pub const GPU_GROUP_META_HEADER_WORDS: u16 = 4;
 pub const GPU_GROUP_META_HEADER_WORDS: u16 = 8;
 pub const GPU_GROUP_META_EXIT: u16 = GPU_GROUP_META_HEADER_WORDS;
 pub const GPU_GROUP_META_RESPONSE: u16 = GPU_GROUP_META_EXIT + 12;
-pub const GPU_GROUP_META_FACTS: u16 = GPU_GROUP_META_RESPONSE + 4;
+pub const GPU_GROUP_META_SETUP: u16 = GPU_GROUP_META_RESPONSE + 4;
+pub const GPU_GROUP_META_FACTS: u16 = GPU_GROUP_META_SETUP + 1;
 pub const GPU_GROUP_META_COMMAND_COUNT: u16 = 2;
 // Prepared recording has no terminal command; reuse that context word.
 pub const GPU_GROUP_SHARED_STATE: u16 = 14;

@@ -1,6 +1,6 @@
 //! Actual approved A facade and fixed C implementation. Device protocol only;
 //! production GPU pixel execution has a separate bounded qualification.
-use cpu_v3::{rcc_backend, CpuV3Sim, Device, StepOutcome};
+use cpu_v3::{CpuV3Sim, Device, StepOutcome, rcc_backend};
 use std::{any::Any, cell::RefCell, rc::Rc};
 
 pub(super) const APPLICATION: &str = r#"mod gpu_api;use gpu_api::*;
@@ -202,6 +202,20 @@ fn main(){
         ),
         ("shared-valid-linked-release", linked.clone(), run.into(), 0x600d, 1),
         ("shared-valid-linked-debug", linked.clone(), run.into(), 0x600d, 1),
+        (
+            "shared-linked-install-state",
+            linked
+                .replace("let mut setup=", "material.set_unlit(false);let mut setup=")
+                .replace("part.finish();", "part.finish_with_shared_setup();")
+                .replace("begin_list(4)", "begin_list(5)")
+                .replace(
+                    "setup.link_prepared_range(prepared.ptr(),first,end);",
+                    "setup.link_prepared_range_with_state(prepared.ptr(),first,end);",
+                ),
+            run.into(),
+            0x600d,
+            1,
+        ),
         ("linked-record-pin", linked.replace("let list=setup.finish_list();", "draws.invalidate();let list=setup.finish_list();"), run.into(), 0xe001, 0),
         ("linked-reset", linked.replace("let list=setup.finish_list();\n RETIRE", "setup.reset();draws.invalidate();"), run.into(), 0x600d, 0),
         ("linked-drop", linked.replace("let list=setup.finish_list();\n RETIRE", "drop(setup);draws.invalidate();"), run.into(), 0x600d, 0),

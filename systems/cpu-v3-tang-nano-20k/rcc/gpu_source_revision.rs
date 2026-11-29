@@ -19,11 +19,10 @@ fn gpu_source_revision(mut data: Array<u16>, at: u16) -> bool {
         i += 1;
     }
     GPU_SOURCE_REVISION_COUNTER[carry] += 1;
-    i = 0;
-    while i < 4 {
-        data[at + i] = GPU_SOURCE_REVISION_COUNTER[i];
-        i += 1;
-    }
+    data[at] = GPU_SOURCE_REVISION_COUNTER[0u16];
+    data[at + 1] = GPU_SOURCE_REVISION_COUNTER[1u16];
+    data[at + 2] = GPU_SOURCE_REVISION_COUNTER[2u16];
+    data[at + 3] = GPU_SOURCE_REVISION_COUNTER[3u16];
     true
 }
 

@@ -16,12 +16,13 @@ use gpu_target::*;
 const BANK_KEY_COUNT: u16 = 16;
 const BANK_FACT_COUNT: u16 = 17;
 const BANK_FROZEN: u16 = 18;
+const BANK_KEY_CAPACITY: u16 = 19;
+const BANK_FACT_OFFSET: u16 = 20;
+const BANK_DIRECTORY_OFFSET: u16 = 21;
 const BANK_SCENE: u16 = 32;
 const BANK_WORLD: u16 = 48;
 const BANK_KEYS: u16 = BANK_WORLD + 2 * 64;
 const BANK_KEY_LIMIT: u16 = 256;
-const BANK_FACTS: u16 = BANK_KEYS + BANK_KEY_LIMIT * 16;
-const BANK_DIRECTORY: u16 = BANK_FACTS + 64 * 4;
 const BANK_VERTICAL: u16 = 512;
 
 static GPU_UNLIT_OWNER: Buf<u16, 2> = Buf::new([0; 2]);
@@ -34,16 +35,24 @@ static GPU_UNLIT_BASE: Buf<u16, 2> = Buf::new([0; 2]);
 fn gpu_unlit_array(data: Array<u16>, at: u16) -> Array<u16> {
     unsafe { data.as_ptr().add(at as i16).as_u16_array() }
 }
-fn gpu_unlit_new(mesh: Array<u16>, first: u16, count: u16) -> Ptr {
-    let data = malloc(BANK_DIRECTORY + count * 2);
+fn gpu_unlit_new(mesh: Array<u16>, first: u16, count: u16, capacity: u16) -> Ptr {
+    if capacity == 0 || capacity > BANK_KEY_LIMIT {
+        halt(0x7b24);
+    }
+    let facts_at = BANK_KEYS + capacity * 16;
+    let directory = facts_at + 64 * 4;
+    let data = malloc(directory + count * 2);
     let mut bank = unsafe { data.as_u16_array() };
-    gpu_scene_zero(bank, BANK_DIRECTORY);
+    gpu_scene_zero(bank, directory);
+    bank[BANK_KEY_CAPACITY] = capacity;
+    bank[BANK_FACT_OFFSET] = facts_at;
+    bank[BANK_DIRECTORY_OFFSET] = directory;
     bank[GPU_MESH_COUNT] = count;
     if count != 0 {
         let entries = unsafe { Ptr::from_addr(mesh[GPU_MESH_DIRECTORY_CACHE]).as_u16_array() };
-        gpu_bind_copy(bank, BANK_DIRECTORY, entries, first * 2, count * 2);
+        gpu_bind_copy(bank, directory, entries, first * 2, count * 2);
     }
-    let mut facts = gpu_unlit_array(bank, BANK_FACTS);
+    let mut facts = gpu_unlit_array(bank, facts_at);
     facts[0u16] = mesh[GPU_MESH_STORAGE];
     facts[1u16] = mesh[GPU_MESH_STORAGE_COUNT];
     facts[2u16] = ResourceFactKind::Mesh as u16;
@@ -51,6 +60,7 @@ fn gpu_unlit_new(mesh: Array<u16>, first: u16, count: u16) -> Ptr {
     bank[BANK_FACT_COUNT] = 1;
     data
 }
+
 fn gpu_unlit_add(
     mut bank: Array<u16>,
     state: Array<u16>,
@@ -82,7 +92,7 @@ fn gpu_unlit_add(
         key += 1;
     }
     if key == bank[BANK_KEY_COUNT] {
-        if key == BANK_KEY_LIMIT {
+        if key == bank[BANK_KEY_CAPACITY] {
             halt(0x7b24);
         }
         let at = BANK_KEYS + key * 16;
@@ -91,7 +101,7 @@ fn gpu_unlit_add(
         bank[BANK_KEY_COUNT] += 1;
     }
     if textured {
-        let mut facts = gpu_unlit_array(bank, BANK_FACTS);
+        let mut facts = gpu_unlit_array(bank, bank[BANK_FACT_OFFSET]);
         let mut i: u16 = 1;
         while i < bank[BANK_FACT_COUNT] {
             if facts[i * 4] == view[GPU_VIEW_BASE] && facts[i * 4 + 1] == view[GPU_VIEW_COUNT] {
@@ -155,7 +165,7 @@ fn gpu_unlit_prepare(
         return false;
     }
     let plan: Buf<u16, 64> = Buf::new([0; 64]);
-    let facts = gpu_unlit_array(bank, BANK_FACTS);
+    let facts = gpu_unlit_array(bank, bank[BANK_FACT_OFFSET]);
     GPU_UNLIT_BASE[slot] = base;
     if !gpu_record_resource_room(slot, facts, bank[BANK_FACT_COUNT], plan.as_array())
         || !gpu_unlit_write_view(slot, bank, camera)
@@ -164,7 +174,7 @@ fn gpu_unlit_prepare(
     }
     let native = gpu_native_scratch();
     gpu_scene_zero(gpu_unlit_array(native, GPU_SCRATCH_INSTANCE), 64);
-    gpu_bind_world_prepare(model, native);
+    gpu_bind_world_prepare(model, native, false);
     gpu_bind_copy(
         bank,
         BANK_WORLD + slot * 64,
@@ -202,11 +212,32 @@ fn gpu_unlit_end(slot: u16) {
     }
 }
 
-fn gpu_unlit_draw(slot: u16, bank: Array<u16>, binding: u16, first: u16, total: u16) -> bool {
-    if !gpu_unlit_matches(slot, bank)
-        || first > bank[GPU_MESH_COUNT]
-        || total > bank[GPU_MESH_COUNT] - first
-    {
+fn gpu_unlit_draw(
+    slot: u16,
+    bank: Array<u16>,
+    binding: u16,
+    first: u16,
+    total: u16,
+    indices: Ptr,
+) -> bool {
+    if !gpu_unlit_matches(slot, bank) {
+        return false;
+    }
+    let available = bank[GPU_MESH_COUNT];
+    let indexed = indices.addr() != 0;
+    if indexed {
+        // The binding prefix uses at most 12 words, followed by six per meshlet.
+        if total > 8 {
+            return false;
+        }
+        let mut i: u16 = 0;
+        while i < total {
+            if unsafe { indices.read(i as i16) } >= available {
+                return false;
+            }
+            i += 1;
+        }
+    } else if first > available || total > available - first {
         return false;
     }
     let mut c = gpu_record_data(slot);
@@ -221,8 +252,29 @@ fn gpu_unlit_draw(slot: u16, bank: Array<u16>, binding: u16, first: u16, total: 
     if total == 0 {
         return true;
     }
-    let key = BANK_KEYS + (id - 1) * 16;
     let last = GPU_UNLIT_LAST[slot];
+    if total == 1 && last == binding && !indexed {
+        // The resident World and raster state are already live, so this
+        // meshlet only needs its fixed DMA, wait and draw words.
+        let end = c[GPU_RECORD_PUSH_USED];
+        if end > c[GPU_RECORD_PUSH_CAPACITY] || !gpu_record_command_room(c, 6, 6) {
+            return false;
+        }
+        let entries = gpu_unlit_array(bank, bank[BANK_DIRECTORY_OFFSET] + first * 2);
+        let mode = if binding & BANK_VERTICAL == 0 {
+            2u16
+        } else {
+            6u16
+        };
+        let packet: Buf<u16, 6> = Buf::new([entries[0u16], entries[1u16], 1, 0x4000, mode, 0x3000]);
+        let words = packet.as_array();
+        if !gpu_record_append_reserved(slot, words, 6, words, 0, end) {
+            return false;
+        }
+        c[GPU_RECORD_UI_CLEAN] = 0;
+        return true;
+    }
+    let key = BANK_KEYS + (id - 1) * 16;
     let previous = last & (BANK_VERTICAL - 1);
     let mut changes: u16 = 0;
     if last == 0 {
@@ -273,8 +325,28 @@ fn gpu_unlit_draw(slot: u16, bank: Array<u16>, binding: u16, first: u16, total: 
         }
         GPU_UNLIT_READY[ready] |= bit;
     }
-    let entries = gpu_unlit_array(bank, BANK_DIRECTORY + first * 2);
-    if !gpu_mesh_emit(slot, native, plan.as_array(), entries, total) {
+    let entries = gpu_unlit_array(bank, bank[BANK_DIRECTORY_OFFSET] + first * 2);
+    if indexed {
+        // Keep each DMA/WAIT/DRAW triple and its input page identical to the
+        // individual calls. All selected meshlets share the established binding.
+        let mut at = words;
+        let mut i: u16 = 0;
+        let mut code = code;
+        while i < total {
+            let entry = unsafe { indices.read(i as i16) } * 2;
+            code[at] = entries[entry];
+            code[at + 1] = entries[entry + 1];
+            code[at + 2] = 1;
+            code[at + 3] = 0x4000;
+            code[at + 4] = mode << 1;
+            code[at + 5] = 0x3000;
+            at += 6;
+            i += 1;
+        }
+        if !gpu_record_append_reserved(slot, code, at, code, 0, c[GPU_RECORD_PUSH_USED]) {
+            return false;
+        }
+    } else if !gpu_mesh_emit(slot, native, plan.as_array(), entries, total) {
         return false;
     }
     GPU_UNLIT_LAST[slot] = binding;
