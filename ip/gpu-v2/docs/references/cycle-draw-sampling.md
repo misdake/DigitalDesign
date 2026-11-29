@@ -28,6 +28,9 @@ The coordinate calendar alternates U/V on every allowed compute edge, even
 with no issue. Commit refusal and CE0 freeze it. An ACK on U does not release
 the V source loan until the following advancing V edge. The original V guard
 checks UV V, physical size, nearest flag and framebuffer-view flag.
+The cycle model evaluates coordinates only on U acceptance or V consumption.
+An idle source-Q descriptor may retain an unrelated LOD while the installed
+texture changes; those unused wires never update the coordinate store.
 
 POT coordinates use repeat wrapping after the signed half-texel subtraction.
 RTT400x240 uses the actual U25/V15 shift/add scale and clamps the negative edge

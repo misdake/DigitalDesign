@@ -65,6 +65,13 @@ The packer implements those nearest values using bounded head/low-bit
 corrections. The selected source-over rule is Q6 alpha; the generic framebuffer
 oracle's ideal alpha/255 is a separate numerical profile.
 
+SrcOver consumes straight RGB and effective alpha: `A*S + (1-A)*D`.
+Premultiplied input requires conversion to straight RGB before this operation;
+otherwise RGB is multiplied by alpha twice. The production modes are Replace
+and SrcOver. The premultiplied equation `S + (1-A)*D` and additive equation
+`D + A*S` require separate source/destination coefficients and are not encoded
+by the current native state.
+
 ## Alpha-qualified depth writes
 
 The production command GPU tests effective final alpha only for writing Z.

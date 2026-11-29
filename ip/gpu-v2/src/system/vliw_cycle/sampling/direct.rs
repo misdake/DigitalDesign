@@ -229,24 +229,28 @@ impl Direct {
             return Ok(());
         }
         let old_result = self.result_bank;
-        let result = axis(i, self.axis_u, physical);
-        if o.issue {
-            self.result_bank.set(0, 8, Bits::new(result.into(), 8));
-            self.result_bank
-                .set(16, 10, Bits::new((result >> 8).into(), 10));
-            self.source_guard = Some((
-                (i.uv >> 16) as u16,
-                physical,
-                i.filter == 0,
-                i.framebuffer,
-                i.clamp,
-                i.min_n,
-            ));
-        }
-        if self.valid & 2 != 0 {
-            self.result_bank.set(8, 8, Bits::new(result.into(), 8));
-            self.result_bank
-                .set(26, 10, Bits::new((result >> 8).into(), 10));
+        // The source-Q descriptor can be stale while idle. RTL commits an
+        // axis only on U acceptance or the following V consumption.
+        if o.issue || self.valid & 2 != 0 {
+            let result = axis(i, self.axis_u, physical);
+            if o.issue {
+                self.result_bank.set(0, 8, Bits::new(result.into(), 8));
+                self.result_bank
+                    .set(16, 10, Bits::new((result >> 8).into(), 10));
+                self.source_guard = Some((
+                    (i.uv >> 16) as u16,
+                    physical,
+                    i.filter == 0,
+                    i.framebuffer,
+                    i.clamp,
+                    i.min_n,
+                ));
+            }
+            if self.valid & 2 != 0 {
+                self.result_bank.set(8, 8, Bits::new(result.into(), 8));
+                self.result_bank
+                    .set(26, 10, Bits::new((result >> 8).into(), 10));
+            }
         }
         let next = |p: u8| if p == 5 { 0 } else { p + 1 };
         if o.issue {

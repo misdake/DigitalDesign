@@ -17,6 +17,36 @@ struct Edge {
     i: Input,
     o: Output,
 }
+
+#[test]
+fn idle_source_descriptor_does_not_evaluate_unconsumed_atlas_coordinates() {
+    let mut direct = Direct::native();
+    let result = direct.result_bank;
+    // A previous triangle's LOD may be below the newly selected atlas's
+    // minimum level. Neither axis belongs to a sample in these idle cycles.
+    for cycle in 0..16 {
+        direct
+            .clock(Input {
+                ce: true,
+                commit_allow: true,
+                valid: false,
+                uv: 359487662,
+                mask: 10,
+                lod: if cycle & 1 == 0 { 56 } else { 64 },
+                max_n: 8,
+                min_n: 2,
+                mip: true,
+                filter: 2,
+                clamp: true,
+                out_ready: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(direct.result_bank, result);
+        assert_eq!((direct.valid, direct.occupied, direct.completed), (0, 0, 0));
+    }
+}
+
 fn request(n: usize) -> Input {
     let view = n % 7 == 6;
     let mut i = Input {
