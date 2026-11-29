@@ -1,6 +1,64 @@
 //! Actual core/FPU/cache/arbiter/SystemControl against native SDRAM edges.
 use cpu_v3::{device_send, halt, load, load_immediate16, store};
 use cpu_v3_tang_nano_20k::system_emu::CpuV3SystemEmu;
+
+#[test]
+fn resumes_native_at_nonzero_instruction_boundary() {
+    use cpu_v3::{fpu_aux, write_data_segment_page, FpuAuxKind, FpuAuxSubop};
+    use cpu_v3_tang_nano_20k::system_sim::{CpuV3SystemSim, VBlankMode};
+    let mut code = Vec::new();
+    code.extend(load_immediate16(2, 4));
+    code.push(write_data_segment_page(1, 2));
+    code.extend(load_immediate16(1, 0x4000));
+    code.extend(load_immediate16(3, 0x4010));
+    code.extend(load_immediate16(0, 42));
+    code.push(store(0, 1, 0));
+    code.extend(fpu_aux(
+        FpuAuxKind::IntegerRegister,
+        1,
+        0,
+        1,
+        FpuAuxSubop::Fld,
+        0,
+    ));
+    let resume = code.len() as u16;
+    code.extend(fpu_aux(
+        FpuAuxKind::IntegerRegister,
+        3,
+        1,
+        0,
+        FpuAuxSubop::Fst,
+        0,
+    ));
+    code.push(load(0, 3, 0));
+    code.push(halt());
+
+    let mut sim = CpuV3SystemSim::new(VBlankMode::Manual);
+    sim.cpu_mut().load_program(0, &code).unwrap();
+    for _ in 0..20 {
+        if sim.cpu().pc() == resume {
+            break;
+        }
+        sim.step().unwrap();
+    }
+    assert_eq!(sim.cpu().pc(), resume);
+    assert_eq!(sim.cpu().physical_memory_slice()[0x10000], 42);
+    assert_eq!(sim.cpu().fpu_registers()[1], 42);
+    let mut native = CpuV3SystemEmu::from_instruction_sim(sim).unwrap();
+    assert_eq!(native.core().program_counter(), resume);
+    assert_eq!(native.core().architectural_f_registers()[1], 42);
+    for _ in 0..15_000 {
+        let out = native.step().unwrap();
+        assert!(!out.fault);
+        if out.halted {
+            assert_eq!(out.halt_signal, 42);
+            assert_eq!(native.inspect_cpu_words(0x10010, 2).unwrap(), [42, 0]);
+            return;
+        }
+    }
+    panic!("native instruction checkpoint did not retire HALT");
+}
+
 #[test]
 fn fpu_store_remains_dirty_until_explicit_ordered_clean() {
     for clean in [false, true] {

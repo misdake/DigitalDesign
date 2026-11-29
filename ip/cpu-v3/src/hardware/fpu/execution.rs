@@ -156,6 +156,14 @@ impl CpuV3FpuState {
         self.acc
     }
 
+    pub(crate) fn load_architectural_state(&mut self, registers: &[i32; 64], acc: i64) {
+        for (i, register) in registers.iter().enumerate() {
+            self.rf.mirror_a[i] = *register as u32;
+            self.rf.mirror_b[i] = *register as u32;
+        }
+        self.acc = acc;
+    }
+
     fn decoded(&self, input: &CpuV3FpuInputValue) -> Decoded {
         let word0 = self.frontend.word0_raw;
         let word1 = self.frontend.word1_raw;

@@ -231,6 +231,15 @@ impl CpuV3Sim {
         self.devices[usize::from(device)] = Some(handler);
     }
 
+    pub fn take_device(&mut self, device: u8) -> Option<Box<dyn Device>> {
+        self.devices.get_mut(usize::from(device))?.take()
+    }
+
+    /// A split instruction or boot window cannot be transferred to SDRAM fetch.
+    pub fn can_resume_on_native_core(&self) -> bool {
+        !self.halted && self.prefix.is_none() && self.boot_window.is_none()
+    }
+
     /// Accesses an attached device model, e.g. for test assertions.
     pub fn device<T: 'static>(&self, device: u8) -> Option<&T> {
         self.devices

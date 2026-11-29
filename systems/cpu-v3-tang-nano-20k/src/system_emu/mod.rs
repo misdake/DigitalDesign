@@ -282,6 +282,48 @@ impl CpuV3SystemEmu {
         machine.attach_device(7, Box::<crate::ObservationDevice>::default());
         Ok(machine)
     }
+
+    /// Transfer a quiescent instruction boundary and the functional devices.
+    /// Native caches, fetch queues and the SDRAM controller start cold.
+    pub fn from_instruction_sim(
+        mut sim: crate::system_sim::CpuV3SystemSim,
+    ) -> Result<Self, String> {
+        if sim.gpu().busy() || sim.waiting_for_vblank() || sim.blocked_on_vblank() {
+            return Err("instruction checkpoint has pending GPU or display work".into());
+        }
+        let control = sim
+            .cpu()
+            .device::<crate::boot::SystemControlDevice>(0)
+            .ok_or("instruction checkpoint is missing system control")?;
+        if control.active_watch().is_some() {
+            return Err("instruction checkpoint has an active system watch".into());
+        }
+        let timing = control.elapsed_snapshot();
+        let led = control.led;
+        let core = CpuV3CoreState::from_instruction_sim(sim.cpu())
+            .ok_or("instruction checkpoint is outside a resumable CPU boundary")?;
+        let mut machine = Self::with_initial_code_segment(
+            sim.cpu().physical_memory_slice().to_vec(),
+            sim.cpu().code_segment(),
+        );
+        machine.vblank_mode = sim.vblank_mode();
+        for device in 1..8 {
+            if let Some(handler) = sim.cpu_mut().take_device(device) {
+                machine.attach_device(device, handler);
+            }
+        }
+        for _ in 0..2 {
+            machine
+                .step()
+                .map_err(|error| format!("native checkpoint reset: {error:?}"))?;
+        }
+        *machine.core_state.borrow_mut() = core;
+        machine
+            .system_state
+            .borrow_mut()
+            .restore_functional_clock(timing, led);
+        Ok(machine)
+    }
     pub fn attach_device(&mut self, index: u8, device: Box<dyn Device>) {
         assert!(
             index > 0 && index < 8,

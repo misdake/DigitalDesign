@@ -43,6 +43,14 @@ impl SystemControlDevice {
             .then_some((self.watch_device, self.watch_channel, self.watch_expected))
     }
 
+    pub(crate) fn elapsed_snapshot(&self) -> (u16, u16, u16) {
+        (
+            self.milliseconds.get(),
+            self.microsecond_remainder.get(),
+            self.microseconds.get(),
+        )
+    }
+
     pub fn observe_watch(&mut self, value: u16) {
         if self.watch_active && value != self.watch_expected {
             self.watch_active = false;

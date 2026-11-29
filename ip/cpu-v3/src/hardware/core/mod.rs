@@ -418,6 +418,22 @@ impl CpuV3CoreState {
         }
     }
 
+    /// Install an interpreter instruction boundary, with an empty pipeline.
+    pub fn from_instruction_sim(sim: &crate::CpuV3Sim) -> Option<Self> {
+        if !sim.can_resume_on_native_core() {
+            return None;
+        }
+        let mut core = Self::with_initial_code_segment(sim.code_segment());
+        core.pc = sim.pc();
+        core.registers = *sim.registers();
+        core.data_segments = sim.data_segments();
+        core.pending_test = sim.pending_test();
+        core.retired_words = sim.retired_words() as u32;
+        core.fpu
+            .load_architectural_state(sim.fpu_registers(), sim.fpu_accumulator());
+        Some(core)
+    }
+
     /// Read-only architectural view for the system harness: the 16 GPRs, the 64
     /// FPU registers, the shared accumulator, the PC and the segment registers.
     /// Used to compare the cycle model against the naive `CpuV3Sim` directly

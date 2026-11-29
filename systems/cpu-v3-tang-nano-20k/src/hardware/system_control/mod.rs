@@ -135,6 +135,13 @@ impl Default for SystemControlDeviceState {
 }
 
 impl SystemControlDeviceState {
+    pub(crate) fn restore_functional_clock(&mut self, timing: (u16, u16, u16), led: Option<u16>) {
+        self.milliseconds = timing.0;
+        self.millisecond_divider = timing.1 * 54;
+        self.microseconds = timing.2;
+        self.leds = led.unwrap_or_default() as u8;
+    }
+
     pub(crate) fn read_channel(&self, channel: u8) -> u16 {
         match channel {
             SYSTEM_CONTROL_CHANNEL_UART => u16::from(self.uart_busy),
