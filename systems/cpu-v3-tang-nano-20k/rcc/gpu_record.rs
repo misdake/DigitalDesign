@@ -11,8 +11,21 @@ use gpu_arena::*;
 static GPU_CB_RECORDS: Buf<u16, 320> = Buf::new([0; 320]);
 // The logical 256-word span stays line-aligned independently of static layout.
 static GPU_NATIVE_SCRATCH: Buf<u16, 271> = Buf::new([0; 271]);
+// The ordinary scratch accessor invalidates the template's fixed words.
+static GPU_NATIVE_TEMPLATE_READY: Buf<u16, 1> = Buf::new([0; 1]);
+// Ready also proves the World coefficients of the current synchronous batch.
+const GPU_NATIVE_TEMPLATE_WORLD: u16 = 2;
+// Position rows are staged, but the first draw must still publish a World.
+const GPU_NATIVE_TEMPLATE_POSITION: u16 = 3;
+// Used only from reservation through commit of a synchronous template draw.
+static GPU_DRAW_FACT_WORK: Buf<u16, 10> = Buf::new([0; 10]);
 // Allocation facts survive descriptor Drop and execution until this CB resets.
 static GPU_CB_RESOURCE_FACTS: Buf<u16, 512> = Buf::new([0; 512]);
+// Each entry is an index plus one. Validate against the live record on every hit.
+static GPU_DRAW_READ_HINTS: Buf<u16, 128> = Buf::new([0; 128]);
+// Last validated mesh and texture extents for each ordinary recording.
+// Draw facts only grow between configuration and reset.
+static GPU_DRAW_READ_PAIR: Buf<u16, 8> = Buf::new([0; 8]);
 // Never reset with a context: copied binding locations cannot regain an epoch.
 static GPU_RECORD_GENERATION: Buf<u16, 2> = Buf::new([0; 2]);
 // Per-CB owned table and the first not-yet-linked dynamic command (32-bit units).
@@ -54,6 +67,7 @@ fn gpu_record_discard_list(slot: u16) {
 }
 
 fn gpu_native_scratch() -> Array<u16> {
+    GPU_NATIVE_TEMPLATE_READY[0u16] = 0;
     unsafe { Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array() }
 }
 
@@ -94,6 +108,15 @@ const GPU_RECORD_DEPTH_FACT: u16 = 28;
 const GPU_RECORD_TARGET_PROVEN: u16 = 1024;
 const GPU_RECORD_COPY_FACT: u16 = 104;
 const GPU_RECORD_FACT_LIMIT: u16 = 64;
+
+// Occupied first-sector buckets. Configure and reset clear all four words.
+const GPU_RECORD_FACT_BUCKETS: u16 = 144;
+
+#[inline]
+fn gpu_record_fact_bucket(first: u16) -> u16 {
+    (first >> 5) & 63
+}
+
 #[repr(u16)]
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum ResourceFactKind {
@@ -120,16 +143,21 @@ enum RecordPhase {
     Poisoned = 4,
 }
 
+// The caller has validated the slot. The two ordinary records have fixed offsets.
+#[inline]
 fn gpu_record_data(slot: u16) -> Array<u16> {
-    if slot == GPU_PREPARED_RECORD {
-        return unsafe { Ptr::from_addr(GPU_PREPARED_CONTEXT).as_u16_array() };
+    if slot == 0 {
+        return GPU_CB_RECORDS.as_array();
     }
-    unsafe {
-        GPU_CB_RECORDS
-            .as_ptr()
-            .add((slot * GPU_API_CB_WORDS) as i16)
-            .as_u16_array()
+    if slot == 1 {
+        return unsafe {
+            GPU_CB_RECORDS
+                .as_ptr()
+                .add(GPU_API_CB_WORDS as i16)
+                .as_u16_array()
+        };
     }
+    unsafe { Ptr::from_addr(GPU_PREPARED_CONTEXT).as_u16_array() }
 }
 fn gpu_record_generation_available() -> bool {
     GPU_RECORD_GENERATION[0u16] != 65535 || GPU_RECORD_GENERATION[1u16] != 65535
@@ -196,12 +224,18 @@ fn gpu_record_resource_room(
         }
         let mut found: u16 = 65535;
         let mut index: u16 = 0;
-        while index < existing_end {
-            if first == facts[index] && sectors == facts[index + 1] && kind == facts[index + 2] {
-                found = index >> 2;
-                break;
+        let bucket = gpu_record_fact_bucket(first);
+        let bit = 1u16 << (bucket & 15);
+        // A clear bit rules out a match. Set bits still require exact comparison.
+        if c[GPU_RECORD_FACT_BUCKETS + (bucket >> 4)] & bit != 0 {
+            while index < existing_end {
+                if first == facts[index] && sectors == facts[index + 1] && kind == facts[index + 2]
+                {
+                    found = index >> 2;
+                    break;
+                }
+                index += 4;
             }
-            index += 4;
         }
         index = 0;
         while index < at && found == 65535 {
@@ -226,22 +260,61 @@ fn gpu_record_resource_room(
 // No intervening fact mutation is permitted between reservation and commit.
 fn gpu_record_resource_commit(slot: u16, input: Array<u16>, count: u16, plan: Array<u16>) {
     let mut c = gpu_record_data(slot);
-    let mut facts = gpu_record_resource_facts(slot);
+    let facts = gpu_record_resource_facts(slot);
+    // Reservation resolved the whole batch; publish its count after the entries.
+    let mut used = c[GPU_RECORD_FACT_COUNT];
     let mut i: u16 = 0;
     while i < count {
-        let at = i * 4;
+        let source = input.as_ptr().add((i * 4) as i16);
         let found = plan[i];
-        if found == c[GPU_RECORD_FACT_COUNT] {
-            let mut j: u16 = 0;
-            while j < 4 {
-                facts[found * 4 + j] = input[at + j];
-                j += 1;
+        let target = facts.as_ptr().add((found * 4) as i16);
+        unsafe {
+            if found == used {
+                target.write(0, source.read(0));
+                target.write(1, source.read(1));
+                target.write(2, source.read(2));
+                target.write(3, source.read(3));
+                let bucket = gpu_record_fact_bucket(source.read(0));
+                c[GPU_RECORD_FACT_BUCKETS + (bucket >> 4)] |= 1u16 << (bucket & 15);
+                used += 1;
+            } else {
+                target.write(3, target.read(3) | source.read(3));
             }
-            c[GPU_RECORD_FACT_COUNT] += 1;
-        } else {
-            facts[found * 4 + 3] |= input[at + 3];
         }
         i += 1;
+    }
+    c[GPU_RECORD_FACT_COUNT] = used;
+}
+
+// A draw may skip reservation entirely when its read facts are already present.
+// Stale hints, hash collisions, and write-only facts take the ordinary path.
+fn gpu_record_has_draw_read(slot: u16, first: u16, count: u16, kind: u16) -> bool {
+    let key = gpu_record_draw_read_key(slot, first, kind);
+    let index = GPU_DRAW_READ_HINTS[key];
+    if index == 0 || index > gpu_record_data(slot)[GPU_RECORD_FACT_COUNT] {
+        return false;
+    }
+    let table = gpu_record_resource_facts(slot);
+    let word = (index - 1) * 4;
+    table[word] == first
+        && table[word + 1] == count
+        && table[word + 2] == kind
+        && table[word + 3] & GPU_FACT_READ != 0
+}
+
+#[inline]
+fn gpu_record_draw_read_key(slot: u16, first: u16, kind: u16) -> u16 {
+    slot * 64 + (((first >> 1) ^ (first >> 7) ^ (first >> 13) ^ (kind << 3)) & 63)
+}
+
+fn gpu_record_note_draw_read(slot: u16, facts: Array<u16>, plan: Array<u16>, count: u16) {
+    let mut index: u16 = 0;
+    while index < count {
+        let at = index * 4;
+        let first = facts[at];
+        let key = gpu_record_draw_read_key(slot, first, facts[at + 2]);
+        GPU_DRAW_READ_HINTS[key] = plan[index] + 1;
+        index += 1;
     }
 }
 fn gpu_record_init() {
@@ -284,6 +357,10 @@ fn gpu_record_configure(
     c[GPU_RECORD_COMMAND_CAPACITY] = command_sectors << 6;
     c[GPU_RECORD_PUSH_BASE] = push;
     c[GPU_RECORD_PUSH_CAPACITY] = push_sectors << 6;
+    if slot < 2 {
+        GPU_DRAW_READ_PAIR[slot * 4 + 1] = 0;
+        GPU_DRAW_READ_PAIR[slot * 4 + 3] = 0;
+    }
     true
 }
 fn gpu_record_command_room(c: Array<u16>, add: u16, tail: u16) -> bool {
@@ -402,8 +479,9 @@ fn gpu_record_append_reserved(
         }
     }
     let mut c = gpu_record_data(slot);
-    if !gpu_window_write_words(c[GPU_RECORD_PUSH_BASE], start, payload, push_words)
-        || !gpu_window_write_words(
+    if (push_words != 0
+        && !gpu_window_write_words(c[GPU_RECORD_PUSH_BASE], start, payload, push_words))
+        || !gpu_window_write_commands(
             c[GPU_RECORD_COMMAND_BASE],
             c[GPU_RECORD_COMMAND_USED],
             commands,
@@ -516,5 +594,7 @@ fn gpu_record_reset(slot: u16) -> bool {
     }
     c[GPU_CB_VIEW_WORD] = 0;
     c[GPU_CB_VIEW_BLOCKS] = 0;
+    GPU_DRAW_READ_PAIR[slot * 4 + 1] = 0;
+    GPU_DRAW_READ_PAIR[slot * 4 + 3] = 0;
     gpu_record_new_generation(c)
 }

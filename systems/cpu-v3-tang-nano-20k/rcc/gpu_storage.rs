@@ -96,6 +96,167 @@ fn gpu_window_write_words(sector: u16, word: u16, src: Array<u16>, count: u16) -
     gpu_storage_copy_owned(src, sector, word, count, false)
 }
 
+// A short command run uses only ordinary cache stores. Their physical
+// addresses latch before DSEG3 is restored, and submit publishes dirty lines.
+// Longer runs still use complete LCOPY lines when their alignment allows it.
+fn gpu_window_write_commands(sector: u16, word: u16, source: Array<u16>, count: u16) -> bool {
+    let src = source.as_ptr();
+    let address = src.addr();
+    if count == 0 {
+        return true;
+    }
+    if count >= 16
+        || count & 1 != 0
+        || address >= 0xc000
+        || count > 0xc000 - address
+        || word >> 6 > 65535 - sector
+    {
+        return gpu_window_write_words(sector, word, source, count);
+    }
+    let first = sector + (word >> 6);
+    let offset = ((first & 255) << 6) | (word & 63);
+    if count > 16384 - offset {
+        return gpu_window_write_words(sector, word, source, count);
+    }
+    let page = first >> 8;
+    let saved = read_dseg_page(3);
+    if saved != page {
+        unsafe {
+            write_dseg_page(3, page);
+        }
+        if read_dseg_page(3) != page {
+            unsafe {
+                write_dseg_page(3, saved);
+            }
+            return false;
+        }
+    }
+    let dst = Ptr::from_addr(0xc000 | offset);
+    let mut at: u16 = 0;
+    if count >= 8 {
+        vec4::export(vec4::import(src), dst);
+        at = 8;
+    }
+    while at < count {
+        unsafe {
+            let i = at as i16;
+            dst.write(i, src.read(i));
+            dst.write(i + 1, src.read(i + 1));
+        }
+        at += 2;
+    }
+    if saved != page {
+        unsafe {
+            write_dseg_page(3, saved);
+        }
+        return read_dseg_page(3) == saved;
+    }
+    true
+}
+
+// The caller reserves the complete draw, including its 0-, 2- or 8-word
+// World binding. Emit the six meshlet words into the mapped command buffer.
+fn gpu_window_write_world_meshlet(
+    sector: u16,
+    word: u16,
+    mut binding: Array<u16>,
+    prefix: u16,
+    entry: Array<u16>,
+) -> bool {
+    let first = sector + (word >> 6);
+    let offset = ((first & 255) << 6) | (word & 63);
+    let count = prefix + 6;
+    if count > 16384 - offset {
+        binding[prefix] = entry[0u16];
+        binding[prefix + 1] = entry[1u16];
+        binding[prefix + 2] = 1;
+        binding[prefix + 3] = 0x4000;
+        binding[prefix + 4] = 2;
+        binding[prefix + 5] = 0x3000;
+        return gpu_window_write_commands(sector, word, binding, count);
+    }
+    let page = first >> 8;
+    let saved = read_dseg_page(3);
+    if saved != page {
+        unsafe { write_dseg_page(3, page) };
+        if read_dseg_page(3) != page {
+            unsafe { write_dseg_page(3, saved) };
+            return false;
+        }
+    }
+    let dst = Ptr::from_addr(0xc000 | offset);
+    if prefix == 8 {
+        vec4::export(vec4::import(binding.as_ptr()), dst);
+    } else if prefix == 2 {
+        unsafe {
+            dst.write(0, binding[0u16]);
+            dst.write(1, binding[1u16]);
+        }
+    }
+    let body = dst.add(prefix as i16);
+    unsafe {
+        body.write(0, entry[0u16]);
+        body.write(1, entry[1u16]);
+        body.write(2, 1);
+        body.write(3, 0x4000);
+        body.write(4, 2);
+        body.write(5, 0x3000);
+    }
+    if saved != page {
+        unsafe { write_dseg_page(3, saved) };
+        return read_dseg_page(3) == saved;
+    }
+    true
+}
+
+// The recorder reserves a complete World sector inside its validated push
+// extent. The World packet starts on a cache-line boundary in native scratch.
+fn gpu_window_write_world(first: u16, src: Ptr) -> bool {
+    let page = first >> 8;
+    let saved = read_dseg_page(3);
+    dcache_wait();
+    if saved != page {
+        unsafe {
+            write_dseg_page(3, page);
+        }
+        if read_dseg_page(3) != page {
+            unsafe {
+                write_dseg_page(3, saved);
+            }
+            return false;
+        }
+    }
+    let dst = Ptr::from_addr(0xc000 | ((first & 255) << 6));
+    // Prepare the next operands while the current line is in flight.
+    // Each DWAIT still observes its own copy's completion and error.
+    unsafe {
+        dcache_line_copy(src, dst);
+        let line_source = src.add(16);
+        let line_target = dst.add(16);
+        dcache_wait();
+        dcache_line_copy(line_source, line_target);
+        let line_source = src.add(32);
+        let line_target = dst.add(32);
+        dcache_wait();
+        dcache_line_copy(line_source, line_target);
+        let line_source = src.add(48);
+        let line_target = dst.add(48);
+        dcache_wait();
+        dcache_line_copy(line_source, line_target);
+    }
+    // LCOPY captures both physical line addresses on acceptance.
+    let restored = if saved != page {
+        unsafe {
+            write_dseg_page(3, saved);
+        }
+        read_dseg_page(3) == saved
+    } else {
+        true
+    };
+    dcache_wait();
+    restored
+}
+
 // Complete, disjoint lines within two physical pages. Neither pointer escapes.
 fn gpu_window_copy_lines(
     source: u16,

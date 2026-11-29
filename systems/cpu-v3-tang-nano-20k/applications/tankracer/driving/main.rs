@@ -5,7 +5,8 @@
     frame = 5,
     world = 2,
     parents = 4,
-    vehicle = 3
+    vehicle = 3,
+    render = 6
 )]
 use crate::dsl_rt::*;
 mod gpu_api;

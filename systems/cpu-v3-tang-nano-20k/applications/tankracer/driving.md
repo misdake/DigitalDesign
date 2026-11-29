@@ -1450,3 +1450,56 @@ line pool's quantization intervals. When a published batch retains ordinary
 display positions, only those positions in the expected image are taken from
 the before snapshot. Reused slots, pool markers, aliases and all other world
 fields keep the canonical comparison.
+
+## Combined recorded race check
+
+Run the CPU instruction simulator and functional GPU/Display through a short recorded
+race clip in the same booted application. The first capture restores the world
+once. Subsequent records supply elapsed time, player keys and opponent decisions.
+The CPU advances the world and passes the resulting player body pose to the
+renderer. The map camera follows the recording. This check uses an unlit body
+mesh from the captured vehicle and verifies GPU submission, presentation and clean
+exit for every update.
+
+`check_game_flow.py --reference REFERENCE_CARGO_TOML --recording RECORDING.trr2.gz --output target/tankracer-flow`
+starts with ticks 385–411 of the ENGLAND recording. Adjust `--start` and
+`--count` to use another uninterrupted racing span. The exporter rejects
+segments that need AI visibility transitions or far-route refresh decisions.
+
+### Combined memory layout
+
+The board boots the application image at Flash byte `0x100000`. Up to 7 MiB of
+Flash is available for the image. Treat its COPY records and the SDRAM ranges
+they target as separate budgets. ZERO records reserve SDRAM for working data.
+The display planes, GPU driver arenas, and UI retain their board allocations.
+
+| SDRAM range (end exclusive) | Use |
+| --- | --- |
+| `0x000000–0x010000` | Resident CPU data, heap, and stack in DSEG0/1 |
+| `0x040000–0x100000` | CSEG2–7, six 128 KiB instruction windows |
+| `0x100000–0x400000` | Render working buffers, native dynamic assets, and live render output |
+| `0x400000–0x4e0000` | Color and depth planes, and the first GPU driver arena |
+| `0x4e0000–0x7df800` | Static map assets, physics tables, and physics working banks |
+| `0x7df800–0x800000` | UI pages and the second GPU driver arena |
+
+The combined ENGLAND test image uses about 3.05 MiB of Flash. The link map leaves
+2,711,552 consecutive bytes in the low asset bank and 50,048 bytes of gaps in
+the high bank. Physics takes 416 KiB of external working banks including the
+32 KiB mesh replay bank in the low region. The renderer reserves another 392
+KiB there for range selection and prepared static draws. The selection
+page also holds a 12 KiB renderer heap for object metadata and command
+lists. The renderer selects that heap while its page is mapped in DSEG2.
+The 2 KiB physics heap stays in DSEG0/1 with its stack. DSEG3 remains the
+short window used by asset reads.
+
+The complete dynamic rendering replay would add 3,427,530 decoded bytes,
+including 1,002,204 bytes of baked poses, effect geometry and frame indexes.
+For live play, retain 2,425,326 bytes of native meshes, materials and effect
+textures. Cars and effects publish their poses and animation state from the
+current game update. In a capacity image, all 58 retained resources fit
+using the native 128-byte mesh and 256-byte texture alignments. A page-aligned
+128 KiB live output region fits at `0x170000–0x190000`, followed by the
+assets. The resulting image uses about 5.37 MiB of Flash and leaves 127 KiB
+contiguous in the low bank. Holding 64 KiB for growth leaves 63 KiB there
+plus the separate high-bank gaps. Validate live command and buffer peaks
+when the renderer draws all cars and effects.

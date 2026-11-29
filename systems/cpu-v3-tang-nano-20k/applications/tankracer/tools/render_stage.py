@@ -7,9 +7,16 @@ import struct
 TABLES = ('MAP_RANGE_SELECT_INDEX', 'MAP_CLUSTERS', 'MAP_RING_CHUNKS',
           'MAP_RING_SEGMENTS', 'MAP_ROUTE_LOCATION_CELLS', 'MAP_ROUTE_LOCATION_LISTS',
           'MAP_MATERIALS', 'MAP_PVS_QUADRANT', 'MAP_ALPHA_PITCH_THRESHOLDS')
+SCRATCH = ('groups', 'mask', 'axes', 'chunks', 'pvs', 'ranges')
 
 
-def prepare(assets, source, hybrid, incremental, groups, units):
+def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, heap_words=0):
+    if (scratch or heap_words) and not hybrid:
+        raise ValueError('banked render scratch requires the hybrid render stage')
+    scratch = scratch or {}
+    if set(scratch) - set(SCRATCH) or any(words < 0 for words in scratch.values()):
+        raise ValueError('invalid render scratch layout')
+    scratch_layout = {}
     words = []
     getters = []
     tables = {}
@@ -43,6 +50,14 @@ def prepare(assets, source, hybrid, incremental, groups, units):
         cache_words = groups * 7 if incremental else 0
         ranges = prefix + cache_words
         end = ranges + units * 5
+        for name in SCRATCH:
+            size = scratch.get(name, 0)
+            if size:
+                end = (end + 15) & ~15
+                scratch_layout[name] = dict(first_word=end, words=size)
+                end += size
+        heap_base = (end + 63) & ~63 if heap_words else 0
+        end = heap_base + heap_words if heap_words else end
         if end > 16384:
             raise ValueError(f'static selection page needs {end * 2} bytes; limit is 32768')
         assets.bytes('MAP_STAGE_METADATA', struct.pack(f'<{len(words)}H', *words))
@@ -51,6 +66,10 @@ def prepare(assets, source, hybrid, incremental, groups, units):
                       ranges_bytes=units * 10, used_bytes=end * 2,
                       spare_bytes=32768-end * 2, tables=tables,
                       metadata_file='map_stage_metadata.bin')
+        if scratch_layout:
+            layout['scratch'] = scratch_layout
+        if heap_words:
+            layout['heap'] = dict(first_word=heap_base, words=heap_words)
         module = f'''//! CPU-owned selection data. The caller restores DSEG2 at each phase boundary.
 use crate::dsl_rt::*;
 mod boot_resources;
@@ -63,10 +82,13 @@ use gpu_window::gpu_window_asset_read;
 const STORAGE:StaticBuffer=StaticBuffer::new(32768,32768);
 pub fn begin()->u16 {{
     let saved=read_dseg_page(2);
-    unsafe {{write_dseg_page(2,STORAGE.first_sector()>>8);}}
+    let page=STORAGE.first_sector()>>8;
+    if saved!=page {{unsafe {{write_dseg_page(2,page);}}}}
     saved
 }}
-pub fn end(saved:u16) {{unsafe {{write_dseg_page(2,saved);}}}}
+pub fn end(saved:u16) {{
+    if read_dseg_page(2)!=saved {{unsafe {{write_dseg_page(2,saved);}}}}
+}}
 pub fn init() {{
     let saved=begin();
     if !gpu_window_asset_read(unsafe {{Ptr::from_addr(32768).as_u16_array()}},
@@ -78,6 +100,16 @@ pub fn visible()->Ptr {{Ptr::from_addr({32768+prefix+groups})}}
 pub fn fringe()->Ptr {{Ptr::from_addr({32768+prefix+groups*2})}}
 pub fn ranges()->Ptr {{Ptr::from_addr({32768+ranges})}}
 '''
+    module += f'pub const HEAP_BASE:u16={32768 + heap_base if heap_words else 0};\n'
+    module += f'pub const HEAP_WORDS:u16={heap_words};\n'
+    for name in SCRATCH:
+        row = scratch_layout.get(name)
+        address = 32768 + row['first_word'] if row else 0
+        module += f'pub fn {name}_scratch()->Ptr {{Ptr::from_addr({address})}}\n'
+    if scratch_layout or heap_words:
+        module += 'pub fn borrow_scratch()->u16 {begin()}\npub fn release_scratch(saved:u16) {end(saved);}\n'
+    else:
+        module += 'pub fn borrow_scratch()->u16 {0}\npub fn release_scratch(saved:u16) {}\n'
     (assets.output / 'map_stage.rs').write_text(module)
     return source + ''.join(getters), layout
 

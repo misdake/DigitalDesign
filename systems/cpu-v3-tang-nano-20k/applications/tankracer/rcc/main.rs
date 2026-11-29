@@ -1,20 +1,28 @@
 //! Static-map playback through the ordinary application and Display path.
 use crate::dsl_rt::*;
 mod boot_resources;
+mod dynamic;
 mod gpu_api;
 mod gpu_board;
 mod playback;
 mod prepared_map;
 mod range_map;
-mod unlit_world;
 mod world;
 use boot_resources::*;
 use gpu_api::*;
 use gpu_board::*;
 use playback::Playback;
-use unlit_world::UnlitWorld;
+use world::World;
 
 fn main() {
+    if DYNAMIC_ENABLED != 0 {
+        if MAP_PVS_UNITS != 0 {
+            dynamic::run_prepared_units();
+        } else {
+            dynamic::run();
+        }
+        return;
+    }
     if TANKRACER_PREPARED != 0 {
         if RANGE_LIMIT != 0 {
             range_map::run();
@@ -31,7 +39,7 @@ fn main() {
     let depth = board_depth();
     let mut display = Display::open();
     let mut last_present = display.frame_index();
-    let mut world = UnlitWorld::new();
+    let mut world = World::new();
     let mut playback = Playback::new();
     world.record(
         &mut commands,

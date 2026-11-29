@@ -1,0 +1,77 @@
+{
+  "format": "tankracer.playback-example.v2",
+  "temporary": true,
+  "recording_sha256": "e5e80de123ecf51cd3866585521cee27d5080fff8fa0ab7c022e4ac6a2f04d55",
+  "frames_per_second": 30,
+  "examples": [
+    {
+      "name": "Static map and vehicles",
+      "camera": "cameras-replay.json.gz",
+      "dynamic": "vehicles.zip",
+      "frame_count": 1800,
+      "duration_ms": 60000
+    },
+    {
+      "name": "Dynamic effects",
+      "camera": "cameras-effects.json.gz",
+      "dynamic": "dynamic-scene.zip",
+      "frame_count": 300,
+      "duration_ms": 10000,
+      "clips": [
+        {
+          "name": "Explosion and smoke",
+          "first": 0,
+          "frames": 60,
+          "source_first": 232,
+          "source_sequence": 483
+        },
+        {
+          "name": "Boost cross and flame",
+          "first": 60,
+          "frames": 60,
+          "source_first": 560,
+          "source_sequence": 1166
+        },
+        {
+          "name": "Pickup and animated shield",
+          "first": 120,
+          "frames": 60,
+          "source_first": 632,
+          "source_sequence": 1316
+        },
+        {
+          "name": "Shockwave and battle smoke",
+          "first": 180,
+          "frames": 60,
+          "source_first": 1352,
+          "source_sequence": 2816
+        },
+        {
+          "name": "Large explosion",
+          "first": 240,
+          "frames": 60,
+          "source_first": 1420,
+          "source_sequence": 2958
+        }
+      ]
+    }
+  ],
+  "files": {
+    "cameras-replay.json.gz": {
+      "bytes": 60884,
+      "sha256": "b7ca47314b6a1617fafd8a3f91543ef657b05e736ce69fdc680d14e9aaf55dd0"
+    },
+    "cameras-effects.json.gz": {
+      "bytes": 12943,
+      "sha256": "feb8c9953ff2ca189bf9eecc5c1ec7f79c0f3871ddde16d9496a17da4688c37b"
+    },
+    "vehicles.zip": {
+      "bytes": 632595,
+      "sha256": "3632b4ee5395c911f28ac00deb23e1886f516a29cd9b39386f0f3d815a6c6f36"
+    },
+    "dynamic-scene.zip": {
+      "bytes": 785160,
+      "sha256": "ba21b56762466f2ec6e7e6184268c5500e757ac844ac9db2608d3e0e6a8f5c71"
+    }
+  }
+}

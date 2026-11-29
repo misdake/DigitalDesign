@@ -122,15 +122,11 @@ def fragment_rows(snapshot, out, catalog, pickup_ids):
     return result
 
 
-def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
-    frame = json.loads(path.read_text())
-    before, after = frame['before'], frame['after_world']
-    if frame['version'] != 1 or before['frame'] + 1 != after['frame']:
-        raise ValueError('expected one verified race update')
+def frame_inputs(frame):
+    before = frame['before']
     cars = before['vehicles']
     if [car['slot'] for car in cars] != [0, 2, 3, 4, 5, 6, 7, 8]:
         raise ValueError('expected eight cars in racer slot order')
-    by_id = {car['id']: i for i, car in enumerate(cars)}
     tanks = {e['id']: e for e in frame['trace'] if e['event'] == 'tank'}
     paths = {e['id']: e for e in frame['trace'] if e['event'] == 'opponent-path'}
     decisions = {e['id']: e for e in frame['trace'] if e['event'] == 'opponent-after-decisions'}
@@ -139,22 +135,7 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
     if any(e.get('shared', False) and e.get('phase') in ('opponent-visibility', 'opponent-decisions', 'opponent-tail', 'global-opponents')
            for e in frame['trace']):
         raise ValueError('recorded AI random draws require ordered replay inputs')
-    scene = read_words(path.with_name('recorded-frame-scene.bin'))
-    if scene[3] < 240 or scene[3] != before['scenery'][3]:
-        raise ValueError('inconsistent recorded scene rows')
-    bind_weapon_classes(scene, context_file)
-    metadata = read_words(path.with_name('recorded-frame-identity.bin'))
-    remap_owners(metadata, 0, len(metadata), by_id)
-    write(out / 'identity.bin', metadata)
-    for name in ('live', 'lifetime'):
-        data = path.with_name(f'recorded-frame-{name}.bin').read_bytes()
-        (out / ('scenery.bin' if name == 'live' else 'lifetime.bin')).write_bytes(data)
-
-    race = words([before['rng']]) + before['noise'] + words(before['camera'][1])
-    race.extend([0] * (32 - len(race)))
-    meshes = []
     commands = []
-    profiles = []
     for car in cars:
         ident = car['id']
         opponent = paths.get(ident)
@@ -170,6 +151,52 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
             raise ValueError('recorded far route refresh requires a replay decision')
         commands.extend([int(far) | (int(current['visible']) << 1), 0])
         commands.extend(words(current['input'] + following['input']))
+    control = [0] * 30
+    control[0], control[2], control[3], control[26] = frame['raw_dt'], 1, 1, before['frame'] + 1
+    control[27] = 257
+    control[29] = (2 << 16) | (frame['input_bits'] & 511)
+    return words(control), commands, words(before['camera'][0] + before['camera'][2])
+
+
+def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
+    frame = json.loads(path.read_text())
+    before, after = frame['before'], frame['after_world']
+    if frame['version'] != 1 or before['frame'] + 1 != after['frame']:
+        raise ValueError('expected a verified race boundary')
+    cars = before['vehicles']
+    by_id = {car['id']: i for i, car in enumerate(cars)}
+    clip = [frame, *frame.get('continuation', [])]
+    if not 1 <= len(clip) <= 96 or (len(clip) > 1 and spark_replay is not None):
+        raise ValueError('expected up to 96 race updates or a single spark qualification update')
+    controls, commands, views = [], [], []
+    for offset, tick in enumerate(clip):
+        if (tick['sequence'] != frame['sequence'] + offset
+                or tick['before']['frame'] != before['frame'] + offset
+                or [car['id'] for car in tick['before']['vehicles']] != list(by_id)):
+            raise ValueError('recorded race inputs must be contiguous with stable racer identities')
+        try:
+            control, decision, view = frame_inputs(tick)
+        except ValueError as error:
+            raise ValueError(f'frame {tick["sequence"]}: {error}') from error
+        controls.extend(control)
+        commands.extend(decision)
+        views.extend(view)
+    scene = read_words(path.with_name('recorded-frame-scene.bin'))
+    if scene[3] < 240 or scene[3] != before['scenery'][3]:
+        raise ValueError('inconsistent recorded scene rows')
+    bind_weapon_classes(scene, context_file)
+    metadata = read_words(path.with_name('recorded-frame-identity.bin'))
+    remap_owners(metadata, 0, len(metadata), by_id)
+    write(out / 'identity.bin', metadata)
+    for name in ('live', 'lifetime'):
+        data = path.with_name(f'recorded-frame-{name}.bin').read_bytes()
+        (out / ('scenery.bin' if name == 'live' else 'lifetime.bin')).write_bytes(data)
+
+    race = words([before['rng']]) + before['noise'] + words(before['camera'][1])
+    race.extend([0] * (32 - len(race)))
+    meshes = []
+    profiles = []
+    for car in cars:
         collision = car['collision']
         row = words(car['core']) + car['metadata'] + car['input_state']
         row += words([car['entity']]) + [car['slot'], int(car['player']), int(car['visible'])]
@@ -201,10 +228,6 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
         if len(profile) != 695:
             raise ValueError('unexpected recorded physics profile size')
         profiles += profile + [0] * 9
-    control = [0] * 30
-    control[0], control[2], control[3], control[26] = frame['raw_dt'], 1, 1, after['frame']
-    control[27] = 257
-    control[29] = (2 << 16) | (frame['input_bits'] & 511)
     write(out / 'recorded-race.bin', race)
     write(out / 'recorded-commands.bin', commands)
     write(out / 'recorded-profiles.bin', profiles)
@@ -222,7 +245,7 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
     if projectile is None or explosion is None or len(projectile) != 61 or len(explosion) != 44:
         raise ValueError('re-export this frame to capture its projectile and explosion parameters')
     write(out / 'recorded-weapon-params.bin', projectile + explosion)
-    write(out / 'frames-0.bin', words(control))
+    write(out / 'frames-0.bin', controls)
     write(out / 'recorded-scene.bin', scene)
     write(out / 'complete-initial-0.bin', before['effect_pool'])
     write(out / 'prefix-initial-0.bin', cars[0]['prefix'] + cars[1]['prefix'] + before['prefix_shared'])
@@ -234,7 +257,7 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
     player_after, weapon_start_after = player_rows(after, by_id)
     write(out / 'recorded-weapons-after.bin', [player_after[1]] + player_after[weapon_start_after:])
     write(out / 'clock-0.bin', before['clock'])
-    write(out / 'world-view-0.bin', words(before['camera'][0] + before['camera'][2]))
+    write(out / 'world-view-0.bin', views)
     bindings = read_words(out / 'player-pickup-bindings.bin')
     write(out / 'recorded-fragments.bin', fragment_rows(before, out, catalog, bindings[::26]))
     write(out / 'recorded-fragments-after.bin', fragment_rows(after, out, catalog, bindings[::26]))
@@ -247,6 +270,6 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None):
     case[0] = 8
     case[7:16] = [0, 65535, 1, 2, 3, 4, 5, 6, 7]
     case[16:18] = before['scenery'][13:15]
-    case[20:24] = [1, 1, 0, 65535]
+    case[20:24] = [len(clip), 1, 0, 65535]
     write(out / 'cases.bin', case)
     return frame

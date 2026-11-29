@@ -1,0 +1,76 @@
+//! Selected appearance for the 20K straight-alpha rendering path.
+//! Finished light tiles include source gradients and animated color samples.
+//! The first three constants configure runtime state. The remaining values
+//! record inputs for the offline light bake. Fixed-point values use Q16.16.
+use crate::dsl_rt::*;
+mod gpu_api;
+use gpu_api::*;
+
+pub const EFFECT_BLEND: BlendMode = BlendMode::SrcOver;
+pub const EFFECT_DEPTH: DepthFunc = DepthFunc::LessEqual;
+pub const EFFECT_DEPTH_WRITE: bool = false;
+pub const SCREEN_FLASH: bool = false;
+
+// RGB is supplied by the original animated shield state.
+pub const SHIELD_GAIN: fix32 = fix!(2.8);
+pub const SHIELD_WHITE_CORE: fix32 = fix!(0);
+pub const SHIELD_TINT_R: fix32 = fix!(1);
+pub const SHIELD_TINT_G: fix32 = fix!(1);
+pub const SHIELD_TINT_B: fix32 = fix!(1);
+pub const SHIELD_ALPHA_CAP: fix32 = fix!(0.5333333333333333);
+
+// Pickup wave and ray share the same selected material settings.
+pub const PICKUP_GAIN: fix32 = fix!(2.15);
+pub const PICKUP_WHITE_CORE: fix32 = fix!(0.37);
+pub const PICKUP_NEUTRAL_RGB: fix32 = fix!(0);
+pub const PICKUP_TINT_R: fix32 = fix!(1);
+pub const PICKUP_TINT_G: fix32 = fix!(1);
+pub const PICKUP_TINT_B: fix32 = fix!(1);
+pub const PICKUP_ALPHA: fix32 = fix!(0.73);
+pub const PICKUP_CAP_OPACITY: bool = false;
+pub const PICKUP_REPEAT: bool = false;
+
+pub const RING_GAIN: fix32 = fix!(1.1);
+pub const RING_WHITE_CORE: fix32 = fix!(0);
+pub const RING_NEUTRAL_RGB: fix32 = fix!(0.45);
+pub const RING_TINT_R: fix32 = fix!(1);
+pub const RING_TINT_G: fix32 = fix!(1);
+pub const RING_TINT_B: fix32 = fix!(1);
+pub const RING_ALPHA: fix32 = fix!(1);
+pub const RING_CAP_OPACITY: bool = false;
+pub const RING_REPEAT: bool = false;
+
+// Blue-white outer glow and white core are folded into one RGBA4444 texture.
+// Its low optical strength is carried in material/vertex alpha.
+pub const BOOST_CROSS_GAIN: fix32 = fix!(1.8);
+pub const BOOST_CROSS_TINT_R: fix32 = fix!(0.85);
+pub const BOOST_CROSS_TINT_G: fix32 = fix!(0.97);
+pub const BOOST_CROSS_TINT_B: fix32 = fix!(1);
+pub const BOOST_CROSS_OUTER_ALPHA: fix32 = fix!(0.12);
+pub const BOOST_CROSS_CORE_ALPHA: fix32 = fix!(0.4);
+pub const BOOST_CROSS_OUTER_POWER: fix32 = fix!(0.5);
+pub const BOOST_CROSS_CORE_POWER: fix32 = fix!(1.2);
+pub const BOOST_CROSS_REPEAT: bool = false;
+
+pub const FLAME_GAIN: fix32 = fix!(1.8);
+pub const FLAME_NEUTRAL_RGB: fix32 = fix!(1);
+pub const FLAME_EDGE_R: fix32 = fix!(0.65);
+pub const FLAME_EDGE_G: fix32 = fix!(0.85);
+pub const FLAME_EDGE_B: fix32 = fix!(1);
+pub const FLAME_REPEAT: bool = false;
+
+pub const SMALL_SMOKE_MAX_GAIN: fix32 = fix!(1.5);
+pub const SMALL_SMOKE_WHITE_CORE: fix32 = fix!(0);
+pub const SMALL_SMOKE_TINT_R: fix32 = fix!(1);
+pub const SMALL_SMOKE_TINT_G: fix32 = fix!(1);
+pub const SMALL_SMOKE_TINT_B: fix32 = fix!(1);
+pub const SMALL_SMOKE_REPEAT: bool = false;
+
+// Shared light settings used where a material has no explicit override.
+pub const LIGHT_GAIN: fix32 = fix!(1.1);
+pub const SMALL_LIGHT_GAIN: fix32 = fix!(1.8);
+pub const SMALL_LIGHT_WHITE_CORE: fix32 = fix!(0.85);
+pub const SMALL_LIGHT_AREA: u16 = 4096;
+pub const LIGHT_MAX_PASSES: u16 = 2;
+pub const LIGHT_REPEAT_AREA: u16 = 900;
+pub const LIGHT_REPEAT_COVERAGE: u16 = 3600;

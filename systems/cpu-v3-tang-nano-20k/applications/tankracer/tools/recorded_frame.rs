@@ -1,7 +1,7 @@
 //! Before and after states for one real eight-car Session tick.
 use std::{collections::BTreeSet, fs, path::Path};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tankracer_assets::config::Part;
 use tankracer_game::{
     diagnostics, drive, rcc_recorded_frame as trace,
@@ -276,10 +276,13 @@ fn encode_trace(trace: Vec<trace::Event>, before: u32, after: u32) -> Vec<Value>
     events
 }
 
-pub fn export(root: &Path, out: &Path, sequence: u64) {
+pub fn export(root: &Path, out: &Path, sequence: u64, count: u64) {
+    assert!((1..=96).contains(&count));
+    let end = sequence.checked_add(count).unwrap();
     let recording = std::env::var_os("TANKRACER_RECORDING").expect("TANKRACER_RECORDING");
     let mut baseline = Vec::new();
     let mut selected = None;
+    let mut continuation = Vec::new();
     let mut activity = Vec::new();
     let (updates, fields, numerics) = recording_driving::replay(
         root,
@@ -305,12 +308,31 @@ pub fn export(root: &Path, out: &Path, sequence: u64) {
                 }
                 activity.push([current, u64::from(visible), u64::from(near)]);
             }
-            if current != sequence {
+            if current < sequence || current >= end {
                 session.tick(command, &mut host).unwrap();
                 return;
             }
             assert_eq!(session.phase(), Phase::Racing);
             assert!(session.player().race.driving);
+            if current != sequence {
+                let before = snapshot(session, &baseline);
+                let seed = session.world().shared.random;
+                trace::begin(&session.world().shared.random, |session| {
+                    session.world().frame.to_le_bytes().to_vec()
+                });
+                session.tick(command, &mut host).unwrap();
+                let (events, _) = trace::finish();
+                continuation.push(json!({
+                    "sequence":current,"raw_dt":row["dt"],"input_bits":row["inputs"],
+                    "elapsed":session.player().race.elapsed,
+                    "before":{"frame":before["frame"],"camera":before["camera"],
+                        "vehicles":before["vehicles"].as_array().unwrap().iter().map(|car| {
+                            json!({"id":car["id"],"slot":car["slot"],"visible":car["visible"],"far":car["far"]})
+                        }).collect::<Vec<_>>()},
+                    "trace":encode_trace(events, seed, session.world().shared.random),
+                }));
+                return;
+            }
             let before = snapshot(session, &baseline);
             let world = session.world();
             let projectile_parameters = player_scene_assets::projectile_parameters(world);
@@ -356,6 +378,14 @@ pub fn export(root: &Path, out: &Path, sequence: u64) {
     result["verified_fields"] = json!(fields);
     result["physics"] = json!(numerics.name());
     result["activity_before_tick"] = json!(activity);
+    assert_eq!(
+        continuation.len() as u64 + 1,
+        count,
+        "Recording ends during the requested clip"
+    );
+    if count > 1 {
+        result["continuation"] = json!(continuation);
+    }
     fs::write(
         out.join("recorded-frame.json"),
         serde_json::to_vec(&result).unwrap(),

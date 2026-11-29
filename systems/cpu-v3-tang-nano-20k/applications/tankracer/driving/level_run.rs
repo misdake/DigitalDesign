@@ -727,7 +727,13 @@ pub fn run(
         read(c.spring, DRIVING_REPLAY_PROFILES, fix32::zero(), 695);
         recorded_race::fragments(&mut state, &pickups, DRIVING_REPLAY_FRAGMENTS, false);
         if DRIVING_VERIFY != 0 {
-            recorded_race::check(&mut state, &player, &mut impacts, &mut effects, DRIVING_REPLAY_BEFORE);
+            recorded_race::check(
+                &mut state,
+                &player,
+                &mut impacts,
+                &mut effects,
+                DRIVING_REPLAY_BEFORE,
+            );
             recorded_race::check_scene(&state, scenery, scene, live, DRIVING_REPLAY_BEFORE);
             recorded_race::check_weapons(&player.weapons, scenery.count, DRIVING_REPLAY_WEAPONS);
         }
@@ -809,6 +815,15 @@ pub fn run(
                 ),
                 60,
             );
+            if DRIVING_RACE_CLIP && frame != 0 {
+                let stride = DRIVING_RACE_CARS * recorded_race::DECISION_WORDS;
+                read(
+                    race.commands.as_array(),
+                    DRIVING_REPLAY_COMMANDS,
+                    fmul_lo32(fix32::from_words(frame, 0), fix32::from_words(stride, 0)),
+                    stride,
+                );
+            }
         }
         let data = record;
         if !finish_tick {
@@ -937,11 +952,28 @@ pub fn run(
             frame_check::check_spark_rows(spark_rows.as_array());
         }
         if DRIVING_VERIFY != 0 && DRIVING_RACE {
-            recorded_race::check(&mut state, &player, &mut impacts, &mut effects, DRIVING_REPLAY_EXPECTED);
-            recorded_race::check_scene(&state, scenery, scene, live, DRIVING_REPLAY_EXPECTED);
-            recorded_race::check_weapons(&player.weapons, scenery.count, DRIVING_REPLAY_WEAPONS_AFTER);
-            check_pickup_flights(&pickups, DRIVING_REPLAY_FLIGHTS, 0);
-            recorded_race::fragments(&mut state, &pickups, DRIVING_REPLAY_FRAGMENTS_AFTER, true);
+            if frame == 0 {
+                recorded_race::check(
+                    &mut state,
+                    &player,
+                    &mut impacts,
+                    &mut effects,
+                    DRIVING_REPLAY_EXPECTED,
+                );
+                recorded_race::check_scene(&state, scenery, scene, live, DRIVING_REPLAY_EXPECTED);
+                recorded_race::check_weapons(
+                    &player.weapons,
+                    scenery.count,
+                    DRIVING_REPLAY_WEAPONS_AFTER,
+                );
+                check_pickup_flights(&pickups, DRIVING_REPLAY_FLIGHTS, 0);
+                recorded_race::fragments(
+                    &mut state,
+                    &pickups,
+                    DRIVING_REPLAY_FRAGMENTS_AFTER,
+                    true,
+                );
+            }
         } else if DRIVING_VERIFY != 0 {
             if finish_tick {
                 if driving_finish_compare(frame - meta[20u16]) {
@@ -1057,11 +1089,18 @@ pub fn run(
         unsafe {
             addr_of(&DRIVING_CHECKS).write(0, DRIVING_CHECKS + 1);
         }
-        frame_output::draw(&mut output, frame, spark_rows.as_array());
+        let own = state.slots[0u16];
+        frame_output::draw(
+            &mut output,
+            frame,
+            spark_rows.as_array(),
+            state.cars[own].attitude,
+            state.cars[own].motion,
+        );
         frame += 1;
         serial += 1;
     }
-    output.finish();
+    output.close();
     if DRIVING_VERIFY != 0 && driving_finish_transfer(asset_set) {
         let checkpoint = finish_check::Checkpoint {
             case: asset_set,

@@ -7,9 +7,11 @@ use gpu_window::gpu_window_asset_read;
 
 // The allocation contains mask, heading row, incoming/cached block IDs, then
 // cached cell/root. World retains its original one-pointer representation.
-pub fn new() -> Ptr {
+pub fn new(mut storage: Ptr) -> Ptr {
     if MAP_PVS_COARSE != 0 {
-        let storage = malloc(14);
+        if storage.addr() == 0 {
+            storage = malloc(14);
+        }
         let mut words = unsafe { storage.as_u16_array() };
         words[12u16] = 65535;
         words[13u16] = 65535;
@@ -19,7 +21,9 @@ pub fn new() -> Ptr {
     // Include the boundary tags when sizing full 32-byte cache lines. Later
     // Prepared-offset allocations retain their original cache-line phase.
     let allocation = ((needed + 2 + 15) >> 4) << 4;
-    let storage = malloc(allocation - 2);
+    if storage.addr() == 0 {
+        storage = malloc(allocation - 2);
+    }
     let mut words = unsafe { storage.as_u16_array() };
     let first = MAP_PVS_MASK_BLOCKS * 9 + MAP_PVS_YAW_SECTORS;
     let end = MAP_PVS_MASK_BLOCKS * 10 + MAP_PVS_YAW_SECTORS + 2;

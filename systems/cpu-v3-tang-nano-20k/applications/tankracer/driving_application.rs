@@ -1,5 +1,5 @@
 //! Persistent real-map single-car qualification through the normal application installer.
-use crate::applications::{Assets, BuildOption, DEFAULT, Definition, OptionValues, ResourceNames};
+use crate::applications::{Assets, BuildOption, Definition, OptionValues, ResourceNames, DEFAULT};
 pub const APPLICATION: Definition = Definition {
     name: "bench-tankracer-driving",
     selection: Some("tankracer_driving"),
@@ -252,6 +252,11 @@ pub const COMBINED_APPLICATION: Definition = Definition {
             ]),
         ),
         BuildOption::environment("camera", "TANKRACER_CAMERA_INPUT", OptionValues::InputFile),
+        BuildOption::environment(
+            "race-frame",
+            "TANKRACER_RACE_SNAPSHOT",
+            OptionValues::InputFile,
+        ),
     ],
     inputs: |context| {
         (APPLICATION.inputs)(context);
@@ -290,8 +295,9 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     },
     configure: |context, application, manifest| {
         (APPLICATION.configure)(context, application, manifest);
-        application.source.heap_begin = Some(0x700);
-        application.source.heap_words = Some(0x1200);
+        // The GPU uses the banked heap in DSEG2. Keep the remaining space for the race stack.
+        application.source.heap_begin = Some(0x900);
+        application.source.heap_words = Some(0x400);
         application
             .extra_assets
             .push("tankracer-driving-assets/render/assets.json".into());

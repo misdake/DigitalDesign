@@ -13,18 +13,18 @@ fn main(){gpu_record_init();check(gpu_arena_init(8192));check(gpu_record_configu
  check(gpu_record_configure(1,0xfc00,4,0xfe00,16));
  let mut native=gpu_native_scratch();native[31u16]=1;MODEL[44u16]=1;native[1u16]=100;native[8u16]=128;
  native[120u16]=9;native[65u16]=1;native[124u16]=65535;
- let mut i:u16=0;while i<64{native[192+i]=0x2000+i;i+=1;}
+ DESIRED[9u16]=1;DESIRED[25u16]=1;
  check(!gpu_bind_desired(0,true,DESIRED.as_array()));check(gpu_packet_begin(0,0x8000,0x9000,0,0,0));
  check(gpu_bind_desired(0,true,DESIRED.as_array()));
  let state=unsafe{DESIRED.as_ptr().add(32).as_u16_array()};check(gpu_bind_desired(0,false,state));
  let mut c=gpu_record_data(0);
  check(gpu_bind_plan(0,native,MODEL.as_array(),PLAN.as_array()));
- check(PLAN[0u16]==31&&PLAN[3u16]==128&&PLAN[4u16]==192&&PLAN[5u16]==12&&PLAN[2u16]==64);
+ check(PLAN[0u16]==(31|GPU_BIND_PLAN_MATERIAL|GPU_BIND_PLAN_RESPONSE)&&PLAN[3u16]==128&&PLAN[4u16]==192&&PLAN[5u16]==12&&PLAN[2u16]==64);
  check(gpu_bind_emit(0,native,PLAN.as_array()));check(c[GPU_RECORD_COMMAND_USED]==22&&c[GPU_RECORD_PUSH_USED]==192);
  check(gpu_bind_install(0,native,MODEL.as_array()));check(c[GPU_RECORD_COMMAND_USED]==22&&c[GPU_RECORD_PUSH_USED]==192);
  native[124u16]=0x1234;check(gpu_bind_install(0,native,MODEL.as_array()));check(c[GPU_RECORD_COMMAND_USED]==26&&c[GPU_RECORD_PUSH_USED]==256);
  c[GPU_RECORD_VALID]|=GPU_BIND_SCENE_DIRTY;native[8u16]=64;native[120u16]=11;
- check(gpu_bind_plan(0,native,MODEL.as_array(),PLAN.as_array()));check(PLAN[0u16]==7&&PLAN[3u16]==320&&PLAN[4u16]==384&&PLAN[5u16]==12);
+ check(gpu_bind_plan(0,native,MODEL.as_array(),PLAN.as_array()));check(PLAN[0u16]==(7|GPU_BIND_PLAN_MATERIAL)&&PLAN[3u16]==320&&PLAN[4u16]==384&&PLAN[5u16]==12);
  check(gpu_bind_emit(0,native,PLAN.as_array()));check(c[GPU_RECORD_COMMAND_USED]==38);
  // Facing is a DRAW bit. It does not change World bytes or live CP state.
  native[31u16]=3;check(gpu_bind_install(0,native,MODEL.as_array()));check(c[GPU_RECORD_COMMAND_USED]==38&&c[GPU_RECORD_PUSH_USED]==384);
@@ -152,7 +152,8 @@ fn canonical_bindings_share_drains_and_reuse_immutable_instance_payloads() {
             );
         }
         let push = 0x9a00 * 64;
-        assert_eq!(memory[push + 64 + 8], 0x2008);
+        // The desired View has row1.x = 1 and focal = 1, giving -1/256 in Q16.16.
+        assert_eq!(&memory[push + 64 + 8..push + 64 + 10], &[0xff00, 0xffff]);
         assert_eq!(memory[push + 128 + 60], 65535);
         assert_eq!(memory[push + 192 + 60], 0x1234);
         assert_eq!(memory[push + 320 + 56], 11);

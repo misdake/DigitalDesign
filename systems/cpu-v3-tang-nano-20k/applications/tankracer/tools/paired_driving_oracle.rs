@@ -411,7 +411,8 @@ fn main() {
     let out = Path::new(&args[1]);
     #[cfg(feature = "recorded-frame")]
     if args[2] == "--recorded-frame" {
-        recorded_frame::export(root, out, args[3].parse().unwrap());
+        let count = args.get(4).map_or(1, |value| value.parse().unwrap());
+        recorded_frame::export(root, out, args[3].parse().unwrap(), count);
         return;
     }
     let steps: usize = args[2].parse().unwrap();

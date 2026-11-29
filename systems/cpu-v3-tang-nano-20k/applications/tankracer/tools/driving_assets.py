@@ -135,7 +135,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--recorded-frame', type=int, help='Export the reference boundaries of this TRR2 tick')
+    parser.add_argument('--recorded-count', type=int, default=1, help='Number of consecutive TRR2 ticks to export')
     args = parser.parse_args()
+    if not 1 <= args.recorded_count <= 96 or (args.recorded_count != 1 and args.recorded_frame is None):
+        parser.error('--recorded-count must be in 1..96 and requires --recorded-frame')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     modules = module_directory(out)
@@ -190,7 +193,8 @@ def main():
         subprocess.run(build, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=300)
     if args.recorded_frame is not None:
         exe = project / 'target/release' / ('paired-driving-oracle.exe' if os.name == 'nt' else 'paired-driving-oracle')
-        subprocess.run([str(exe), str(root), str(out), '--recorded-frame', str(args.recorded_frame)],
+        subprocess.run([str(exe), str(root), str(out), '--recorded-frame', str(args.recorded_frame),
+                        str(args.recorded_count)],
                        check=True, timeout=120, env=oracle_env)
         provenance = out / 'recorded-frame.json'
         payload = json.loads(provenance.read_text())
@@ -578,6 +582,8 @@ def main():
     declarations.append(f'pub const DRIVING_RACE:bool={str(race is not None).lower()};\n')
     declarations.append(f'pub const DRIVING_CAR_LIMIT:u16={8 if race else 3};\n')
     declarations.append(f'pub const DRIVING_RACE_CARS:u16={8 if race else 0};\n')
+    race_updates = 1 + len(race.get('continuation', [])) if race else 0
+    declarations.append(f'pub const DRIVING_RACE_CLIP:bool={str(race_updates > 1).lower()};\n')
     sparks = race.get('spark_qualification') if race else None
     declarations.append(f'pub const DRIVING_SPARK_CHECK: bool = {str(sparks is not None).lower()};\n')
     if sparks is not None:
@@ -592,9 +598,10 @@ use crate::dsl_rt::*;
 pub struct Renderer { reserved: u16 }
 impl Renderer {
     pub fn new(arena_bytes:u16)->Self { Self {reserved:0} }
-    pub fn finish(&mut self) {}
+    pub fn close(self) {}
 }
-pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>) {}
+pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
+            basis: Array<u16>, motion: Array<u16>) {}
 ''' + f'pub const SPARKS_LIVE: bool = {str(sparks is not None).lower()};\n'
     + f'pub fn spark_initial() -> Buf<u16, 64> {{ Buf::new({visual_rows}) }}\n')
     declarations.append('pub fn driving_orthogonal(case:u16)->bool {\n')
@@ -1000,11 +1007,15 @@ pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>) {}
         manifest['scope'] = 'Eight-car recorded world update with replayed opponent decisions.'
         manifest['recording'] = race.get('recording')
         manifest['recorded_sequence'] = race['sequence']
+        manifest['recorded_updates'] = race_updates
+        manifest['recorded_ms'] = race['raw_dt'] + sum(tick['raw_dt'] for tick in race.get('continuation', []))
         if sparks is not None:
             manifest['spark_qualification'] = dict(stale_ordinary_lines=sparks['stale'])
         manifest['cases'][0].update(name=f'recorded-race-{race["sequence"]}', cars=8,
-                                    cold_scene=False, scheduled_tanks=8, updates=1)
-        manifest['vehicle_updates'] = 8
+                                    cold_scene=False, scheduled_tanks=8, updates=race_updates)
+        manifest['updates'] = race_updates
+        manifest['world_frames'] = race_updates
+        manifest['vehicle_updates'] = 8 * race_updates
         for key in list(manifest):
             if key.startswith('checked_') or key == 'resource_version_words':
                 manifest[key] = 0

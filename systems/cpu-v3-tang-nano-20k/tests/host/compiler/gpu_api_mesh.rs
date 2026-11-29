@@ -32,21 +32,54 @@ fn main(){gpu_record_init();let saved=read_dseg_page(3);
  ROW[17u16]=0;check(gpu_window_write_words(0xa0ff,63,ROW.as_array(),18));
  check(gpu_record_configure(0,0x9900,8,0x9b00,16));check(gpu_packet_begin(0,0x8000,0x9000,0,0,0));
  check(!gpu_mesh_refresh_directory(MESH.as_array()));
- let cached=unsafe{Ptr::from_addr(MESH[GPU_MESH_DIRECTORY_CACHE]).as_u16_array()};check(cached[17u16]==3);
+ let cached=unsafe{Ptr::from_addr(MESH[GPU_MESH_DIRECTORY_CACHE]).as_u16_array()};check(cached[16u16]==4&&cached[17u16]==0x2a03);
  ROW[17u16]=2;check(gpu_window_write_words(0xa0ff,63,ROW.as_array(),18));check(gpu_mesh_refresh_directory(MESH.as_array()));
- let refreshed=unsafe{Ptr::from_addr(MESH[GPU_MESH_DIRECTORY_CACHE]).as_u16_array()};check(refreshed[17u16]==2);let c=gpu_record_data(0);
+ let refreshed=unsafe{Ptr::from_addr(MESH[GPU_MESH_DIRECTORY_CACHE]).as_u16_array()};check(refreshed[16u16]==2&&refreshed[17u16]==0x2a03);let mut c=gpu_record_data(0);
  check(c[GPU_RECORD_COMMAND_USED]==10&&c[GPU_RECORD_PUSH_USED]==16&&c[GPU_RECORD_VALID]==0);
  check(gpu_window_read_words(0x9900,10,ROW.as_array(),1));check(ROW[0u16]==0);
  check(gpu_window_read_words(0x9b00,32,ROW.as_array(),1));check(ROW[0u16]==0);
  // Complete-draw capacity is rejected before even a valid first binding can commit.
  check(gpu_record_configure(0,0x9910,1,0x9b10,16));check(gpu_packet_begin(0,0x8000,0x9000,0,0,0));
  check(!gpu_mesh_draw(0,MESH.as_array(),MODEL.as_array(),native));check(c[GPU_RECORD_COMMAND_USED]==10&&c[GPU_RECORD_PUSH_USED]==16);
+ // An active unlit template reuses its World across a multi-meshlet draw.
+ check(gpu_record_configure(0,0x9920,1,0x9b20,16));check(gpu_packet_begin(0,0x8000,0x9000,0,0,0));
+ native[GPU_SCRATCH_WORLD_MODE]=1|GPU_BIND_TEMPLATE_MODE;
+ check(gpu_mesh_draw_range(0,MESH.as_array(),MODEL.as_array(),native,0,1));
+ check(c[GPU_RECORD_VALID]&GPU_BIND_TEMPLATE_READY==GPU_BIND_TEMPLATE_READY);
+ let cmd=c[GPU_RECORD_COMMAND_USED];let push=c[GPU_RECORD_PUSH_USED];
+ check(gpu_mesh_draw_range(0,MESH.as_array(),MODEL.as_array(),native,0,2));
+ check(c[GPU_RECORD_COMMAND_USED]==cmd+12&&c[GPU_RECORD_PUSH_USED]==push);
+ // A rejected large draw does not reserve its new World or command bytes.
+ MODEL[GPU_MODEL_REVISION]+=1;GPU_NATIVE_TEMPLATE_READY[0u16]=1;
+ check(!gpu_mesh_draw(0,MESH.as_array(),MODEL.as_array(),native));
+ check(c[GPU_RECORD_COMMAND_USED]==cmd+12&&c[GPU_RECORD_PUSH_USED]==push);
+ // One native draw and the closing fence fit exactly in a sector.
+ check(gpu_record_configure(0,0x9930,1,0x9b30,16));check(gpu_packet_begin(0,0x8000,0x9000,0,0,0));
+ check(gpu_mesh_draw_range(0,MESH.as_array(),MODEL.as_array(),native,0,1));
+ let push_at_limit=c[GPU_RECORD_PUSH_USED];
+ c[GPU_RECORD_COMMAND_USED]=52;
+ check(gpu_mesh_draw_range(0,MESH.as_array(),MODEL.as_array(),native,0,1));
+ check(c[GPU_RECORD_COMMAND_USED]==58&&c[GPU_RECORD_PUSH_USED]==push_at_limit);
+ c[GPU_RECORD_COMMAND_USED]=54;
+ check(!gpu_mesh_draw_range(0,MESH.as_array(),MODEL.as_array(),native,0,1));
+ check(c[GPU_RECORD_COMMAND_USED]==54&&c[GPU_RECORD_PUSH_USED]==push_at_limit);
  // An empty subset at the physical endpoint retains a representable directory pointer.
  let edge:GpuMemory=GpuMemory{first_sector:65535,sector_count:1};
  let empty:MeshDesc=MeshDesc{directory_sector:65535,directory_word:63,meshlet_count:0,storage:edge};
  gpu_mesh_release_directory(MESH.as_array());check(gpu_mesh_init(MESH.as_array(),empty));check(gpu_mesh_subset(SUB.as_array(),MESH.as_array(),0,0));
  check(SUB[GPU_MESH_DIRECTORY]==65535&&SUB[GPU_MESH_COUNT]==0);
- check(read_dseg_page(3)==saved);halt(0x600d);}"#;
+ // Single World meshlets use cached stores within a page and the bounded
+ // split transport at a page edge. Check all binding prefix lengths.
+ let entry:Buf<u16,2>=Buf::new([0x4322u16,0x2a01]);
+ let binding:Buf<u16,14>=Buf::new([3u16,0x4000,0x0284,0x1000,1,0x4000,0x00d3,0x6000,0,0,0,0,0,0]);
+ let world:Buf<u16,8>=Buf::new([0x0284u16,0x1000,0,0,0,0,0,0]);
+ check(gpu_window_write_world_meshlet(0xb000,12,binding.as_array(),0,entry.as_array()));
+ check(gpu_window_write_world_meshlet(0xb000,22,world.as_array(),2,entry.as_array()));
+ check(gpu_window_write_world_meshlet(0xb0ff,58,binding.as_array(),0,entry.as_array()));
+ check(gpu_window_write_world_meshlet(0xb1ff,60,world.as_array(),2,entry.as_array()));
+ check(gpu_window_write_world_meshlet(0xb2ff,56,binding.as_array(),8,entry.as_array()));
+ check(gpu_window_write_world_meshlet(0xb3ff,62,binding.as_array(),0,entry.as_array()));
+ check(read_dseg_page(3)==saved);check(dcache_clean_all()==0);halt(0x600d);}"#;
 
 fn dma(base: u32, word: u32, local: u32, size: u32) -> u32 {
     0x10000000 | (((base * 128 + word * 2) / 32) << 10) | (local << 3) | (size << 1)
@@ -78,6 +111,27 @@ fn mesh_directory_expands_with_pingpong_prefetch_and_whole_draw_preflight() {
             RunOutcome::Halted { signal: 0x600d, .. }
         ));
         let memory = cpu.physical_memory_mut();
+        let tail = [0x4322, 0x2a01, 1, 0x4000, 2, 0x3000];
+        let binding = [3, 0x4000, 0x0284, 0x1000, 1, 0x4000, 0x00d3, 0x6000];
+        for (sector, start, prefix) in [
+            (0xb000, 12, 0),
+            (0xb000, 22, 2),
+            (0xb0ff, 58, 0),
+            (0xb1ff, 60, 2),
+            (0xb2ff, 56, 8),
+            (0xb3ff, 62, 0),
+        ] {
+            let at = sector * 64 + start;
+            let expected = if prefix == 2 {
+                &binding[2..4]
+            } else {
+                &binding[..prefix]
+            };
+            assert_eq!(&memory[at..at + prefix], expected);
+            assert_eq!(&memory[at + prefix..at + prefix + 6], &tail);
+            assert_eq!(memory[at - 1], 0);
+            assert_eq!(memory[at + prefix + 6], 0);
+        }
         for (case, first, count) in [(0, 0, 1), (1, 3, 2), (2, 0, 8), (3, 0, 9), (4, 9, 0)]
             .into_iter()
             .flat_map(|(case, first, count)| [(case, first, count), (case + 5, first, count)])

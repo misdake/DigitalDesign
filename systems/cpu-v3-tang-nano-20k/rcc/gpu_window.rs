@@ -187,21 +187,71 @@ fn gpu_window_parts_mode(
 /// Copy words from one immutable asset bank into an ordinary CPU buffer.
 pub fn gpu_window_asset_read(low: Array<u16>, sector: u16, word: u16, count: u16) -> bool {
     let end = gpu_asset_bank_end(sector);
-    if end == 0 || count == 0 || count > 32768 || word >> 6 >= end - sector {
+    if gpu_memory_faulted()
+        || end == 0
+        || count == 0
+        || count > 32768
+        || !gpu_window_low_valid(low, count)
+        || word >> 6 >= end - sector
+    {
         return false;
     }
     let first = sector + (word >> 6);
     if ((word & 63) + (count - 1)) >> 6 >= end - first {
         return false;
     }
-    let mut parts: GpuWindowParts = GpuWindowParts {
-        first: low.as_ptr(),
-        count: count,
-        tail: low.as_ptr(),
-        tail_count: 0,
-    };
-    gpu_window_parts_mode(view_of(&mut parts), sector, word, true, false)
+    gpu_window_cached_span(low.as_ptr(), first, word & 63, count, true)
 }
+
+// The caller bounds both spans and owns the external allocation. Normal cache
+// accesses latch their physical address before the DSEG3 register is restored.
+fn gpu_window_cached_span(low: Ptr, first: u16, bias: u16, count: u16, read: bool) -> bool {
+    let saved = read_dseg_page(3);
+    let mut mapped = saved;
+    let mut page = first >> 8;
+    let mut offset = ((first & 255) << 6) | bias;
+    let mut done: u16 = 0;
+    while done < count {
+        if mapped != page {
+            unsafe {
+                write_dseg_page(3, page);
+            }
+            if read_dseg_page(3) != page {
+                unsafe {
+                    write_dseg_page(3, saved);
+                }
+                gpu_window_fail();
+                return false;
+            }
+            mapped = page;
+        }
+        let mut words = count - done;
+        if words > 16384 - offset {
+            words = 16384 - offset;
+        }
+        let external = Ptr::from_addr(0xc000 | offset);
+        let local = low.add(done as i16);
+        if read {
+            gpu_window_words(local, external, words);
+        } else {
+            gpu_window_words(external, local, words);
+        }
+        done += words;
+        page += 1;
+        offset = 0;
+    }
+    if mapped != saved {
+        unsafe {
+            write_dseg_page(3, saved);
+        }
+        if read_dseg_page(3) != saved {
+            gpu_window_fail();
+            return false;
+        }
+    }
+    true
+}
+
 fn gpu_window_record_pair(
     first: Array<u16>,
     count: u16,

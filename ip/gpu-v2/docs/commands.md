@@ -235,7 +235,7 @@ stored permission required by END.
 
 The decoder enters CLEAR_REQUEST directly from EXEC. Its instruction register
 retains the plane/value and reuses bits27:17 as the sole11-bit sector index,
-0..1499. The low nine sector bits concatenate with the installed base; only
+0..1599. The low nine sector bits concatenate with the installed base; only
 sector bits10:9 are added to the selected seven-bit64 KiB page. No separate
 remaining-length register, full16-bit address increment or staging read remains.
 CLEAR bypasses the cache router's single-write lifecycle and drives the existing

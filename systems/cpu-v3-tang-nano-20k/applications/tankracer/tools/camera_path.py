@@ -1,11 +1,52 @@
-"""Bake a constant-speed, level-horizon lap from recorded driving cameras."""
+"""Prepare timed reference replays and interpolated camera loops."""
 import argparse
 import bisect
+import gzip
 import json
 import math
 from pathlib import Path
 
 MAX_CAMERAS = 2730  # A 24-word view must fit the asset window's u16 word offset.
+
+
+def read(data):
+    """Accept ordinary JSON or gzip without changing the source hash."""
+    return json.loads(gzip.decompress(data) if data[:2] == b'\x1f\x8b' else data)
+
+
+def replay(value):
+    """Retain sampled Rust poses and their time order, including camera roll."""
+    duration, fps, count = value['duration_ms'], value['frames_per_second'], value['frame_count']
+    start = value['start_ms']
+    if (type(duration) is not int or not 1000 <= duration <= 60000 or duration % 1000
+            or type(fps) is not int or not 1 <= fps <= 60
+            or type(start) is not int or start < 0
+            or type(count) is not int or count != duration//1000*fps or count > MAX_CAMERAS
+            or len(value['samples']) != count):
+        raise ValueError('invalid timed replay dimensions')
+    views, sequence, timestamp = [], -1, -1
+    for index, sample in enumerate(value['samples']):
+        seq, time = sample['sequence'], sample['simulation_ms']
+        position, basis = sample['position'], sample['basis']
+        if (type(seq) is not int or seq <= sequence or type(time) is not int or time < 0
+                or time <= timestamp or time > start + index*1000//fps
+                or len(position) != 3 or len(basis) != 9
+                or any(type(v) is not int or not -(1 << 31) <= v < (1 << 31)
+                       for v in position + basis)):
+            raise ValueError('invalid reference camera sample')
+        sequence, timestamp = seq, time
+        # ChaseCamera publishes integer /8 positions before converting BSM units.
+        eye = [(component >> 3)/128 for component in position]
+        forward = [component/4096 for component in basis[6:9]]
+        up = [component/4096 for component in basis[3:6]]
+        unit(forward)
+        if math.hypot(up[1]*forward[2] - up[2]*forward[1],
+                      up[2]*forward[0] - up[0]*forward[2],
+                      up[0]*forward[1] - up[1]*forward[0]) < 1e-8:
+            raise ValueError('degenerate reference camera basis')
+        views.append(dict(eye=eye, target=[p+d for p, d in zip(eye, forward)],
+                          up=up, label=f'replay-{seq}'))
+    return views, fps, duration
 
 
 def vector(value):
@@ -45,6 +86,8 @@ def expand(value):
         if not 1 <= len(value) <= MAX_CAMERAS:
             raise ValueError(f'expected 1..{MAX_CAMERAS} camera samples')
         return value, 0, 0
+    if isinstance(value, dict) and value.get('format') == 'tankracer.camera-replay.v1':
+        return replay(value)
     if not isinstance(value, dict) or value.get('format') != 'tankracer.camera-loop.v1':
         raise ValueError('expected a camera list or tankracer.camera-loop.v1')
     seconds, fps = value['duration_seconds'], value['frames_per_second']

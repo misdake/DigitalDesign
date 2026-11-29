@@ -17,8 +17,13 @@ def main():
     repository = owner.parents[4]
     render = output / 'render'
     os.environ['TANKRACER_RECORDING'] = 'prepared'
-    os.environ['TANKRACER_PREPARED_SELECTION'] = 'coarse-sphere-incremental'
-    static_assets.build(render, Path(os.environ['TANKRACER_ROUTE_INPUT']))
+    os.environ['TANKRACER_PREPARED_SELECTION'] = 'unit-pvs'
+    snapshot = os.environ.get('TANKRACER_RACE_SNAPSHOT')
+    body = None
+    if snapshot:
+        race = json.loads(Path(snapshot).read_text())
+        body = next(car['meshes'][0] for car in race['before']['vehicles'] if car['player'])
+    static_assets.build(render, Path(os.environ['TANKRACER_ROUTE_INPUT']), combined=True, live_body=body)
     manifest = json.loads((output / 'assets.json').read_text())
     scene = json.loads((render / 'assets.json').read_text())
     if len(manifest['cases']) != 1:
@@ -36,15 +41,14 @@ def main():
     manifest['rendering'] = dict(camera_cases=scene['camera_cases'],
         render_stage=scene['render_stage'], map_sha256=scene['map_sha256'],
         camera_sha256=scene['camera_sha256'],
-        scope='Recorded static views; physics runs concurrently after submission. '
-              'Camera playback is independent of vehicle movement.')
+        scope='Recorded camera views and the player body pose from each live game update.')
     # Code placement is application-owned. The SDK retains its ordinary source.
-    for name in ['world', 'range_map', 'prepared_map', 'unlit_world', 'pvs', 'playback']:
+    for name in ['world', 'range_map', 'prepared_map', 'pvs', 'playback']:
         original = owner.parent / 'rcc' / (name + '.rs')
         manifest['sources'].append(dict(file=str(original), sha256=hashlib.sha256(original.read_bytes()).hexdigest()))
         source = original.read_text()
         source = source.replace('boot_resources', 'static_resources')
-        (modules / (name + '.rs')).write_text('#![link_cseg = "frame"]\n' + source)
+        (modules / (name + '.rs')).write_text('#![link_cseg = "render"]\n' + source)
     for name, segment in [('impact', 'frame'), ('tank_response', 'frame'), ('ground', 'app'),
                           ('scene_query', 'world'), ('ground_response', 'frame'),
                           ('deform_contact', 'frame'),
@@ -54,7 +58,7 @@ def main():
         source = original.read_text()
         (modules / (name + '.rs')).write_text(f'#![link_cseg = "{segment}"]\n' + source)
     source = (render / 'map_stage.rs').read_text().replace('boot_resources', 'static_resources')
-    (modules / 'map_stage.rs').write_text('#![link_cseg = "frame"]\n' + source)
+    (modules / 'map_stage.rs').write_text('#![link_cseg = "render"]\n' + source)
     (modules / 'static_resources.rs').write_bytes((render / 'tankracer_static.rs').read_bytes())
     (modules / 'frame_output.rs').write_text('''use crate::dsl_rt::*;
 mod range_map;
@@ -66,8 +70,9 @@ pub fn spark_initial() -> Buf<u16, 64> {
     Buf::new([65535; 64])
 }
 
-pub fn draw(renderer: &mut Renderer, frame: u16, _sparks: Array<u16>) {
-    renderer.draw(frame);
+pub fn draw(renderer: &mut Renderer, frame: u16, _sparks: Array<u16>,
+            basis: Array<u16>, motion: Array<u16>) {
+    renderer.draw(frame, basis, motion);
 }
 ''')
     (output / 'assets.json').write_text(json.dumps(manifest, indent=2) + '\n')

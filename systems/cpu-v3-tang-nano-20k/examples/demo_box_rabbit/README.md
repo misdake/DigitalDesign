@@ -1,10 +1,9 @@
 # Box and rabbit demo
 
-The reusable scene is the original brick-textured box, complete 948-face lit
-rabbit and RGB triangle: 24 meshlets and1141 triangles. The initial camera is
-the original radius2.8 orbit phase0. Position, orientation, normals and light
-then follow the autonomous DS2 input; the scene no longer advances an orbit. Room and RGB
-are unlit; rabbit uses the original full-H9 diffuse/specular settings.
+The scene contains the original brick-textured box, complete 948-face lit
+rabbit and RGB triangle: 24 meshlets and 1141 triangles. Manual mode starts at
+the original radius-2.8 camera pose and follows DS2 input. Room and RGB are
+unlit; rabbit uses the original full-H9 diffuse/specular settings.
 The texture is room-tiles.png with its real mip chain, not diagnostic mip colors.
 
 ## Build and run
@@ -14,12 +13,33 @@ cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- preview demo-box-rabbit
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build demo-box-rabbit --out target/handheld
 ```
 
-For unattended board stability tests, `--motion orbit` selects a continuous
-512-frame camera orbit around the same box, rabbit and RGB geometry. It runs
-without controller input and keeps the normal frame timing and UART reports:
+Normal manual and orbit runs first render eight fixed camera poses three times
+each, alternating color buffers. After GPU retirement, the CPU invalidates its
+data cache and reads the full 200-KiB color and depth planes, including padding.
+Their Fletcher32 values must match the fixed production GPU/SDRAM reference in
+`rcc/timing_reference.rs`. The 24 checks take about 3.2 seconds on the board.
+
+After the checks, a green square stays in the lower-right corner on success.
+Any mismatch latches a red square for the rest of the run. The marker reports
+the startup checks; subsequent frames continue normally without readback.
+Manual mode resumes its controller pose; `--motion orbit` continues a repeatable
+512-frame camera orbit without controller input, retaining frame timing and UART
+reports. Slice and ring modes retain their separate geometry demonstrations:
 
 ```powershell
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build demo-box-rabbit --motion orbit --out target/box-rabbit-orbit
+```
+
+For board stability checks, program this application with the audited hardware
+under test, observe the marker, and confirm that the orbit keeps moving. Test
+captures use about 300 frames. A successful startup check and continued motion
+are separate observations; the marker alone cannot detect a later freeze.
+
+The bounded host regression checks the normal result, transient faults in both
+color buffers and depth padding, DSEG3 restoration, and the latched red marker:
+
+```powershell
+cargo test --release -p cpu-v3-tang-nano-20k --test host public_handheld::startup_readback
 ```
 
 `--motion slices` displays a rolling

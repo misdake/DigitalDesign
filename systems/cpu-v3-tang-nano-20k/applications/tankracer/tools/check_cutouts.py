@@ -35,9 +35,7 @@ def packed(materials, payloads):
             package.writestr(name, data)
     assets = Assets()
     with zipfile.ZipFile(stream) as package:
-        source = read_materials(assets, package, materials)
-    body = source.split('Buf::new([', 1)[1].split(']);', 1)[0]
-    words = [int(word) for word in re.findall(r'\d+', body)]
+        _, words = read_materials(assets, package, materials)
     return [words[i:i+4] for i in range(0, len(words), 4)], assets
 
 
@@ -49,15 +47,19 @@ class Cutouts(unittest.TestCase):
         end = source.index('\n    fn seed_blended(', start)
         method = re.sub(r'unsafe \{ self\.(\w+)\.as_u16_array\(\) \}',
                         r'self.\1', source[start:end])
-        fixture = ORDER_FIXTURE.replace('METHOD', method)
+        start = source.index('fn gather_ordinals(')
+        end = source.index('\n}', start) + 2
+        gather = source[start:end].replace('Array<u16>', 'Array')
+        fixture = ORDER_FIXTURE.replace('METHOD', method).replace('GATHER', gather)
         root = Path(__file__).resolve().parents[5]/'target/tmp'
         root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=root) as folder:
             path = Path(folder)/'cutouts.rs'
             path.write_text(fixture)
             exe = path.with_suffix('.exe' if os.name == 'nt' else '')
-            subprocess.run(['rustc', '--edition=2021', '--test', str(path), '-o', str(exe)],
-                           check=True, capture_output=True, text=True)
+            compiled = subprocess.run(['rustc', '--edition=2021', '--test', str(path), '-o', str(exe)],
+                                      capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
             subprocess.run([str(exe)], check=True, timeout=30)
 
     def test_native_base_alpha_not_mips_tint_or_shared_descriptor(self):
@@ -142,9 +144,7 @@ class Cutouts(unittest.TestCase):
         path = Path(__file__).resolve().parents[1]/'assets/england/scene-grid-atlas.zip'
         with zipfile.ZipFile(path) as package:
             scene = json.loads(package.read('scene.json'))
-            source = read_materials(Assets(), package, scene['materials'])
-            body = source.split('Buf::new([', 1)[1].split(']);', 1)[0]
-            words = [int(word) for word in re.findall(r'\d+', body)]
+            _, words = read_materials(Assets(), package, scene['materials'])
             alpha = set()
             for index, material in enumerate(scene['materials']):
                 if not material.get('blend'):
@@ -174,18 +174,25 @@ ORDER_FIXTURE = r'''
 use std::ops::{Index,IndexMut};
 const GROUP_COUNT:u16=12;
 const OPAQUE_COUNT:u16=4;
-const MAP_TEXTURE_COUNT:u16=3;
+const MAP_CUTOUT_COUNT:u16=8;
 struct Table([u16;16]);
 impl Index<u16> for Table { type Output=u16;
     fn index(&self,i:u16)->&u16 { &self.0[i as usize] }
 }
 static MAP_MATERIALS:Table=Table([3,0,0,0, 1,0,0,0, 2,0,0,0, 1,0,0,0]);
 fn map_materials()->&'static Table { &MAP_MATERIALS }
+static MAP_CUTOUT_RANKS:Table=Table([6,0,4,1,7,2,5,3,0,0,0,0,0,0,0,0]);
 #[derive(Clone,Copy)]
 struct Array { data:*mut u16, initialized:*mut bool, len:usize }
 impl Array {
     fn new(len:usize)->Self { Self { data:Box::leak(vec![0;len].into_boxed_slice()).as_mut_ptr(),
         initialized:Box::leak(vec![false;len].into_boxed_slice()).as_mut_ptr(),len } }
+    unsafe fn add(self,offset:i16)->Self {
+        let start=offset as usize;
+        assert!(start<=self.len);
+        Self { data:self.data.add(start), initialized:self.initialized.add(start), len:self.len-start }
+    }
+    fn as_u16_array(self)->Self { self }
 }
 impl Index<u16> for Array { type Output=u16;
     fn index(&self,i:u16)->&u16 { assert!((i as usize)<self.len);
@@ -198,6 +205,7 @@ impl IndexMut<u16> for Array {
 }
 struct World { alpha_mask:Array, alpha_ordinals:Array, blended_draws:Array, blended_order:Array }
 impl World { METHOD }
+GATHER
 #[test]
 fn subsets_and_candidate_permutations_keep_prefix_and_only_read_present_records() {
     for subset in 0u16..256 {

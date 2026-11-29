@@ -41,6 +41,13 @@ struct RingChunk {
     classification: u16,
 }
 
+struct PvsSelection {
+    first: u16,
+    count: u16,
+    opaque: u16,
+    cutout: u16,
+}
+
 const MOTION: fix32 = fix!(2.25);
 const MOTION_X: fix32 = fix!(4.01953125);
 const MOTION_Y: fix32 = fix!(3.31640625);
@@ -54,19 +61,25 @@ pub struct DrawSpan {
 }
 
 pub struct World {
-    pub(super) transform: Transform,
-    pub(super) camera: Camera,
-    pub(super) material: Material,
-    pub(super) opaque: RenderState,
-    pub(super) blended: RenderState,
-    pub(super) cutout: RenderState,
-    pub(super) groups: Ptr,
+    unlit: UnlitBank,
+    bindings: Ptr,
+    transform: Transform,
+    camera: Camera,
+    material: Material,
+    opaque: RenderState,
+    blended: RenderState,
+    cutout: RenderState,
+    groups: Ptr,
     // Prepared: three selected words per ring item, then two ordered words
-    // per visible item. Ordinary recording uses first/count/material triples.
-    pub(super) opaque_draws: Ptr,
+    // per visible item. UnlitBank: tightly packed first/count/material triples.
+    opaque_draws: Ptr,
     opaque_mask: Ptr,
-    pub(super) blended_draws: Ptr,
-    pub(super) blended_order: Ptr,
+    blended_draws: Ptr,
+    blended_order: Ptr,
+    cache_a: Ptr,
+    cache_b: Ptr,
+    count_a: u16,
+    count_b: u16,
     previous_blended: u16,
     alpha_ranks: Ptr,
     alpha_ordinals: Ptr,
@@ -74,6 +87,7 @@ pub struct World {
     alpha_rank_key: u16,
     pvs_mask: Ptr,
     pvs_key: u16,
+    pvs_selection: PvsSelection,
     range_visibility: RangeVisibility,
 }
 
@@ -81,12 +95,21 @@ pub struct Selection {
     pub opaque: u16,
     pub cutout: u16,
     pub blended: u16,
+    pub reuse_opaque: bool,
 }
 
 impl World {
     pub fn new() -> Self {
         map_stage::init();
-        let groups = malloc(GROUP_SCRATCH_WORDS);
+        let saved = map_stage::borrow_scratch();
+        let mut groups = map_stage::groups_scratch();
+        if groups.addr() == 0 {
+            groups = malloc(GROUP_SCRATCH_WORDS);
+        }
+        let mut opaque_mask = map_stage::mask_scratch();
+        if opaque_mask.addr() == 0 {
+            opaque_mask = malloc(OPAQUE_MASK_WORDS);
+        }
         let mut opaque_draws = Ptr::from_addr(0);
         let mut blended_draws = Ptr::from_addr(0);
         let mut blended_order = Ptr::from_addr(0);
@@ -105,7 +128,25 @@ impl World {
         }
         let state = RenderStateDesc::opaque(Lighting::ambient(fix32::one()))
             .with_filter(TextureFilter::Trilinear);
+        let mut cache_a = Ptr::from_addr(0);
+        let mut cache_b = Ptr::from_addr(0);
+        if TANKRACER_REUSE != 0 {
+            cache_a = malloc(GROUP_COUNT * 3);
+            cache_b = malloc(GROUP_COUNT * 3);
+        }
+        let mut capacity = MAP_BINDING_CAPACITY;
+        let mut descriptor = TRACK_MESH;
+        if MAP_PVS_UNITS != 0 {
+            // The unit atlas owns the static mesh directory and draw bindings.
+            descriptor = TRACK_MESH.subset(0, 0);
+            capacity = 1;
+        }
+        let mesh = Mesh::from_native(descriptor);
+        let unlit = UnlitBank::with_capacity(mesh.ptr(), capacity);
+        drop(mesh);
         let mut world = Self {
+            unlit,
+            bindings: Ptr::from_addr(0),
             transform: Transform::new(Pose::identity()),
             camera: Camera::new(CameraDesc::new(
                 Vec3::zero(),
@@ -126,22 +167,132 @@ impl World {
             ),
             groups,
             opaque_draws,
-            opaque_mask: malloc(OPAQUE_MASK_WORDS),
+            opaque_mask,
             blended_draws,
             blended_order,
+            cache_a,
+            cache_b,
+            count_a: 0,
+            count_b: 0,
             previous_blended: 0,
             alpha_ranks,
             alpha_ordinals,
             alpha_mask,
             alpha_rank_key: 65535,
-            pvs_mask: pvs::new(),
+            pvs_mask: pvs::new(map_stage::pvs_scratch()),
             pvs_key: 65535,
+            pvs_selection: PvsSelection {
+                first: 65535,
+                count: 0,
+                opaque: 0,
+                cutout: 0,
+            },
             range_visibility: RangeVisibility::new(),
         };
         // The derivative estimator has a conservative half-level footprint.
         // This scene uses the one-pixel footprint while retaining full mips.
         world.opaque.set_lod_bias(fix!(-0.5));
+        if MAP_PVS_UNITS == 0 {
+            world.prepare_bindings();
+        }
+        map_stage::release_scratch(saved);
         world
+    }
+
+    fn prepare_bindings(&mut self) {
+        let words = unsafe { self.groups.as_u16_array() };
+        let mut maximum: u16 = 0;
+        let mut first: u16 = 0;
+        while first < GROUP_COUNT {
+            let mut count = GROUP_COUNT - first;
+            if count > (GROUP_SCRATCH_WORDS / GROUP_WORDS) {
+                count = (GROUP_SCRATCH_WORDS / GROUP_WORDS);
+            }
+            if !gpu_window_asset_read(
+                words,
+                MAP_GROUP_DATA.first_sector,
+                first * GROUP_WORDS,
+                count * GROUP_WORDS,
+            ) {
+                halt(0x7b30);
+            }
+            let mut i: u16 = 0;
+            while i < count {
+                let material = words[i * GROUP_WORDS + 9] & 32767;
+                if material > maximum {
+                    maximum = material;
+                }
+                i += 1;
+            }
+            first += count;
+        }
+        self.bindings = malloc((maximum + 1) * 2);
+        let mut map = unsafe { self.bindings.as_u16_array() };
+        let mut i: u16 = 0;
+        while i < (maximum + 1) * 2 {
+            map[i] = 0;
+            i += 1;
+        }
+        first = 0;
+        while first < GROUP_COUNT {
+            let mut count = GROUP_COUNT - first;
+            if count > (GROUP_SCRATCH_WORDS / GROUP_WORDS) {
+                count = (GROUP_SCRATCH_WORDS / GROUP_WORDS);
+            }
+            if !gpu_window_asset_read(
+                words,
+                MAP_GROUP_DATA.first_sector,
+                first * GROUP_WORDS,
+                count * GROUP_WORDS,
+            ) {
+                halt(0x7b31);
+            }
+            i = 0;
+            while i < count {
+                let at = i * GROUP_WORDS;
+                let key = words[at + 9];
+                let material = key & 32767;
+                let index = material * 2 + (key >> 15);
+                if map[index] == 0 {
+                    self.set_material(key);
+                    let mut state = self.opaque.ptr();
+                    if words[at + 10] >= OPAQUE_COUNT {
+                        state = self.blended.ptr();
+                        if map_materials()[material * 4 + 1] & 8 != 0 {
+                            state = self.cutout.ptr();
+                        }
+                    }
+                    let texture_id = map_materials()[material * 4];
+                    if texture_id == 0 {
+                        map[index] = self.unlit.add_colored(state, self.material.ptr());
+                    } else {
+                        let texture = map_texture(texture_id - 1);
+                        let mut view = texture.view();
+                        view.set_min_mip_size((map_materials()[material * 4 + 1] >> 1) & 3);
+                        if map_materials()[material * 4 + 1] & 1 != 0 {
+                            view.set_address_mode(TextureAddressMode::ClampToEdge);
+                        }
+                        map[index] =
+                            self.unlit
+                                .add(state, self.material.ptr(), &view, key & 32768 != 0);
+                    }
+                }
+                i += 1;
+            }
+            first += count;
+        }
+    }
+
+    pub fn record(
+        &mut self,
+        commands: &mut CommandBuffer,
+        frame: u16,
+        bank: u16,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        let selected = self.select_frame(frame);
+        self.record_unlit(commands, bank, color, depth, &selected);
     }
 
     pub fn select_prepared_frame(&mut self, frame: u16) -> Array<u16> {
@@ -150,53 +301,92 @@ impl World {
     }
 
     pub fn select_frame(&mut self, frame: u16) -> Selection {
-        let saved = map_stage::begin();
-        let view = self.load_view(frame);
-        let selected = self.select(&view);
-        map_stage::end(saved);
-        selected
+        self.select_view(read_view(frame))
     }
 
-    fn load_view(&mut self, frame: u16) -> View {
-        let at = frame * 24;
-        let data: Buf<u16, 24> = Buf::new([0; 24]);
-        let rows = data.as_array();
-        if !gpu_window_asset_read(rows, MAP_CAMERA_DATA.first_sector, at, 24) {
-            halt(0x7a12);
+    pub fn route_segment(&self) -> u16 {
+        RENDER_ROUTE_POSITION[1u16]
+    }
+
+    pub fn camera(&self) -> CameraPtr {
+        self.camera.ptr()
+    }
+
+    pub fn body_state(&self) -> RenderStatePtr {
+        self.opaque.ptr()
+    }
+
+    pub fn record_opaque(
+        &mut self,
+        commands: &mut CommandBuffer,
+        selected: &Selection,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        commands.reset();
+        commands.prepare_unlit(&mut self.unlit, self.camera.ptr(), self.transform.ptr());
+        let mut pass = commands.pass(
+            color,
+            depth,
+            ColorLoad::clear(Rgb565::from_raw(0x7cf6)),
+            DepthLoad::clear_far(),
+        );
+        let opaque = unsafe { self.opaque_draws.as_u16_array() };
+        self.draw_list(&mut pass, opaque, selected.opaque, OPAQUE_DRAW_WORDS);
+    }
+
+    pub fn record_alpha(
+        &mut self,
+        commands: &mut CommandBuffer,
+        selected: &Selection,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        commands.prepare_unlit(&mut self.unlit, self.camera.ptr(), self.transform.ptr());
+        let mut pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
+        self.draw_cutouts(&mut pass, selected.blended, selected.cutout);
+        if selected.blended != 0 {
+            let blended = unsafe { self.blended_draws.as_u16_array() };
+            self.draw_list(&mut pass, blended, selected.blended, 6);
         }
-        let row0 = row(rows, 0);
-        let row1 = row(rows, 8);
-        let row2 = row(rows, 16);
-        let matrix = Mat3x4 { row0, row1, row2 };
-        let x_axis = absolute_basis(row0);
-        let y_axis = absolute_basis(row1);
-        let z_axis = absolute_basis(row2);
-        let view = View {
-            matrix,
-            absolute: Mat3x3 {
-                row0: x_axis,
-                row1: y_axis,
-                row2: z_axis,
-            },
-        };
-        self.camera.set_view(matrix);
-        view
+    }
+
+    pub fn record_opaque_tail(
+        &mut self,
+        commands: &mut CommandBuffer,
+        selected: &Selection,
+        first: u16,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        if first == selected.opaque {
+            return;
+        }
+        commands.prepare_unlit(&mut self.unlit, self.camera.ptr(), self.transform.ptr());
+        let mut pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
+        let bindings = unsafe { self.bindings.as_u16_array() };
+        let mut index = first;
+        while index < selected.opaque {
+            let span = self.opaque_span(index);
+            pass.draw_unlit(
+                &self.unlit,
+                bindings[(span.material & 32767) * 2],
+                span.first,
+                span.count,
+            );
+            index += 1;
+        }
     }
 
     pub fn range_key(&mut self, frame: u16) -> u16 {
-        let view = self.load_view(frame);
-        if view.matrix.row2.y.abs() > fix!(0.3255615234375) {
+        let view = read_view(frame);
+        self.camera.set_view(view);
+        if view.row2.y.abs() > fix!(0.3255615234375) {
             return 65535;
         }
-        let t = vec3::new(view.matrix.row0.w, view.matrix.row1.w, view.matrix.row2.w);
-        let x = -fdot(
-            vec3::new(view.matrix.row0.x, view.matrix.row1.x, view.matrix.row2.x),
-            t,
-        );
-        let z = -fdot(
-            vec3::new(view.matrix.row0.z, view.matrix.row1.z, view.matrix.row2.z),
-            t,
-        );
+        let t = vec3::new(view.row0.w, view.row1.w, view.row2.w);
+        let x = -fdot(vec3::new(view.row0.x, view.row1.x, view.row2.x), t);
+        let z = -fdot(vec3::new(view.row0.z, view.row1.z, view.row2.z), t);
         let origin_x = fix32::from_words(RANGE_ORIGIN_X_LOW, RANGE_ORIGIN_X_HIGH);
         let origin_z = fix32::from_words(RANGE_ORIGIN_Z_LOW, RANGE_ORIGIN_Z_HIGH);
         let inverse = fix32::from_words(RANGE_INVERSE_LOW, RANGE_INVERSE_HIGH);
@@ -208,7 +398,57 @@ impl World {
         if column >= RANGE_COLUMNS || row >= RANGE_ROWS {
             return 65535;
         }
-        (row * RANGE_COLUMNS + column) * 32 + pvs_heading(&view)
+        (row * RANGE_COLUMNS + column) * 32 + pvs_heading(view.row2.x, view.row2.z)
+    }
+
+    fn record_unlit(
+        &mut self,
+        commands: &mut CommandBuffer,
+        bank: u16,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+        selected: &Selection,
+    ) {
+        let count = selected.opaque + selected.cutout + selected.blended;
+        let mut previous_count = self.count_a;
+        let mut cache = self.cache_a;
+        if bank != 0 {
+            previous_count = self.count_b;
+            cache = self.cache_b;
+        }
+        if TANKRACER_REUSE != 0 {
+            let compare = previous_count != 0 && previous_count == count;
+            let same = self.cache_draws(cache, selected, compare);
+            if same {
+                commands.patch_unlit(&self.unlit, self.camera.ptr(), color, depth);
+                return;
+            }
+        }
+        commands.reset();
+        commands.prepare_unlit(&mut self.unlit, self.camera.ptr(), self.transform.ptr());
+        {
+            let mut pass = commands.pass(
+                color,
+                depth,
+                // Static-world sky [0.48, 0.62, 0.72], rounded to RGB565.
+                ColorLoad::clear(Rgb565::from_raw(0x7cf6)),
+                DepthLoad::clear_far(),
+            );
+            let opaque = unsafe { self.opaque_draws.as_u16_array() };
+            self.draw_list(&mut pass, opaque, selected.opaque, OPAQUE_DRAW_WORDS);
+            self.draw_cutouts(&mut pass, selected.blended, selected.cutout);
+            if GROUP_COUNT != OPAQUE_COUNT {
+                let blended = unsafe { self.blended_draws.as_u16_array() };
+                self.draw_list(&mut pass, blended, selected.blended, 6);
+            }
+        }
+        if TANKRACER_REUSE != 0 {
+            if bank == 0 {
+                self.count_a = count;
+            } else {
+                self.count_b = count;
+            }
+        }
     }
 
     pub fn opaque_span(&self, index: u16) -> DrawSpan {
@@ -229,6 +469,16 @@ impl World {
             item,
             page,
         }
+    }
+
+    pub fn record_fallback(
+        &mut self,
+        commands: &mut CommandBuffer,
+        selected: &Selection,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        self.record_unlit(commands, 0, color, depth, selected);
     }
 
     pub fn record_static_span(&mut self, part: &mut PreparedPart, mesh: MeshPtr, material: u16) {
@@ -299,6 +549,19 @@ impl World {
         }
     }
 
+    pub fn record_cutout_seed(
+        &mut self,
+        commands: &mut CommandBuffer,
+        mesh: MeshPtr,
+        seed: &DrawSpan,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        let mut pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
+        pass.set_camera(self.camera.ptr());
+        self.draw_range_seed(&mut pass, mesh, seed);
+    }
+
     pub fn record_group_seed(
         &mut self,
         commands: &mut CommandBuffer,
@@ -353,7 +616,66 @@ impl World {
         let pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
     }
 
-    pub(super) fn set_material(&mut self, material: u16) {
+    // Keep transparent order and overflow work on the original fast writer.
+    pub fn record_tail(
+        &mut self,
+        commands: &mut CommandBuffer,
+        selected: &Selection,
+        first: u16,
+        color: ColorBufferPtr,
+        depth: DepthBufferPtr,
+    ) {
+        // Append after the linked opaque ranges in the same writable CB.
+        commands.prepare_unlit(&mut self.unlit, self.camera.ptr(), self.transform.ptr());
+        let mut pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
+        let map = unsafe { self.bindings.as_u16_array() };
+        let mut index = first;
+        while index < selected.opaque {
+            let span = self.opaque_span(index);
+            let binding = map[(span.material & 32767) * 2 + (span.material >> 15)];
+            pass.draw_unlit(&self.unlit, binding, span.first, span.count);
+            index += 1;
+        }
+        self.draw_cutouts(&mut pass, selected.blended, selected.cutout);
+        if selected.blended != 0 {
+            let blended = unsafe { self.blended_draws.as_u16_array() };
+            self.draw_list(&mut pass, blended, selected.blended, 6);
+        }
+    }
+
+    fn cache_draws(&mut self, cache: Ptr, selected: &Selection, compare: bool) -> bool {
+        let mut saved = unsafe { cache.as_u16_array() };
+        let opaque = unsafe { self.opaque_draws.as_u16_array() };
+        let blended = unsafe { self.blended_draws.as_u16_array() };
+        let order = unsafe { self.blended_order.as_u16_array() };
+        let mut same = compare;
+        let mut i: u16 = 0;
+        while i < selected.opaque + selected.cutout + selected.blended {
+            let mut input = opaque;
+            let mut at = i * 3;
+            if i >= selected.opaque {
+                input = blended;
+                if i < selected.opaque + selected.cutout {
+                    at = order[selected.blended + i - selected.opaque] * 6;
+                } else {
+                    at = order[i - selected.opaque - selected.cutout] * 6;
+                }
+            }
+            let mut word: u16 = 0;
+            while word < 3 {
+                let value = input[at + word];
+                if !compare || saved[i * 3 + word] != value {
+                    same = false;
+                    saved[i * 3 + word] = value;
+                }
+                word += 1;
+            }
+            i += 1;
+        }
+        same
+    }
+
+    fn set_material(&mut self, material: u16) {
         let at = (material & 32767) * 4;
         let rg = map_materials()[at + 2];
         let ba = map_materials()[at + 3];
@@ -365,26 +687,22 @@ impl World {
         });
     }
 
-    fn select(&mut self, view: &View) -> Selection {
-        let words = unsafe { self.groups.as_u16_array() };
+    /// Install the current camera and select ranges in the map's native space.
+    pub fn select_view(&mut self, matrix: Mat3x4) -> Selection {
+        self.camera.set_view(matrix);
         let mut mask = unsafe { self.opaque_mask.as_u16_array() };
-        let mut bucket: u16 = 0;
-        while bucket < OPAQUE_MASK_WORDS {
-            mask[bucket] = 0;
-            bucket += 1;
-        }
-        let mut blended = unsafe { self.blended_draws.as_u16_array() };
         let mut result = Selection {
             opaque: 0,
             cutout: 0,
             blended: 0,
+            reuse_opaque: false,
         };
         let mut same_blended = self.previous_blended != 0;
         let mut position = RENDER_ROUTE_POSITION.as_array();
         position[2u16] = 65535;
         let mut route_s = -fix32::one();
         if TANKRACER_ROUTE_CANDIDATES != 0 && TANKRACER_POLICY != 0 && RING_SEGMENT_COUNT != 0 {
-            route_s = route_position(view);
+            route_s = route_position(&matrix);
         }
         position[0u16] = route_s.lo_bits();
         position[1u16] = route_s.hi_bits();
@@ -392,20 +710,48 @@ impl World {
         let use_pvs = MAP_PVS_ENABLED != 0
             && route_active
             && position[2u16] != 65535
-            && view.matrix.row2.y.abs() <= fix!(0.3255615234375);
+            && matrix.row2.y.abs() <= fix!(0.3255615234375);
+        let pvs_only = MAP_PVS_ONLY != 0 && use_pvs;
         let pvs = unsafe { self.pvs_mask.as_u16_array() };
+        let mut same_pvs = false;
         if use_pvs {
-            let mut yaw = alpha_direction_key(view) / ALPHA_PITCH_COUNT;
+            let mut yaw = alpha_direction_key(&matrix) / ALPHA_PITCH_COUNT;
             if MAP_PVS_YAW_SECTORS != 16 {
-                yaw = pvs_heading(view);
+                yaw = pvs_heading(matrix.row2.x, matrix.row2.z);
             }
             let key = position[2u16] * MAP_PVS_YAW_SECTORS + yaw;
-            if key != self.pvs_key {
+            same_pvs = key == self.pvs_key;
+            if !same_pvs {
                 if !pvs::load(self.pvs_mask, key) {
                     halt(0x7b43);
                 }
                 self.pvs_key = key;
             }
+        }
+        if MAP_PVS_UNITS != 0 && use_pvs {
+            let mut word: u16 = 0;
+            while word < OPAQUE_MASK_WORDS {
+                mask[word] = pvs[word];
+                word += 1;
+            }
+            return result;
+        }
+        let live_view = View {
+            matrix,
+            absolute: Mat3x3 {
+                row0: absolute_basis(matrix.row0),
+                row1: absolute_basis(matrix.row1),
+                row2: absolute_basis(matrix.row2),
+            },
+        };
+        let view = &live_view;
+        let words = unsafe { self.groups.as_u16_array() };
+        let mut blended = unsafe { self.blended_draws.as_u16_array() };
+        // The Prepared unit mask needs membership only. The ordinary path
+        // also builds draw-order and depth data for its immediate encoder.
+        if MAP_PVS_UNITS != 0 {
+            select_fallback_units(view, route_s, mask, words);
+            return result;
         }
         let mut coarse = map_clusters();
         let mut source = MAP_GROUP_DATA.first_sector;
@@ -432,6 +778,29 @@ impl World {
                 }
             }
         }
+        let cache_selection = pvs_only && GROUP_COUNT == OPAQUE_COUNT + MAP_CUTOUT_COUNT;
+        let route_first = first;
+        let route_count = remaining;
+        // Only the two immutable keys affect opaque and binary-cutout
+        // selection. Camera depth continues to order fractional alpha.
+        if cache_selection
+            && same_pvs
+            && self.pvs_selection.first == route_first
+            && self.pvs_selection.count == route_count
+        {
+            result.opaque = self.pvs_selection.opaque;
+            result.cutout = self.pvs_selection.cutout;
+            result.reuse_opaque = true;
+            return result;
+        }
+        if MAP_PVS_ONLY != 0 {
+            self.pvs_selection.first = 65535;
+        }
+        let mut bucket: u16 = 0;
+        while bucket < OPAQUE_MASK_WORDS {
+            mask[bucket] = 0;
+            bucket += 1;
+        }
         while (route_active && remaining != 0) || (!route_active && cluster < CLUSTER_COUNT) {
             let mut header = cluster * CLUSTER_WORDS;
             let mut offset: u16 = 0;
@@ -456,7 +825,7 @@ impl World {
             }
             if use_pvs && pvs_empty {
                 classification = 0;
-            } else if TANKRACER_POLICY != 0 {
+            } else if TANKRACER_POLICY != 0 && !pvs_only {
                 classification = classify_cluster(view, coarse, header);
             }
             if incremental && classification != 0 {
@@ -477,57 +846,67 @@ impl World {
                         || MAP_PVS_COARSE != 0
                         || pvs[(first + index) >> 4] & (1u16 << ((first + index) & 15)) != 0
                     {
-                        let bound = group_bound(words, record);
-                        let depth = -project(&view.matrix.row2, &bound);
-                        if classification == 2 || visible_group(view, words, record, &bound, depth)
-                        {
+                        let mut depth = fix32::zero();
+                        let mut visible = true;
+                        if pvs_only {
+                            // Only fractional-alpha draws need camera depth to
+                            // establish their draw order after mask selection.
+                            if words[record + 10] >= OPAQUE_COUNT
+                                && map_materials()[(words[record + 9] & 32767) * 4 + 1] & 8 == 0
+                            {
+                                depth = -project(&view.matrix.row2, &group_bound(words, record));
+                            }
+                        } else {
+                            let bound = group_bound(words, record);
+                            depth = -project(&view.matrix.row2, &bound);
+                            visible = classification == 2
+                                || visible_group(view, words, record, &bound, depth);
+                        }
+                        if visible {
+                            let draw_first = words[record + 7];
+                            let draw_count = words[record + 8];
+                            let draw_material = words[record + 9];
                             if RANGE_HYBRID != 0 {
-                                let unit = words[record + 4];
+                                let unit = map_range_select_index()[words[record + 10]];
                                 mask[unit >> 4] |= 1u16 << (unit & 15);
-                            } else {
-                                let draw_first = words[record + 7];
-                                let draw_count = words[record + 8];
-                                let draw_material = words[record + 9];
-                                if words[record + 10] >= OPAQUE_COUNT {
-                                    let mut output = blended;
-                                    let cutout =
-                                        map_materials()[(draw_material & 32767) * 4 + 1] & 8 != 0;
-                                    let mut target = result.blended * 6;
-                                    if cutout {
-                                        target =
-                                            (GROUP_COUNT - OPAQUE_COUNT - 1 - result.cutout) * 6;
+                            } else if words[record + 10] >= OPAQUE_COUNT {
+                                let mut output = blended;
+                                let cutout =
+                                    map_materials()[(draw_material & 32767) * 4 + 1] & 8 != 0;
+                                let mut target = result.blended * 6;
+                                if cutout {
+                                    target = (GROUP_COUNT - OPAQUE_COUNT - 1 - result.cutout) * 6;
+                                }
+                                if !cutout && same_blended {
+                                    if result.blended >= self.previous_blended {
+                                        same_blended = false;
+                                    } else if output[target + 3] != words[record + 10] {
+                                        same_blended = false;
                                     }
-                                    if !cutout && same_blended {
-                                        if result.blended >= self.previous_blended {
-                                            same_blended = false;
-                                        } else if output[target + 3] != words[record + 10] {
-                                            same_blended = false;
-                                        }
-                                    }
-                                    output[target + 3] = words[record + 10];
-                                    output[target + 4] = depth.lo_bits();
-                                    output[target + 5] = depth.hi_bits();
-                                    output[target] = draw_first;
-                                    output[target + 1] = draw_count;
-                                    output[target + 2] = draw_material;
-                                    if cutout {
-                                        result.cutout += 1;
-                                    } else {
-                                        result.blended += 1;
-                                    }
+                                }
+                                output[target + 3] = words[record + 10];
+                                output[target + 4] = depth.lo_bits();
+                                output[target + 5] = depth.hi_bits();
+                                output[target] = draw_first;
+                                output[target + 1] = draw_count;
+                                output[target + 2] = draw_material;
+                                if cutout {
+                                    result.cutout += 1;
                                 } else {
-                                    if TANKRACER_PREPARED != 0 {
-                                        let item = MAP_OPAQUE_RING_INDEX[words[record + 10]];
-                                        mask[item >> 4] |= 1u16 << (item & 15);
-                                        // Retain the exact selected range already loaded by culling.
-                                        // The remaining word per group holds its ordered index.
-                                        let mut spans = unsafe { self.opaque_draws.as_u16_array() };
-                                        spans[item * 3] = draw_first;
-                                        spans[item * 3 + 1] = draw_count;
-                                        spans[item * 3 + 2] = draw_material;
-                                    } else {
-                                        mask[draw_first >> 4] |= 1u16 << (draw_first & 15);
-                                    }
+                                    result.blended += 1;
+                                }
+                            } else {
+                                if TANKRACER_PREPARED != 0 {
+                                    let item = MAP_OPAQUE_RING_INDEX[words[record + 10]];
+                                    mask[item >> 4] |= 1u16 << (item & 15);
+                                    // Retain the exact selected range already loaded by culling.
+                                    // The remaining word per group holds its ordered index.
+                                    let mut spans = unsafe { self.opaque_draws.as_u16_array() };
+                                    spans[item * 3] = draw_first;
+                                    spans[item * 3 + 1] = draw_count;
+                                    spans[item * 3 + 2] = draw_material;
+                                } else {
+                                    mask[draw_first >> 4] |= 1u16 << (draw_first & 15);
                                 }
                             }
                         }
@@ -559,6 +938,12 @@ impl World {
             repair_blended_order(blended, order, result.blended);
         }
         self.order_cutouts(result.blended, result.cutout);
+        if cache_selection {
+            self.pvs_selection.first = route_first;
+            self.pvs_selection.count = route_count;
+            self.pvs_selection.opaque = result.opaque;
+            self.pvs_selection.cutout = result.cutout;
+        }
         result
     }
 
@@ -571,7 +956,7 @@ impl World {
         let mut mask = unsafe { self.alpha_mask.as_u16_array() };
         let mut ordinals = unsafe { self.alpha_ordinals.as_u16_array() };
         let records = unsafe { self.blended_draws.as_u16_array() };
-        let blocks = (GROUP_COUNT - OPAQUE_COUNT + 15) / 16;
+        let blocks = (MAP_CUTOUT_COUNT + 15) / 16;
         let mut i: u16 = 0;
         while i < blocks {
             mask[i] = 0;
@@ -581,34 +966,14 @@ impl World {
         while i < count {
             let ordinal = GROUP_COUNT - OPAQUE_COUNT - 1 - i;
             let id = records[ordinal * 6 + 3] - OPAQUE_COUNT;
-            ordinals[id] = ordinal;
-            mask[id >> 4] |= 1u16 << (id & 15);
+            let rank = MAP_CUTOUT_RANKS[id];
+            ordinals[rank] = ordinal;
+            mask[rank >> 4] |= 1u16 << (rank & 15);
             i += 1;
         }
-        let mut output = unsafe { self.blended_order.as_u16_array() };
-        let mut cursor = blended_count;
-        let mut texture: u16 = 1;
-        while texture <= MAP_TEXTURE_COUNT {
-            let mut bucket: u16 = 0;
-            while bucket < blocks {
-                let mut bits = mask[bucket];
-                let mut id = bucket * 16;
-                while bits != 0 {
-                    if bits & 1 != 0 {
-                        let ordinal = ordinals[id];
-                        let material = records[ordinal * 6 + 2] & 32767;
-                        if map_materials()[material * 4] == texture {
-                            output[cursor] = ordinal;
-                            cursor += 1;
-                        }
-                    }
-                    bits >>= 1;
-                    id += 1;
-                }
-                bucket += 1;
-            }
-            texture += 1;
-        }
+        let order = self.blended_order;
+        let output = unsafe { order.add(blended_count as i16).as_u16_array() };
+        gather_ordinals(mask, ordinals, output, blocks);
     }
 
     fn seed_blended(
@@ -624,7 +989,7 @@ impl World {
             }
             return;
         }
-        let key = alpha_direction_key(view);
+        let key = alpha_direction_key(&view.matrix);
         let ranks = unsafe { self.alpha_ranks.as_u16_array() };
         if key != self.alpha_rank_key {
             if !gpu_window_asset_read(
@@ -720,6 +1085,74 @@ impl World {
         }
         count
     }
+
+    fn draw_cutouts(&mut self, pass: &mut Pass, start: u16, count: u16) {
+        let words = unsafe { self.blended_draws.as_u16_array() };
+        let map = unsafe { self.bindings.as_u16_array() };
+        let order = unsafe { self.blended_order.as_u16_array() };
+        let selected: Buf<u16, 8> = Buf::new([0; 8]);
+        let mut entries = selected.as_array();
+        let mut binding: u16 = 0;
+        let mut used: u16 = 0;
+        let mut i: u16 = 0;
+        // Fixed texture/stable-ID order, after terrain and before SrcOver.
+        while i < count {
+            let at = order[start + i] * 6;
+            let key = words[at + 2];
+            let next = map[(key & 32767) * 2 + (key >> 15)];
+            let first = words[at];
+            let length = words[at + 1];
+            if used != 0 && (binding != next || length != 1 || used == 8) {
+                if used == 1 {
+                    pass.draw_unlit(&self.unlit, binding, entries[0u16], 1);
+                } else {
+                    unsafe { pass.draw_unlit_indexed(&self.unlit, binding, entries, used) };
+                }
+                used = 0;
+            }
+            if length == 1 {
+                entries[used] = first;
+                used += 1;
+                binding = next;
+            } else {
+                pass.draw_unlit(&self.unlit, next, first, length);
+            }
+            i += 1;
+        }
+        if used == 1 {
+            pass.draw_unlit(&self.unlit, binding, entries[0u16], 1);
+        } else if used != 0 {
+            unsafe { pass.draw_unlit_indexed(&self.unlit, binding, entries, used) };
+        }
+    }
+
+    fn draw_list(&mut self, pass: &mut Pass, words: Array<u16>, count: u16, stride: u16) {
+        let order = unsafe { self.blended_order.as_u16_array() };
+        let map = unsafe { self.bindings.as_u16_array() };
+        let mut i: u16 = 0;
+        while i < count {
+            let mut at = i * stride;
+            if stride == 6 {
+                at = order[i] * 6;
+            }
+            let mut key: u16 = 0;
+            let mut first: u16 = 0;
+            let mut length: u16 = 0;
+            if TANKRACER_PREPARED != 0 && stride == OPAQUE_DRAW_WORDS {
+                let span = self.opaque_span(i);
+                key = span.material;
+                first = span.first;
+                length = span.count;
+            } else {
+                key = words[at + 2];
+                first = words[at];
+                length = words[at + 1];
+            }
+            let binding = map[(key & 32767) * 2 + (key >> 15)];
+            pass.draw_unlit(&self.unlit, binding, first, length);
+            i += 1;
+        }
+    }
 }
 
 fn gather_ordinals(mask: Array<u16>, ordinals: Array<u16>, mut output: Array<u16>, blocks: u16) {
@@ -740,16 +1173,29 @@ fn gather_ordinals(mask: Array<u16>, ordinals: Array<u16>, mut output: Array<u16
     }
 }
 
+fn read_view(frame: u16) -> Mat3x4 {
+    let data: Buf<u16, 24> = Buf::new([0; 24]);
+    let rows = data.as_array();
+    if !gpu_window_asset_read(rows, MAP_CAMERA_DATA.first_sector, frame * 24, 24) {
+        halt(0x7a12);
+    }
+    Mat3x4 {
+        row0: row(rows, 0),
+        row1: row(rows, 8),
+        row2: row(rows, 16),
+    }
+}
+
 // Quantize the horizontal view direction for the conservative candidate mask.
-fn pvs_heading(view: &View) -> u16 {
-    let x = view.matrix.row2.x;
-    let z = view.matrix.row2.z;
+fn pvs_heading(x: fix32, z: fix32) -> u16 {
+    let ax = x.abs();
+    let az = z.abs();
     let axes = map_pvs_quadrant();
     let mut sector: u16 = 0;
-    let mut best = z.abs();
+    let mut best = az;
     let mut i: u16 = 1;
     while i <= MAP_PVS_YAW_SECTORS / 4 {
-        let value = x.abs() * fixed(axes, i * 4) + z.abs() * fixed(axes, i * 4 + 2);
+        let value = ax * fixed(axes, i * 4) + az * fixed(axes, i * 4 + 2);
         if value > best {
             best = value;
             sector = i;
@@ -770,9 +1216,9 @@ fn pvs_heading(view: &View) -> u16 {
 
 // Camera translation is common to all depths. Direction-only ranks seed an
 // exact sort; they never decide visibility or replace the stable-ID tie break.
-fn alpha_direction_key(view: &View) -> u16 {
-    let x = view.matrix.row2.x;
-    let z = view.matrix.row2.z;
+fn alpha_direction_key(matrix: &Mat3x4) -> u16 {
+    let x = matrix.row2.x;
+    let z = matrix.row2.z;
     let ax = x.abs();
     let az = z.abs();
     let mut yaw: u16 = 0;
@@ -806,7 +1252,7 @@ fn alpha_direction_key(view: &View) -> u16 {
     }
     let thresholds = map_alpha_pitch_thresholds();
     let mut pitch: u16 = 0;
-    while pitch + 1 < ALPHA_PITCH_COUNT && view.matrix.row2.y > fixed(thresholds, pitch * 2) {
+    while pitch + 1 < ALPHA_PITCH_COUNT && matrix.row2.y > fixed(thresholds, pitch * 2) {
         pitch += 1;
     }
     yaw * ALPHA_PITCH_COUNT + pitch
@@ -937,9 +1383,9 @@ impl RangeVisibility {
         if RANGE_INCREMENTAL != 0 {
             cache.axes = malloc(48);
             cache.chunks = malloc(RANGE_CHUNKS * 4);
-            cache.all = map_stage::all();
-            cache.visible = map_stage::visible();
-            cache.fringe = map_stage::fringe();
+            cache.all = malloc(RING_GROUP_COUNT);
+            cache.visible = malloc(RING_GROUP_COUNT);
+            cache.fringe = malloc(RING_GROUP_COUNT * 5);
             let mut chunks = unsafe { cache.chunks.as_u16_array() };
             let mut at: u16 = 0;
             while at < RANGE_CHUNKS * 4 {
@@ -972,7 +1418,7 @@ impl RangeVisibility {
         }
     }
 
-    fn select(&mut self, chunk: &RingChunk, mut words: Array<u16>, mask: Array<u16>) {
+    fn select(&mut self, chunk: &RingChunk, words: Array<u16>, mask: Array<u16>) {
         let first = chunk.first;
         let count = chunk.count;
         let classification = chunk.classification;
@@ -984,30 +1430,13 @@ impl RangeVisibility {
         let mut fringe = unsafe { self.fringe.as_u16_array() };
         let shape_changed = chunks[slot + 1] != count || chunks[slot] != first;
         let rebuild = classification == 1 && (shape_changed || chunks[slot + 2] == 65535);
-        let mut saved = 0u16;
-        let mut mapped = false;
         if shape_changed || rebuild {
-            let offset = first * RING_GROUP_WORDS;
-            let size = count * RING_GROUP_WORDS;
-            if gpu_memory_faulted() || (offset >> 6) > 65535 - MAP_RING_GROUP_DATA.first_sector {
-                halt(0x7a12);
-            }
-            let sector = MAP_RING_GROUP_DATA.first_sector + (offset >> 6);
-            let at = ((sector & 255) << 6) + (offset & 63);
-            // Immutable group records can be read in place. Keep the existing
-            // bounded copy for the occasional chunk spanning two windows.
-            if size <= 16384 - at {
-                saved = read_dseg_page(3);
-                let page = sector >> 8;
-                if saved != page {
-                    unsafe {
-                        write_dseg_page(3, page);
-                    }
-                    mapped = true;
-                }
-                words = unsafe { Ptr::from_addr(0xc000 + at).as_u16_array() };
-            } else if !gpu_window_asset_read(words, MAP_RING_GROUP_DATA.first_sector, offset, size)
-            {
+            if !gpu_window_asset_read(
+                words,
+                MAP_RING_GROUP_DATA.first_sector,
+                first * RING_GROUP_WORDS,
+                count * RING_GROUP_WORDS,
+            ) {
                 halt(0x7a12);
             }
             let mut i: u16 = 0;
@@ -1015,18 +1444,13 @@ impl RangeVisibility {
             let mut pending = base * 5;
             while i < count {
                 let at = i * RING_GROUP_WORDS;
-                let unit = words[at + 4];
+                let unit = map_range_select_index()[words[at + 10]];
                 all[base + i] = unit;
                 if classification == 2 {
                     select_unit(mask, unit);
                 } else {
-                    let marked = mask[unit >> 4] & (1u16 << (unit & 15)) != 0;
-                    // The frame output is an OR per unit. Deferred groups stay
-                    // in fringe so another view can still select them later.
-                    let mut status = 1u16;
-                    if !marked {
-                        status = anchor_sphere(self.axes.add(24), words, at);
-                    }
+                    let bound = group_bound(words, at);
+                    let status = anchor_sphere(self.axes.add(24), &bound);
                     if status == 3 {
                         visible[accepted] = unit;
                         accepted += 1;
@@ -1035,15 +1459,12 @@ impl RangeVisibility {
                         fringe[pending] = words[at];
                         fringe[pending + 1] = words[at + 1];
                         fringe[pending + 2] = words[at + 2];
-                        fringe[pending + 3] = words[at + GROUP_RADIUS_WORD];
+                        fringe[pending + 3] = words[at + 6];
                         fringe[pending + 4] = unit;
                         pending += 5;
-                        let mut visible_now = marked || (self.new_anchor && status == 2);
-                        if !self.new_anchor && !marked {
-                            let bound = group_bound(words, at);
-                            visible_now = visible_sphere(self.axes, &bound);
-                        }
-                        if !marked && visible_now {
+                        if (self.new_anchor && status == 2)
+                            || (!self.new_anchor && visible_sphere(self.axes, &bound))
+                        {
                             select_unit(mask, unit);
                         }
                     }
@@ -1071,24 +1492,16 @@ impl RangeVisibility {
             }
             i = base * 5;
             while i < chunks[slot + 3] {
-                let unit = fringe[i + 4];
-                if mask[unit >> 4] & (1u16 << (unit & 15)) == 0 {
-                    let bound = Vec4 {
-                        x: compact_signed(fringe[i]),
-                        y: compact_signed(fringe[i + 1]),
-                        z: compact_signed(fringe[i + 2]),
-                        w: compact_unsigned(fringe[i + 3]),
-                    };
-                    if visible_sphere(self.axes, &bound) {
-                        select_unit(mask, unit);
-                    }
+                let bound = Vec4 {
+                    x: compact_signed(fringe[i]),
+                    y: compact_signed(fringe[i + 1]),
+                    z: compact_signed(fringe[i + 2]),
+                    w: compact_unsigned(fringe[i + 3]),
+                };
+                if visible_sphere(self.axes, &bound) {
+                    select_unit(mask, fringe[i + 4]);
                 }
                 i += 5;
-            }
-        }
-        if mapped {
-            unsafe {
-                write_dseg_page(3, saved);
             }
         }
     }
@@ -1142,20 +1555,12 @@ fn store_sphere_axes(view: &Mat3x4, target: Ptr) {
 
 // 0: stable reject, 1: fringe reject, 2: fringe accept, 3: stable accept.
 // The side guards round up MOTION * (1 + slope), including fixed-point error.
-fn anchor_sphere(axes: Ptr, words: Array<u16>, at: u16) -> u16 {
-    // Consume the packed bound directly; the caller only expands a Vec4 when
-    // an older anchor also requires a test against the current view.
-    let center = vec4::new(
-        compact_signed(words[at]),
-        compact_signed(words[at + 1]),
-        compact_signed(words[at + 2]),
-        fix32::one(),
-    );
-    let bound_radius = compact_unsigned(words[at + GROUP_RADIUS_WORD]);
+fn anchor_sphere(axes: Ptr, bound: &Vec4) -> u16 {
+    let center = vec4::new(bound.x, bound.y, bound.z, fix32::one());
     let depth = -fdot(vec4::import(axes.add(16)), center);
-    let radius = bound_radius + fix!(0.0078125);
+    let radius = bound.w + fix!(0.0078125);
     let near = depth + radius;
-    let far = DISPLAY_DISTANCE - (depth - bound_radius);
+    let far = DISPLAY_DISTANCE - (depth - bound.w);
     if near <= fix32::zero() {
         return if near <= -MOTION { 0 } else { 1 };
     }
@@ -1190,6 +1595,142 @@ fn visible_sphere(axes: Ptr, bound: &Vec4) -> bool {
     fdot(vec4::import(axes.add(8)), center).abs() <= depth * Y_PER_DEPTH + radius * fix!(1.107)
 }
 
+fn select_fallback_units(view: &View, route_s: fix32, mut mask: Array<u16>, scratch: Array<u16>) {
+    let mut at = 0u16;
+    while at < OPAQUE_MASK_WORDS {
+        mask[at] = 0;
+        at += 1;
+    }
+    if gpu_memory_faulted() {
+        halt(0x7a12);
+    }
+    // Mat3x4 stores its three Q16.16 rows in eight-word layout order.
+    let axes = addr_of(&view.matrix);
+    let route_active = route_s >= fix32::zero();
+    let mut coarse = map_clusters();
+    let mut asset = MAP_GROUP_DATA;
+    let mut stride = GROUP_WORDS;
+    let mut first = 0u16;
+    let mut remaining = 0u16;
+    if route_active {
+        let directory = map_ring_segments();
+        let at = (route_s.to_int() as u16) * RING_SEGMENT_WORDS;
+        first = directory[at];
+        remaining = directory[at + 1];
+        coarse = map_ring_chunks();
+        asset = MAP_RING_GROUP_DATA;
+        stride = RING_GROUP_WORDS;
+    }
+    let saved = read_dseg_page(3);
+    let mut mapped = saved;
+    let mut cluster = 0u16;
+    while (route_active && remaining != 0) || (!route_active && cluster < CLUSTER_COUNT) {
+        let mut header = cluster * CLUSTER_WORDS;
+        let mut count: u16 = 0;
+        let mut offset: u16 = 0;
+        if route_active {
+            header = (first / RING_CHUNK_GROUPS) * CLUSTER_WORDS;
+            count = coarse[header + 14] + coarse[header + 15] - first;
+            if count > remaining {
+                count = remaining;
+            }
+            offset = first * stride;
+        } else {
+            offset = coarse[header + 14];
+            count = coarse[header + 15];
+        }
+        let classification = if TANKRACER_POLICY != 0 {
+            classify_cluster(view, coarse, header)
+        } else {
+            2u16
+        };
+        if classification != 0 {
+            let words = count * stride;
+            let relative = offset >> 6;
+            let bias = offset & 63;
+            // Cluster records come from the linked directory and occupy this asset.
+            if words == 0 || relative + ((bias + words - 1) >> 6) >= asset.sector_count {
+                halt(0x7a12);
+            }
+            let first = asset.first_sector + relative;
+            let position = ((first & 255) << 6) | bias;
+            // Group scanning only reads this aperture. A split cluster uses
+            // the bounded asset copy, which restores the current mapping.
+            if position + words <= 16384 {
+                let page = first >> 8;
+                if mapped != page {
+                    unsafe { write_dseg_page(3, page) };
+                    if read_dseg_page(3) != page {
+                        unsafe { write_dseg_page(3, saved) };
+                        halt(0x7a12);
+                    }
+                    mapped = page;
+                }
+                let rows = unsafe { Ptr::from_addr(0xc000 | position).as_u16_array() };
+                select_fallback_cluster(axes, mask, rows, words, stride, classification);
+            } else {
+                if !gpu_window_asset_read(scratch, asset.first_sector, offset, words) {
+                    halt(0x7a12);
+                }
+                select_fallback_cluster(axes, mask, scratch, words, stride, classification);
+            }
+        }
+        if route_active {
+            remaining -= count;
+            first += count;
+            if first == RING_GROUP_COUNT {
+                first = 0;
+            }
+        } else {
+            cluster += 1;
+        }
+    }
+    if mapped != saved {
+        unsafe { write_dseg_page(3, saved) };
+        if read_dseg_page(3) != saved {
+            halt(0x7a12);
+        }
+    }
+}
+
+fn select_fallback_cluster(
+    axes: Ptr,
+    mask: Array<u16>,
+    rows: Array<u16>,
+    end: u16,
+    stride: u16,
+    classification: u16,
+) {
+    let mut record = 0u16;
+    while record < end {
+        if classification == 2 || visible_linked_group(axes, rows, record) {
+            select_unit(mask, map_range_select_index()[rows[record + 10]]);
+        }
+        record += stride;
+    }
+}
+
+fn visible_linked_group(axes: Ptr, words: Array<u16>, at: u16) -> bool {
+    // The homogeneous lane adds the view translation before narrowing.
+    // A Q16.16 translation contributes an exact multiple of 65536.
+    let center = vec4::new(
+        compact_signed(words[at]),
+        compact_signed(words[at + 1]),
+        compact_signed(words[at + 2]),
+        fix32::one(),
+    );
+    let depth = -fdot(vec4::import(axes.add(16)), center);
+    let bound = compact_unsigned(words[at + 6]);
+    let radius = bound + fix!(0.0078125);
+    if depth + radius <= fix32::zero() || depth - bound > DISPLAY_DISTANCE {
+        return false;
+    }
+    if fdot(vec4::import(axes), center).abs() > depth * X_PER_DEPTH + radius * fix!(1.273) {
+        return false;
+    }
+    fdot(vec4::import(axes.add(8)), center).abs() <= depth * Y_PER_DEPTH + radius * fix!(1.107)
+}
+
 fn absolute_basis(axis: Vec4) -> Vec3 {
     Vec3::new(axis.x.abs(), axis.y.abs(), axis.z.abs())
 }
@@ -1213,7 +1754,7 @@ fn group_bound(words: Array<u16>, at: u16) -> Vec4 {
         x: compact_signed(words[at]),
         y: compact_signed(words[at + 1]),
         z: compact_signed(words[at + 2]),
-        w: compact_unsigned(words[at + GROUP_RADIUS_WORD]),
+        w: compact_unsigned(words[at + 6]),
     }
 }
 
@@ -1270,33 +1811,45 @@ fn visible_group(view: &View, words: Array<u16>, at: u16, bound: &Vec4, depth: f
 }
 
 fn classify_cluster(view: &View, words: Array<u16>, at: u16) -> u16 {
-    let bound = row(words, at);
-    let depth = -project(&view.matrix.row2, &bound);
-    let extent = vec3::new(
-        fixed(words, at + 8),
-        fixed(words, at + 10),
-        fixed(words, at + 12),
-    );
-    // Keep projected bounds in scalar locals for both reject and full-accept
-    // tests. Boundary groups still use the original per-group visibility path.
-    let z_extent = extent_at(&view.absolute.row2, extent);
-    let farthest = depth + z_extent;
-    if farthest <= fix32::zero() || depth - bound.w > DISPLAY_DISTANCE {
+    let center = vec3::load_words(words, at);
+    let radius = fix32::load_words(words, at + 6);
+    // Load the RCC rows in source order: the matrix has four Q16.16 lanes
+    // per row, and its absolute basis has three. Keep projected bounds in F registers.
+    let z = vec4::import(addr_of(&view.matrix.row2));
+    let depth = -(fdot(vec3::new(z.x(), z.y(), z.z()), center) + z.w());
+    if depth - radius > DISPLAY_DISTANCE {
         return 0;
     }
-    let x = project(&view.matrix.row0, &bound).abs();
-    let x_extent = extent_at(&view.absolute.row0, extent);
+    let extent = vec3::load_words(words, at + 8);
+    let z_extent = fdot(
+        vec3::load_words(unsafe { addr_of(&view.absolute.row2).as_u16_array() }, 0),
+        extent,
+    );
+    let farthest = depth + z_extent;
+    if farthest <= fix32::zero() {
+        return 0;
+    }
+    let axis = vec4::import(addr_of(&view.matrix.row0));
+    let x = (fdot(vec3::new(axis.x(), axis.y(), axis.z()), center) + axis.w()).abs();
+    let x_extent = fdot(
+        vec3::load_words(unsafe { addr_of(&view.absolute.row0).as_u16_array() }, 0),
+        extent,
+    );
     if x > farthest * X_PER_DEPTH + x_extent {
         return 0;
     }
-    let y = project(&view.matrix.row1, &bound).abs();
-    let y_extent = extent_at(&view.absolute.row1, extent);
+    let axis = vec4::import(addr_of(&view.matrix.row1));
+    let y = (fdot(vec3::new(axis.x(), axis.y(), axis.z()), center) + axis.w()).abs();
+    let y_extent = fdot(
+        vec3::load_words(unsafe { addr_of(&view.absolute.row1).as_u16_array() }, 0),
+        extent,
+    );
     if y > farthest * Y_PER_DEPTH + y_extent {
         return 0;
     }
     let nearest = depth - z_extent;
     if nearest > fix32::zero()
-        && depth + bound.w <= DISPLAY_DISTANCE
+        && depth + radius <= DISPLAY_DISTANCE
         && x + x_extent <= nearest * X_PER_DEPTH
         && y + y_extent <= nearest * Y_PER_DEPTH
     {
@@ -1307,14 +1860,14 @@ fn classify_cluster(view: &View, words: Array<u16>, at: u16) -> u16 {
 
 // Render-only s=segment+t. Any accepted point is on a real segment; nearest
 // accuracy is unnecessary because the corridor check is the enclosure proof.
-fn route_position(view: &View) -> fix32 {
-    let translation = vec3::new(view.matrix.row0.w, view.matrix.row1.w, view.matrix.row2.w);
+fn route_position(matrix: &Mat3x4) -> fix32 {
+    let translation = vec3::new(matrix.row0.w, matrix.row1.w, matrix.row2.w);
     let camera_x = -fdot(
-        vec3::new(view.matrix.row0.x, view.matrix.row1.x, view.matrix.row2.x),
+        vec3::new(matrix.row0.x, matrix.row1.x, matrix.row2.x),
         translation,
     );
     let camera_z = -fdot(
-        vec3::new(view.matrix.row0.z, view.matrix.row1.z, view.matrix.row2.z),
+        vec3::new(matrix.row0.z, matrix.row1.z, matrix.row2.z),
         translation,
     );
     let corridor = fix32::from_words(MAP_RING_ACCEPT_LOW, MAP_RING_ACCEPT_HIGH);

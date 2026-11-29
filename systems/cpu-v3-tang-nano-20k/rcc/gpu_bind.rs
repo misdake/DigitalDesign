@@ -29,13 +29,26 @@ fn gpu_bind_copy(c: Array<u16>, dst: u16, data: Array<u16>, src: u16, words: u16
         left -= 1;
     }
 }
-fn gpu_bind_world_prepare(model: Array<u16>, mut native: Array<u16>) {
+fn gpu_bind_world_prepare(model: Array<u16>, native: Array<u16>, template: bool) {
     // Assemble two 64-byte sections from tightly packed source matrices.
     // Transform padding never becomes a GPU coefficient or material value.
-    gpu_bind_copy(native, GPU_SCRATCH_INSTANCE, model, 0, 24);
-    gpu_bind_copy(native, GPU_SCRATCH_INSTANCE + 32, model, 24, 18);
-    native[GPU_SCRATCH_INSTANCE + 24] = 0;
-    native[GPU_SCRATCH_INSTANCE + 25] = 1;
+    let source = model.as_ptr();
+    let world = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
+    vec4::export(vec4::import(source), world);
+    vec4::export(vec4::import(source.add(8)), world.add(8));
+    vec4::export(vec4::import(source.add(16)), world.add(16));
+    unsafe {
+        world.write(24, 0);
+        world.write(25, 1);
+    }
+    if !template {
+        vec4::export(vec4::import(source.add(24)), world.add(32));
+        vec4::export(vec4::import(source.add(32)), world.add(40));
+        unsafe {
+            world.write(48, source.read(40));
+            world.write(49, source.read(41));
+        }
+    }
 }
 
 fn gpu_bind_equal(c: Array<u16>, dst: u16, data: Array<u16>, src: u16, words: u16) -> bool {
@@ -138,6 +151,12 @@ fn gpu_bind_scene_current(slot: u16) -> bool {
 // World offset, push end, command words and DRAW mode (zero for scene-only).
 // Full View and its Scene tail are one mutually exclusive upload decision.
 const GPU_BIND_PLAN_VIEW: u16 = 16;
+const GPU_BIND_PLAN_MATERIAL: u16 = 32;
+const GPU_BIND_PLAN_RESPONSE: u16 = 64;
+const GPU_BIND_PLAN_TEMPLATE: u16 = 128;
+const GPU_BIND_TEMPLATE_VALID: u16 = 1024;
+const GPU_BIND_TEMPLATE_MODE: u16 = 4;
+const GPU_BIND_TEMPLATE_READY: u16 = 7 | GPU_BIND_RESPONSE_VALID | GPU_BIND_TEMPLATE_VALID;
 fn gpu_bind_plan_fields(
     slot: u16,
     native: Array<u16>,
@@ -154,10 +173,11 @@ fn gpu_bind_plan_fields(
     }
     let part = c[GPU_GROUP_RECORDING] != 0;
     let valid = c[GPU_RECORD_VALID];
-    let world = native[GPU_SCRATCH_WORLD_MODE];
+    let mode = native[GPU_SCRATCH_WORLD_MODE];
+    let world = mode & 3;
     #[cfg(gpu_debug)]
     {
-        if !scene_only && world != 1 && world != 3 {
+        if !scene_only && mode != 1 && mode != 3 && mode != 1 | GPU_BIND_TEMPLATE_MODE {
             return false;
         }
     }
@@ -166,19 +186,42 @@ fn gpu_bind_plan_fields(
         changes |= 1;
     }
     if !scene_only {
-        let material_changed =
-            valid & 2 == 0 || !gpu_bind_equal(c, GPU_CB_RENDER, native, GPU_SCRATCH_RENDER, 12);
-        // DRAW reads uniform color directly. Only CP-consumed fields require a
-        // render drain and SET_RENDER: texture/specular/raster and lighting kind.
-        if material_changed
-            && (valid & 2 == 0
+        let template = mode & GPU_BIND_TEMPLATE_MODE != 0;
+        if template {
+            changes |= GPU_BIND_PLAN_TEMPLATE;
+        }
+        // The material template fixes every raster/response word except the
+        // texture sector, sampler and raster control. A preceding complete
+        // template binding is the proof for comparing just those inputs.
+        let fast =
+            template && valid & (6 | GPU_BIND_TEMPLATE_VALID) == (6 | GPU_BIND_TEMPLATE_VALID);
+        let raster_changed = if fast {
+            c[GPU_CB_RENDER] != native[GPU_SCRATCH_RENDER]
+                || c[GPU_CB_RENDER + 1] != native[GPU_SCRATCH_RENDER + 1]
+                || c[GPU_CB_RENDER + 4] != native[GPU_SCRATCH_RENDER + 4]
+        } else {
+            valid & 2 == 0
                 || !gpu_bind_equal(c, GPU_CB_RENDER, native, GPU_SCRATCH_RENDER, 8)
-                || !gpu_bind_equal(c, GPU_CB_RENDER + 10, native, GPU_SCRATCH_RENDER + 10, 2))
-        {
+                || !gpu_bind_equal(c, GPU_CB_RENDER + 10, native, GPU_SCRATCH_RENDER + 10, 2)
+        };
+        if raster_changed {
             changes |= 2;
         }
-        let response_changed = valid & 4 == 0
-            || !gpu_bind_equal(c, GPU_CB_RESPONSE, native, GPU_SCRATCH_INSTANCE + 26, 4);
+        let material_changed = raster_changed
+            || c[GPU_CB_RENDER + 8] != native[GPU_SCRATCH_RENDER + 8]
+            || c[GPU_CB_RENDER + 9] != native[GPU_SCRATCH_RENDER + 9];
+        let response_changed = !fast
+            && (valid & 4 == 0
+                || c[GPU_CB_RESPONSE] != native[GPU_SCRATCH_INSTANCE + 26]
+                || c[GPU_CB_RESPONSE + 1] != native[GPU_SCRATCH_INSTANCE + 27]
+                || c[GPU_CB_RESPONSE + 2] != native[GPU_SCRATCH_INSTANCE + 28]
+                || c[GPU_CB_RESPONSE + 3] != native[GPU_SCRATCH_INSTANCE + 29]);
+        if material_changed {
+            changes |= GPU_BIND_PLAN_MATERIAL;
+        }
+        if response_changed {
+            changes |= GPU_BIND_PLAN_RESPONSE;
+        }
         // Geometry writes live CP response registers. A Billboard skips that
         // update; an ordinary draw must drain before installing unknown/new data.
         if native[GPU_SCRATCH_BILLBOARD] == 0
@@ -330,6 +373,8 @@ fn gpu_bind_payload(slot: u16, native: Array<u16>, plan: Array<u16>) -> bool {
         let mut source = native;
         let mut words: u16 = 16;
         if changes & GPU_BIND_PLAN_VIEW != 0 {
+            let desired = unsafe { c.as_ptr().add(GPU_CB_CAMERA as i16).as_u16_array() };
+            gpu_scene_view_prepare(desired, native);
             source = unsafe { native.as_ptr().add(GPU_SCRATCH_VIEW as i16).as_u16_array() };
             words = 64;
         }
@@ -345,19 +390,16 @@ fn gpu_bind_payload(slot: u16, native: Array<u16>, plan: Array<u16>) -> bool {
     }
     if changes & 4 != 0 {
         let model = unsafe { Ptr::from_addr(plan[GPU_BIND_PLAN_MODEL]).as_u16_array() };
-        gpu_bind_world_prepare(model, native);
-        let instance = unsafe {
-            native
-                .as_ptr()
-                .add(GPU_SCRATCH_INSTANCE as i16)
-                .as_u16_array()
-        };
-        if !gpu_window_write_words(
-            c[GPU_RECORD_PUSH_BASE],
-            plan[GPU_BIND_PLAN_WORLD_OFFSET],
-            instance,
-            64,
-        ) {
+        let template = changes & GPU_BIND_PLAN_TEMPLATE != 0;
+        if !template || GPU_NATIVE_TEMPLATE_READY[0u16] != GPU_NATIVE_TEMPLATE_WORLD {
+            gpu_bind_world_prepare(model, native, template);
+            if template {
+                GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_WORLD;
+            }
+        }
+        let instance = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
+        let sector = c[GPU_RECORD_PUSH_BASE] + (plan[GPU_BIND_PLAN_WORLD_OFFSET] >> 6);
+        if !gpu_window_write_world(sector, instance) {
             c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
             return false;
         }
@@ -382,15 +424,26 @@ fn gpu_bind_commit(slot: u16, native: Array<u16>, plan: Array<u16>) {
         c[GPU_RECORD_GLOBAL_BLOCKS] += 1;
         c[GPU_RECORD_VALID] &= 65535 ^ GPU_BIND_SCENE_DIRTY;
     }
-    if changes & 4 != 0 {
+    if changes & GPU_BIND_PLAN_MATERIAL != 0 {
         gpu_bind_copy(c, GPU_CB_RENDER, native, GPU_SCRATCH_RENDER, 12);
+    }
+    if changes & GPU_BIND_PLAN_RESPONSE != 0 {
         gpu_bind_copy(c, GPU_CB_RESPONSE, native, GPU_SCRATCH_INSTANCE + 26, 4);
+    }
+    if changes & 4 != 0 {
         c[GPU_RECORD_INSTANCE_WORD] = plan[GPU_BIND_PLAN_WORLD_OFFSET] + 1;
         c[GPU_RECORD_INSTANCE_BLOCKS] += 1;
         let model = unsafe { Ptr::from_addr(plan[GPU_BIND_PLAN_MODEL]).as_u16_array() };
         gpu_bind_copy(c, GPU_CB_MODEL_REVISION, model, GPU_MODEL_REVISION, 4);
     }
     c[GPU_RECORD_VALID] |= changes & 7;
+    if plan[GPU_BIND_PLAN_DRAW_MODE] != 0 {
+        if changes & GPU_BIND_PLAN_TEMPLATE != 0 {
+            c[GPU_RECORD_VALID] |= GPU_BIND_TEMPLATE_VALID;
+        } else {
+            c[GPU_RECORD_VALID] &= 65535 ^ GPU_BIND_TEMPLATE_VALID;
+        }
+    }
     if plan[GPU_BIND_PLAN_DRAW_MODE] != 0 && changes & 13 != 0 {
         if native[GPU_SCRATCH_BILLBOARD] == 0 {
             c[GPU_RECORD_VALID] |= GPU_BIND_RESPONSE_VALID;

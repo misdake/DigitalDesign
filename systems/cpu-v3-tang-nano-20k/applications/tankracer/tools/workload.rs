@@ -283,6 +283,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         layout_path = Some(PathBuf::from(value));
         args.drain(index..index + 2);
     }
+    let mut sample_us: u64 = 0;
+    if let Some(index) = args.iter().position(|arg| arg == "--sample-us") {
+        sample_us = args
+            .get(index + 1)
+            .ok_or("--sample-us needs a value")?
+            .parse()?;
+        if !(1..=1_000_000).contains(&sample_us) {
+            return Err("sample interval must be 1..1000000 microseconds".into());
+        }
+        args.drain(index..index + 2);
+    }
     let probe_samples = args.last().is_some_and(|v| v == "--uv-samples");
     if probe_samples {
         args.pop();
@@ -294,7 +305,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let probe_uv = probe_uv || probe_samples;
     if !(3..=5).contains(&args.len()) || (args.len() == 5 && args[4] != "--images-only") {
         return Err(
-            "usage: tankracer-static-workload CB06 FRAMES MAX_CPU_STEPS [CAPTURE_DIRECTORY [--images-only]] [--uv-probe|--uv-samples] [--layout application.build.json]".into(),
+            "usage: tankracer-static-workload CB06 FRAMES MAX_CPU_STEPS [CAPTURE_DIRECTORY [--images-only]] [--uv-probe|--uv-samples] [--layout application.build.json] [--sample-us MICROSECONDS]".into(),
         );
     }
     let frame_limit: usize = args[1].parse()?;
@@ -339,7 +350,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_functional_gpu();
     let mut count = None;
     let mut seen = 0;
-    let mut replay = Executor::new(3_000_000);
+    let mut replay = Executor::new(12_000_000);
     let mut instructions = 0_u64;
     let mut previous_submit = 0_u64;
     let mut lowest_stack = layout.stack_top;
@@ -435,6 +446,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 layout,
             )?;
             previous_submit = instructions;
+            if sample_us != 0 {
+                machine.advance_host_time(std::time::Duration::from_micros(sample_us));
+            }
             if seen == frame_limit {
                 return Ok(());
             }

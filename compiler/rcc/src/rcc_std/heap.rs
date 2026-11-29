@@ -198,6 +198,30 @@ pub fn init_heap(begin: u16, size: u16) {
     heap_insert_free(begin, size);
 }
 
+/// Exchange the current heap state with six words of stable caller-owned storage.
+///
+/// The caller must map the selected heap before using it. All allocations must
+/// be accessed or freed with the same heap selected and mapped.
+pub fn swap_heap(state: Array<u16>) {
+    let begin = HEAP_BEGIN;
+    let end = HEAP_END;
+    unsafe {
+        addr_of(&HEAP_BEGIN).write(0, state[0u16]);
+        addr_of(&HEAP_END).write(0, state[1u16]);
+    }
+    let mut saved = state;
+    saved[0u16] = begin;
+    saved[1u16] = end;
+    let mut heads = FREE_HEADS.as_array();
+    let mut i: u16 = 0;
+    while i < 4 {
+        let head = heads[i];
+        heads[i] = saved[2 + i];
+        saved[2 + i] = head;
+        i += 1;
+    }
+}
+
 pub fn malloc(size: u16) -> Ptr {
     let pointer = try_malloc(size);
     if pointer.addr() == 0 {

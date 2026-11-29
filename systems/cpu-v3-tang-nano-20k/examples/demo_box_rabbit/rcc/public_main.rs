@@ -9,6 +9,7 @@ mod gpu_board;
 mod gpu_demo_api;
 mod motion;
 mod time;
+mod timing_check;
 
 use crate::boot_resources::{
     GPU_DEMO_AUTO_ORBIT, GPU_DEMO_RABBIT_SLICES, GPU_DEMO_RING_SECTIONS, GPU_DEMO_RING_SECTOR,
@@ -30,6 +31,7 @@ use crate::gpu_board::{board_color_a, board_color_b, board_depth, board_gpu_conf
 use crate::gpu_demo_api::{demo_grid, demo_mesh, demo_texture};
 use crate::motion::DemoMotion;
 use crate::time::{time_clear_microseconds, time_elapsed_ms, time_microseconds, time_milliseconds};
+use crate::timing_check::{timing_check_frame, timing_color_sector, TIMING_FRAMES, TIMING_REPEATS};
 
 #[static_buffer]
 const STATIC_SCENE: PreparedMemory = PreparedMemory::allocate(4096, 4096);
@@ -258,7 +260,7 @@ fn scene_material(unlit: bool) -> Material {
             .with_unlit(unlit),
     )
 }
-fn demo_run(limit: u16, budget: u16, orbit: bool) {
+fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
     // These four-word buffers are the controls/frame_stats module interfaces.
     let buttons: Buf<u16, 4> = Buf::new([0; 4]);
     let stats: Buf<u16, 4> = Buf::new([0; 4]);
@@ -305,6 +307,7 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
     dynamic_buffer = wait_gpu(&mut gpu, budget);
     let mut room_draws = PreparedDraws::new(STATIC_SCENE);
     let slice_demo = GPU_DEMO_RABBIT_SLICES != 0;
+    let verify = verify && !slice_demo && !ring_demo;
     let mut slice_draws = PreparedDraws::new(SLICE_SCENE);
     let mut offsets: Buf<u16, 33> = Buf::new([0; 33]);
     let mut slice_count = RABBIT_SLICE_GROUPS;
@@ -356,6 +359,8 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
     // Initial resource construction is outside the first motion interval.
     motion.previous_ms = time_milliseconds();
     let mut frame: u16 = 0;
+    let mut checked_frames: u16 = 0;
+    let mut timing_failed = false;
     let mut slice_start: u16 = 0;
     let mut observed: u16 = 65535;
     let mut completed = false;
@@ -376,9 +381,16 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
         );
         frame_stats_elapsed_begin(stats.as_array(), observed, completed);
         completed = false;
-        if orbit {
-            // A complete, repeatable orbit every 512 successful frames.
-            let phase = fix32::from_words(frame << 7, 0);
+        let checking = verify && checked_frames < TIMING_FRAMES;
+        if orbit || checking {
+            // Repeat each startup pose on both back buffers, then resume the orbit.
+            let mut camera_phase = frame;
+            if checking {
+                camera_phase = (checked_frames / TIMING_REPEATS) * 64;
+            } else if verify {
+                camera_phase = frame - TIMING_FRAMES;
+            }
+            let phase = fix32::from_words(camera_phase << 7, 0);
             let direction = fsincos(phase * fix32::from_words(18559, 6));
             let radius = fix!(2.8);
             camera.set_look_at_y_up(
@@ -459,8 +471,17 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
             // Only dynamic CPU storage is touched while the static GPU work runs.
             dynamic_buffer.reset();
             let mut glyphs: u16 = 0;
-            if visible {
+            if visible && !checking {
                 glyphs = prepare_ui(&mut grid, stats.as_array());
+            }
+            let show_status = verify && !checking;
+            if show_status {
+                let mut glyph: u8 = 253;
+                if timing_failed {
+                    glyph = 254;
+                }
+                grid.write_glyph(48, 14, glyph);
+                grid.write_glyph(49, 14, glyph);
             }
             {
                 let mut pass =
@@ -470,6 +491,9 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
                 pass.draw(rabbit_model.ptr(), rabbit, lit.ptr(), &view);
                 if glyphs != 0 {
                     pass.draw_ui(grid.ptr(), CellRect::new(2, 1, glyphs, 1));
+                }
+                if show_status {
+                    pass.draw_ui(grid.ptr(), CellRect::new(48, 14, 2, 1));
                 }
             }
             dev_send(7, 1, DemoPhase::DynamicRecorded as u16);
@@ -482,6 +506,18 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
         observed = time_microseconds();
         dev_send(7, 4, observed);
         dev_send(7, 1, DemoPhase::DynamicRetired as u16);
+        if checking {
+            if !timing_check_frame(checked_frames / TIMING_REPEATS, timing_color_sector(frame)) {
+                timing_failed = true;
+            }
+            checked_frames += 1;
+            if checked_frames == TIMING_FRAMES {
+                motion.previous_ms = time_milliseconds();
+                if !orbit {
+                    camera.set_pose(motion.eye, motion.angles());
+                }
+            }
+        }
         display.set_next_swap(back);
         wait_display(&mut display, budget);
         dev_send(7, 2, frame + 1);
@@ -504,8 +540,8 @@ fn demo_run(limit: u16, budget: u16, orbit: bool) {
     halt(0x600d);
 }
 fn main() {
-    demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0);
+    demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);
 }
 pub fn demo_public_three_frames() {
-    demo_run(3, 2000, false);
+    demo_run(3, 2000, false, false);
 }

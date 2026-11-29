@@ -44,6 +44,10 @@ struct GpuObjectHandle {
     slot: u16,
     generation: GpuObjectGeneration,
 }
+const GPU_OBJECT_UNBOUND: GpuObjectHandle = GpuObjectHandle {
+    slot: 0,
+    generation: GpuObjectGeneration { low: 0, high: 0 },
+};
 
 fn gpu_arena_empty() -> bool {
     GPU_OBJECT_CONTROL.live == 0

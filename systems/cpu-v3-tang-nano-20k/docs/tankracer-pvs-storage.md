@@ -7,6 +7,15 @@ tests. The guarded cone, pitch eligibility and route fallback are defined in the
 The default shared-block format preserves every mask bit, including unused tail bits. It adds no
 occlusion decision or dependency on a recorded camera path.
 
+`--static-visibility pvs` uses the fine mask and the conservative route window
+as the static selection. It skips horizontal and vertical group tests in the
+guarded domain. Views outside that domain use the precise selector. Fractional
+alpha groups still compute depth for sorting. Opaque groups and binary cutouts
+keep their prepared and material orders. A scene can use this option with any
+light effect selection. A map with opaque groups and binary cutouts can keep
+its selected ranges and cutout order while the PVS key and route window match.
+The current camera matrix still feeds the View packet for each frame.
+
 The current map reuses the route-location XZ grid: each cell covers 32×32
 source-world units (4×4 render units at scale 0.125). Its 18×27 rectangle has
 486 cells, of which 180 near the route have eligible PVS data. Each cell has

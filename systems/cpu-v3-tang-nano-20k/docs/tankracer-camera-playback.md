@@ -1,8 +1,44 @@
 # Tank Racer camera playback
 
-`bench-tankracer-static` accepts two forms of `--camera` JSON. A list of views
+`bench-tankracer-static` defaults to the synchronized Rust replay in
+`applications/tankracer/assets/england/cameras-replay.json.gz`. It accepts three
+forms of `--camera` JSON, either ordinary UTF-8 or gzip. A list of views
 advances one entry per submitted frame, preserving the measurement workflow.
 Each view contains `eye`, `target` and optional `up` in source-world coordinates.
+
+`--dynamic scene` selects `cameras-effects.json.gz`: five recorded two-second
+clips at 30 samples/s, paired with its finished model/light package. Its 300
+samples retain source update IDs and `source_simulation_ms`. Presentation times
+are rebased onto a ten-second loop, with explicit cuts between clips.
+
+## Recorded example
+
+`tankracer.camera-replay.v1` contains `start_ms`, `duration_ms`,
+`frames_per_second`, `frame_count`, provenance and `samples`. Each sample holds
+its original operation `sequence`, `simulation_ms`, integer `position` and nine
+Q12 `basis` components. At each uniform presentation time, export selects the
+last fully completed original update. All input ticks still run at their recorded
+dt, preserving physics, update order and RNG. Export compares the initial state
+and every replayed update against every recorded diagnostic field.
+
+Positions use 1024 simulation units per source-world unit. The loader applies
+the ChaseCamera's integer publication step `(position >> 3) / 128`. Forward and
+up are basis rows 2 and 1, divided by 4096. The camera uses the static map's Y-up,
+Z-unreflected coordinates; render scaling remains owned by the scene packer.
+These samples retain the recorded movement and roll. Their time and orientation
+are not adjusted to close the clip seam.
+
+The default export selects simulation time 0–60 seconds at 30 Hz: 1800 samples,
+with exact comparison through update 3750, including 600,160 diagnostic values.
+It occupies 86,400 immutable native view bytes after packing. Only the current
+48-byte view is read into CPU memory. Its compressed camera input is about 61 KB.
+
+The compact camera and GPU-ready dynamic pose blocks are retained as a
+temporary rendering example. `replay.json` records their duration, sample rate
+and payload hashes. Finished dynamic resources are described in
+[dynamic resources](tankracer-dynamic-rendering.md).
+
+## Interpolated loop
 
 A `tankracer.camera-loop.v1` object provides `views` as closed path knots,
 `duration_seconds` (1–60) and `frames_per_second` (1–60). The build expands the

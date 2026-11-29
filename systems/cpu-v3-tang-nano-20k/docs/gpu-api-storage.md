@@ -79,12 +79,66 @@ Creation/static `*Desc` values remain plain copyable values.
 `TextureView` stores its six words directly. `Pass`, `PreparedPart` and
 `UnlitBank::add` borrow it only while recording or registering a binding.
 The recorded binding retains the physical extent and sampling fields.
+`TextureView::from_native(desc, address)` validates the native footprint and
+builds the same value directly, including in a const asset table. It allocates
+no Texture owner; the producer retains the native bytes through GPU retirement.
+`UnlitMaterial` pre-encodes a native texture binding for `Pass::draw_unlit_material`.
+The pass supplies depth, blend, filter and LOD bias. The draw supplies packed RG/BA
+tint and a Transform. `TransformPtr::set_unlit_world` reads 24 position words and
+keeps the existing normal matrix. Supply matching matrices before using lit shading.
+  After a complete unlit template binding, subsequent template draws compare
+  texture sector, sampler, raster control, tint and transform revision. The
+  native scratch retains the template's fixed words and identity normal matrix
+  until a general encoder borrows it. Template draws write the position matrix
+  directly. `Pass::draw_unlit_batch` resolves the mesh and transform once for
+  consecutive draws in their supplied order. `Pass::draw_unlit_asset_batch`
+  reads up to eight five-word draw records directly from an immutable mapped
+  asset page. It checks the last sector of the nonempty span against the
+  validated asset extent. It uses a bounded copy across a DSEG page and
+  restores DSEG3 when recording returns. The mesh directory base is resolved
+  once per row batch, and each row retains its mesh range check. Its optional half-color flag halves
+  each RGB channel and retains alpha. `Pass::draw_unlit_asset_batch_world`
+  updates the position matrix and records the batch through the same resolved
+  Transform. `Pass::draw_unlit_asset_batch_world_from_owners` borrows the Mesh
+  and updates the owning Transform directly. Its linked rows address the
+  owning Mesh's range. `Pass::draw_unlit_asset_batch_at_world` stages position
+  words directly when the template pass is ready. It uploads a complete World
+  before the first draw, then drops the recorded canonical revision so a later
+  Transform draw can restore its own World. The general binding path can use
+  the caller-provided scratch Transform. `Pass::draw_unlit_meshlets` takes
+  consecutive meshlets with one material index and A8 packed into each
+  binding word. It records a single range for adjacent meshlets with the same
+  packed binding, preserving their input order. It uses white RGB. Asset loaders
+  validate the packed material indices. A synchronous batch shares the staged
+  position coefficients and recorded revision across its World uploads. A
+  single-meshlet row following the same material in a staged unlit batch uses
+  the existing World coefficients, raster state and resource read facts. It
+  uploads a new World packet when the tint changes. The next batch establishes
+  its own coefficients before uploading a World packet. The position update
+  tests the low word of X translation first. Matching words still require a
+  complete comparison before reusing the Transform revision. The unlit encoder
+  receives a nonempty range from a live Mesh slice or a checked asset row and
+  uses that range directly on the staged path. Each recording retains its
+  latest validated mesh and texture ranges. The common path encodes the draw
+  directly when both ranges are covered. A changed range uses hints into the CB
+  fact table and reserves any new reads before recording. It publishes new facts
+  after encoding succeeds.
+  Once View and the fixed unlit response are live, a World-only upload shares
+  the data wait before the first meshlet draw. A raster-state change waits for
+  that upload before installing its material.
+  A successful binding plan establishes the open recording phase. Each mesh
+  range then checks command and push capacity once for that whole range.
+  Resetting the recording clears its cached ranges. World packets use four
+  aligned cache-line copies. Short command runs use cached stores and are
+  published by the regular submission fence.
 The existing flags word also holds the two-bit mip minimum/fixed-grid exponent;
 no additional arena words or recorded payload are allocated for it.
 
 For example, `let mesh = Mesh::from_native(desc); let mesh_ptr = mesh.ptr();`
 creates one owner and a copyable reference. Calls to `pass.draw(transform_ptr, mesh_ptr, ...)`
 reuse the reference; `mesh.release()` consumes the owner after its last use.
+The CPU directory holds pre-encoded meshlet DMA words. A slice only changes the
+input-page bit as it emits commands. The external directory format stays the same.
 `Gpu`, `Display`, `CommandBuffer` and `Pass` retain their existing ownership and
 borrowing protocols. In particular, submit still consumes the command buffer.
 
@@ -316,7 +370,9 @@ keep forward word order.
 Native World preparation writes each coefficient only when the Transform binding
 changes. Material fields are encoded directly at native scratch116..127, the
 final World tail, rather than copied from a separate Render span. Only defined
-padding and the homogeneous constant are explicitly initialized.
+padding and the homogeneous constant are explicitly initialized. The recorder
+passes the already resolved push sector and the aligned World staging pointer
+to the four-line transport. The transport keeps its DSEG3 checks and waits.
 
 Public matrix operations retain value arguments and their isolated snapshots.
 Scene scalar and three-component reads and writes use exact two- and six-word
@@ -338,6 +394,24 @@ reads the newest dirty source line, and discards obsolete dirty destination alia
 It does not remap stack/global segments. Submit still publishes scalar writes.
 GPU commands, capture decoding and replay ABI are unchanged: only command-stream
 start and valid length differ.
+
+### Published unlit World palettes
+
+The application may prepare a small disjoint allocation of complete World
+packets before recording. Each sector pairs one transform and one raster
+binding with its opacity. The palette stores the corresponding native layout,
+raster and DMA words in a six-word CPU record per sector. Both representations
+remain stable throughout use.
+
+The linked meshlet recorder registers the palette, mesh and texture extents as
+one resource group, then traverses the original draw order. A staged draw can
+reference a published sector directly. An unestablished View, Scene or World
+binding uses the ordinary encoder until it establishes that proof. Material
+transitions retain the original render drain and data wait. The GPU reads a
+complete World sector in either path. While copying a staged World, the CPU
+prepares each next line address before waiting. LCOPY latches the physical
+addresses at issue, so the last copy can finish while the recorder restores
+DSEG3. Each line retains its completion and error check.
 
 ### Color and depth plane copies
 
@@ -541,6 +615,9 @@ the publication boundary for CPU stores.
 `UnlitBank` snapshots a validated mesh directory and deduplicates fixed unlit
 World responses and Material packets. Up to 256 World keys share the same world
 lighting. The native mesh and texture bytes stay resident through retirement.
+`with_capacity(mesh, keys)` reserves 1..256 keys when the producer knows a smaller
+bound; `new(mesh)` retains the 256-key capacity. Binding IDs and recording rules
+are identical for either allocation.
 
 `prepare_unlit` reserves a block at the current push cursor rounded up to
 64 words: a 64-word View packet, then one 64-word World slot per unique binding.
@@ -551,6 +628,12 @@ is taken once for that recording. `draw_unlit` fills each used World slot once
 and uses the same binding and meshlet command encoders as ordinary draws.
 Vertical billboard offsets use the shared View basis and the existing DRAW
 facing bit.
+
+`draw_unlit_indexed` accepts up to eight meshlet directory indices with one
+binding. It checks the complete run before publishing any commands. The write
+preserves the supplied meshlet order and the individual DMA, WAIT and DRAW
+commands, including repeated meshlets. This lets a caller batch selected
+single-meshlet ranges across holes in the directory.
 
 For a completed bank-only recording, `patch_unlit` updates View and Target
 while leaving the World packets and command stream resident. Target overlap
@@ -597,7 +680,7 @@ The implemented control words are:
 | 7 | Padded command fetch words, valid after seal |
 | 8 | Valid bits: Global1, Render2, Instance4, Camera8, State16, resident UI32, encoded-light proof64, View dirty128, Scene dirty256, known response512, sealed target proof1024 |
 | 9 / 10 | Current Pass color / depth first sector |
-| 11 | Last immutable Instance push word offset plus one |
+| 11 | World push word offset plus one, or 65535 for a resident published World |
 | 12 / 13 | UI-clean proof / last immutable UI descriptor push offset plus one |
 | 14 | Known completed terminal render fence in the recorded stream |
 | 15 | Recorded allocation-fact count, 0..64 |
@@ -610,7 +693,8 @@ The implemented control words are:
 | 104 | Color-copy source fact index plus one; zero for a depth copy |
 | 106 / 107 | Last View push word offset plus one / View allocation count |
 | 149 | Transient prepared owner arena slot; zero in frame CBs |
-| 144..148,150..159 | Reserved |
+| 144..147 | Occupied resource-fact buckets |
+| 148,150..159 | Reserved |
 
 Each configured extent has 1..512 sectors, fits physical memory, and is disjoint
 from the other extent in that record. Frame configuration is init-time only; Gpu's
@@ -651,8 +735,10 @@ Color, Depth, Buffer; access bit0 declares reads and bit1 declares writes.
 These are allocation provenance, not wire capture flags or immutable evidence.
 Equal base/count/kind entries merge access. Group preflight resolves existing
 and intra-group duplicates into a caller-local array of final table positions,
-rejecting exhaustion before native emission. Its scans advance by the four-word
-record width and convert matching offsets to table positions. Preflight leaves
+rejecting exhaustion before native emission. Four words track occupied
+first-sector buckets using bits 5..10 of the sector. A clear bit skips the
+existing table scan. An occupied bucket still requires a match on base, count
+and kind. Preflight always checks duplicates within the new group and leaves
 the input and recorded facts intact. With no intervening fact mutation,
 successful native emission consumes these positions directly. The CPU-only
 commit performs no second lookup, cannot allocate and cannot fail. Ordinary
@@ -661,7 +747,8 @@ prepared append uses a bounded64-word local plan for its complete fact group.
 Pass construction records the full color/depth allocation, including distinct
 1,600/2,048-sector capacities, rather than retaining live descriptor references.
 Native rejection leaves facts unchanged; transport failure still poisons the
-record. Reset clears only the directory count. Seal, wait and replay retain it.
+record. Reset clears the directory count and bucket bits. Seal, wait and replay
+retain both.
 Nonempty public draw records Mesh storage and, for textured draw, the copied
 TextureView extent. Nonempty UI draw records the Grid and Atlas extents. Fact
 capacity is checked before native emission and committed only after success.
@@ -679,6 +766,19 @@ is held for submission or execution. This CPU core does not SEND, publish, poll
 completion, or transfer public ownership.
 
 ## Device4 execution handoff
+
+`PreparedPart::finish_with_shared_setup` publishes a `share_state` part with a
+separate four-command setup span. After establishing Target and View, the caller
+uses `CommandBuffer::link_prepared_range_with_state` to link that span and the
+first draw range. The setup drains rendering and installs Material24 from a
+32-byte resident World tail. The draw range pins the backing for both list
+entries. Further ranges use `link_prepared_range` while the shared state is current.
+
+`Gpu::write_resident_world_position` accepts one resident World sector after
+GPU retirement. It replaces the 24 Q16.16 affine position words of an unlit
+object, preserving the rest of the World packet and the commands that load it.
+The caller keeps that backing live and keeps the sector separate from other
+CPU, GPU and Display allocations.
 
 `gpu_execute` owns one nine-word driver record: phase, owned slot plus one,
 command first sector, instruction count minus one, expected DSEG3, first error,

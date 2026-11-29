@@ -6,7 +6,6 @@ mod gpu_board;
 mod gpu_window;
 mod playback;
 mod static_buffer;
-mod unlit_world;
 mod world;
 use boot_resources::*;
 use gpu_api::*;
@@ -14,7 +13,6 @@ use gpu_board::*;
 use gpu_window::gpu_window_asset_read;
 use playback::Playback;
 use static_buffer::StaticBuffer;
-use unlit_world::UnlitWorld;
 use world::{DrawSpan, Selection, World};
 
 const MAX_RANGES: u16 = 30;
@@ -22,21 +20,37 @@ const MAX_RANGES: u16 = 30;
 #[static_buffer]
 pub const OPAQUE_STORAGE: StaticBuffer = StaticBuffer::new(PREPARED_STORAGE_BYTES, 128);
 
-struct PreparedMap {
+pub struct PreparedMap {
     pool: PreparedPool,
     // The native mesh limit bounds the ring to at most 43 command pages.
     parts: Buf<PreparedDrawsPtr, 43>,
     offsets: Ptr,
 }
 
-struct Plan {
-    ranges: u16,
-    tail_span: u16,
-    seed: DrawSpan,
+pub struct Plan {
+    pub ranges: u16,
+    pub tail_span: u16,
+    pub seed: DrawSpan,
+}
+
+impl Plan {
+    pub fn empty() -> Self {
+        Self {
+            ranges: 0,
+            tail_span: 0,
+            seed: DrawSpan {
+                first: 0,
+                count: 0,
+                material: 0,
+                item: 0,
+                page: 0,
+            },
+        }
+    }
 }
 
 impl PreparedMap {
-    fn new(world: &mut World) -> Self {
+    pub fn new(world: &mut World) -> Self {
         let mut pool = PreparedPool::new(GpuMemory::from_buffer(OPAQUE_STORAGE));
         let first = pool.allocate(8192, 32768);
         let mut result = Self {
@@ -102,19 +116,9 @@ impl PreparedMap {
 
     // Consecutive route groups share a slice. Visibility holes remain explicit;
     // only the caller's exact selected geometry enters the list.
-    fn plan(&self, world: &World, selected: &Selection, mut ranges: Array<u16>) -> Plan {
+    pub fn plan(&self, world: &World, selected: &Selection, mut ranges: Array<u16>) -> Plan {
         let offsets = unsafe { self.offsets.as_u16_array() };
-        let mut result = Plan {
-            ranges: 0,
-            tail_span: 0,
-            seed: DrawSpan {
-                first: 0,
-                count: 0,
-                material: 0,
-                item: 0,
-                page: 0,
-            },
-        };
+        let mut result = Plan::empty();
         let mut index: u16 = 0;
         if selected.opaque != 0 {
             result.seed = world.opaque_span(0);
@@ -150,7 +154,7 @@ impl PreparedMap {
         result
     }
 
-    fn append(&self, commands: &mut CommandBuffer, ranges: Array<u16>, count: u16) {
+    pub fn append(&self, commands: &mut CommandBuffer, ranges: Array<u16>, count: u16) {
         let mut index: u16 = 0;
         while index < count {
             let at = index * 3;
@@ -176,16 +180,20 @@ pub fn run() {
     let depth = board_depth();
     let mut display = Display::open();
     let mut last_present = display.frame_index();
-    let mut world = UnlitWorld::new();
-    let atlas = PreparedMap::new(&mut world.world);
+    let mut world = World::new();
+    let atlas = PreparedMap::new(&mut world);
     let ranges: Buf<u16, 90> = Buf::new([0; 90]);
+    let mut plan = Plan::empty();
     let mut playback = Playback::new();
     let mut odd = false;
     let mut active = false;
     let mut completed_color = color_b.ptr();
     loop {
-        let selected = world.world.select_frame(playback.next());
-        let plan = atlas.plan(&world.world, &selected, ranges.as_array());
+        let selected = world.select_frame(playback.next());
+        // The array contains the previous plan's immutable prepared offsets.
+        if MAP_PVS_ONLY == 0 || !selected.reuse_opaque {
+            plan = atlas.plan(&world, &selected, ranges.as_array());
+        }
         let mut back = color_b.ptr();
         if odd {
             back = color_a.ptr();
@@ -197,9 +205,7 @@ pub fn run() {
         }
         commands.begin_list(segments);
         let seed = Mesh::from_native(TRACK_MESH.subset(plan.seed.first, plan.seed.count));
-        world
-            .world
-            .record_prefix(&mut commands, seed.ptr(), &plan.seed, back, depth.ptr());
+        world.record_prefix(&mut commands, seed.ptr(), &plan.seed, back, depth.ptr());
         drop(seed);
         atlas.append(&mut commands, ranges.as_array(), plan.ranges);
         let mut tail_first = commands.command_words();
@@ -229,7 +235,7 @@ pub fn run() {
                 if odd {
                     next_back = color_a.ptr();
                 }
-                let next = world.world.select_frame(playback.next());
+                let next = world.select_frame(playback.next());
                 world.record_fallback(&mut recording, &next, next_back, depth.ptr());
                 let completed = gpu.wait();
                 last_present = present_frame(&mut display, last_present, completed_color);
