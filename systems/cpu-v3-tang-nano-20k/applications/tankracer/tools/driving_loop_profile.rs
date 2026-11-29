@@ -8,7 +8,7 @@ use cpu_v3_tang_nano_20k::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fs,
     path::Path,
@@ -57,7 +57,13 @@ fn segments(manifest: &Value) -> Result<Vec<Value>> {
     );
     Ok(rows)
 }
-fn boundaries(app: &Path, manifest: &Value, stages: bool) -> Result<Vec<Boundary>> {
+fn boundaries(
+    app: &Path,
+    manifest: &Value,
+    stages: bool,
+    frame_setup: bool,
+    frame_output: bool,
+) -> Result<Vec<Boundary>> {
     let inputs = manifest["declared_inputs"]
         .as_array()
         .ok_or("source inputs missing")?;
@@ -77,7 +83,8 @@ fn boundaries(app: &Path, manifest: &Value, stages: bool) -> Result<Vec<Boundary
         "main.rs"
     };
     let update_file = if split { "game_update.rs" } else { "main.rs" };
-    let anchors = [
+    let mut anchors = vec![
+        ("frame-setup", run_file, "if !finish_tick {", 1),
         (
             "world-control",
             run_file,
@@ -135,6 +142,10 @@ fn boundaries(app: &Path, manifest: &Value, stages: bool) -> Result<Vec<Boundary
         ),
         ("end", run_file, "mark(3);", 0),
     ];
+    if frame_output {
+        *anchors.last_mut().unwrap() = ("frame-output", run_file, "mark(3);", 0);
+        anchors.push(("end", run_file, "frame += 1;", 0));
+    }
     let mut debug = Vec::new();
     for row in segments(manifest)? {
         debug.push((
@@ -148,6 +159,9 @@ fn boundaries(app: &Path, manifest: &Value, stages: bool) -> Result<Vec<Boundary
     }
     let mut result = Vec::new();
     for (name, filename, anchor, occurrence) in anchors {
+        if name == "frame-setup" && !frame_setup {
+            continue;
+        }
         if !stages && name != "world-control" && name != "end" {
             continue;
         }
@@ -167,9 +181,22 @@ fn boundaries(app: &Path, manifest: &Value, stages: bool) -> Result<Vec<Boundary
             source["file"].as_str().ok_or("source file missing")?,
         )?)?;
         let source_lines: Vec<_> = text.lines().collect();
+        let live_views = name == "world-control"
+            && source_lines.iter().any(|line| {
+                line.trim()
+                    .starts_with("peers.hit = integer::from_i16(-1);")
+            });
         let mut lines = Vec::new();
         for (index, line) in source_lines.iter().enumerate() {
-            if line.trim().starts_with(anchor) {
+            let line = line.trim();
+            let matches = if live_views {
+                line.starts_with("game_update::tick(&mut runtime,")
+            } else {
+                line.starts_with(anchor)
+                    || (name == "world-control"
+                        && line.starts_with("let vehicles = car_rows::contacts("))
+            };
+            if matches {
                 lines.push(index + 1);
             }
         }
@@ -247,6 +274,28 @@ fn rows_json(
     }
     json!(result)
 }
+
+#[derive(Clone, Default)]
+struct SegmentCounts {
+    // CSEG followed by the four data page registers. Each pair is writes/changes.
+    pages: [[u64; 2]; 5],
+    instructions: u64,
+}
+
+impl SegmentCounts {
+    fn json(&self) -> Value {
+        let rows: Vec<_> = ["CSEG", "DSEG0", "DSEG1", "DSEG2", "DSEG3"]
+            .iter()
+            .zip(self.pages)
+            .map(|(name, [writes, changes])| {
+                json!({"register":name,"writes":writes,"changes":changes,
+                    "same_page_writes":writes-changes})
+            })
+            .collect();
+        json!({"instructions":self.instructions,"registers":rows})
+    }
+}
+
 fn plane_fingerprint(memory: &[u16], base: usize) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for y in 0..240 {
@@ -260,7 +309,7 @@ fn plane_fingerprint(memory: &[u16], base: usize) -> u64 {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() < 6 {
-        return Err("usage: tankracer-driving-loop-profile ARTIFACT native|native-state|system|instruction|state|pools MAX_TICKS MAX_HOST_SECONDS OUTPUT [--frames N] [--detail] [--vblank-period TICKS]".into());
+        return Err("usage: tankracer-driving-loop-profile ARTIFACT native|native-state|system|instruction|state|pools MAX_TICKS MAX_HOST_SECONDS OUTPUT [--frames N] [--detail] [--frame-setup] [--sim-start] [--segments-only] [--call-graph] [--frame-output] [--vblank-period TICKS]".into());
     }
     if args[2] == "pools" {
         if args.len() != 6 {
@@ -270,6 +319,11 @@ fn run() -> Result<()> {
     }
     let mut prefix_frames = None;
     let mut detailed = false;
+    let mut frame_setup = false;
+    let mut sim_start = false;
+    let mut segments_only = false;
+    let mut call_graph = false;
+    let mut frame_output = false;
     let mut vblank_period = None;
     let mut option = 6;
     while option < args.len() {
@@ -279,6 +333,11 @@ fn run() -> Result<()> {
                 prefix_frames = Some(args[option].parse::<u64>()?);
             }
             "--detail" if !detailed => detailed = true,
+            "--frame-setup" if !frame_setup => frame_setup = true,
+            "--sim-start" if !sim_start => sim_start = true,
+            "--segments-only" if !segments_only => segments_only = true,
+            "--call-graph" if !call_graph => call_graph = true,
+            "--frame-output" if !frame_output => frame_output = true,
             "--vblank-period" if vblank_period.is_none() && option + 1 < args.len() => {
                 option += 1;
                 let period = args[option].parse::<u64>()?;
@@ -300,6 +359,18 @@ fn run() -> Result<()> {
         _ => return Err("unknown backend".into()),
     };
     let budget = args[3].parse::<u64>()?;
+    if segments_only && !instruction {
+        return Err("segments-only requires the instruction backend".into());
+    }
+    if call_graph && !instruction {
+        return Err("call-graph requires the instruction backend".into());
+    }
+    if frame_output && (!segments_only || !frame_setup) {
+        return Err("frame-output requires --frame-setup --segments-only".into());
+    }
+    if sim_start && !matches!(args[2].as_str(), "native" | "native-state") {
+        return Err("sim-start requires the native CPU/cache/SDRAM backend".into());
+    }
     let limit = Duration::from_secs(args[4].parse()?);
     let output = Path::new(&args[5]);
     if budget == 0 || limit.is_zero() || output.exists() {
@@ -316,8 +387,16 @@ fn run() -> Result<()> {
         &manifest,
         "tankracer-driving-assets/assets.json",
     )?)?;
+    if frame_output && (assets["rendering"].is_null() || assets["validation"] != false) {
+        return Err("frame-output requires a combined runtime artifact".into());
+    }
     let cases = assets["cases"].as_array().ok_or("cases missing")?;
-    if cases.len() != 1 {
+    if cases.len() != 1
+        && !(assets["qualification_scope"] == "recording"
+            && cases
+                .iter()
+                .all(|c| c["cars"] == 1 && c["world_pass"] == false))
+    {
         return Err("select one driving trajectory".into());
     }
     let authored_frames = if cases[0]["world_pass"] == true {
@@ -338,7 +417,7 @@ fn run() -> Result<()> {
         return Err("frame-prefix sampling requires a recorded-I/O runtime".into());
     }
     let expected = prefix_frames.unwrap_or(authored_frames);
-    let tags = boundaries(app, &manifest, true)?;
+    let tags = boundaries(app, &manifest, true, frame_setup, frame_output)?;
     let mut detail = if detailed {
         Some(driving_detail::Detail::new(app, &manifest)?)
     } else {
@@ -387,11 +466,16 @@ fn run() -> Result<()> {
         }
     }
     let mut parts = vec![[0u64; 4]; tags.len()];
+    let mut segment_counts = vec![SegmentCounts::default(); tags.len()];
+    let mut segment_sites = BTreeMap::<(u16, u16), u64>::new();
+    let mut code_destinations = BTreeMap::<(u16, u16, u16), u64>::new();
+    let mut transfers = BTreeMap::<(u16, u16, u16, u16), u64>::new();
     let mut reads = vec![BTreeSet::<u32>::new(); tags.len()];
     let mut writes = reads.clone();
     let mut active: Option<usize> = None;
     let mut stage_first = (0u64, 0u64);
     let mut frame_first = stage_first;
+    let mut frame_stack_low = u16::MAX;
     let mut previous = None;
     let mut prefix = None;
     let mut frames = Vec::new();
@@ -405,6 +489,7 @@ fn run() -> Result<()> {
     let mut gpu_commands = Vec::new();
     let mut next_progress = 1_000_000;
     let mut next_vblank = vblank_period.unwrap_or(u64::MAX);
+    let mut checkpoint = None;
     if instruction {
         sim = Some(
             CpuV3SystemSim::from_single_flash(&package, 0xd00d, VBlankMode::Manual)?
@@ -415,6 +500,40 @@ fn run() -> Result<()> {
             System::from_preloaded_cold(&package, 0xd00d)
                 .map_err(|error| format!("system startup: {error:?}"))?,
         );
+    } else if sim_start {
+        let mut setup = CpuV3SystemSim::from_single_flash(&package, 0xd00d, VBlankMode::Manual)?
+            .with_functional_gpu();
+        let begin = &tags[0];
+        let mut steps = 0u64;
+        while (setup.cpu().code_segment(), setup.cpu().pc()) != (begin.segment, begin.pc) {
+            if steps >= budget || started.elapsed() >= limit {
+                return Err("sim-start did not reach the requested frame boundary".into());
+            }
+            if setup.waiting_for_vblank() || setup.blocked_on_vblank() {
+                setup.advance_vblank();
+            }
+            if let StepOutcome::Halted { signal } = setup
+                .step()
+                .map_err(|error| format!("sim-start: {error:?}"))?
+            {
+                return Err(format!("sim-start halted before the frame: {signal:#x}").into());
+            }
+            steps += 1;
+        }
+        let digest = Sha256::digest(
+            setup
+                .cpu()
+                .physical_memory_slice()
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        checkpoint = Some(json!({
+            "steps":steps,"cseg":begin.segment,"pc":begin.pc,
+            "registers":setup.cpu().registers(),"dseg":setup.cpu().data_segments(),
+            "memory_sha256":format!("{digest:x}"),"cache_start":"cold",
+        }));
+        native = Some(CpuV3SystemEmu::from_instruction_sim(setup)?);
     } else {
         native = Some(
             CpuV3SystemEmu::from_single_flash(&package, 0xd00d, VBlankMode::Manual)?
@@ -443,24 +562,30 @@ fn run() -> Result<()> {
                 next_progress += 1_000_000;
             }
         }
-        let (pc, retired) = if let Some(s) = &sim {
+        let (pc, retired, stack) = if let Some(s) = &sim {
             (
                 Some((s.cpu().code_segment(), s.cpu().pc())),
                 s.cpu().retired_words(),
+                s.cpu().registers()[13],
             )
         } else if let Some(s) = &system {
             let core = s.core();
             (
                 core.executing_instruction_address(),
                 u64::from(core.retired_words()),
+                core.architectural_gprs()[13],
             )
         } else {
             let core = native.as_ref().unwrap().core();
             (
                 core.executing_instruction_address(),
                 u64::from(core.retired_words()),
+                core.architectural_gprs()[13],
             )
         };
+        if active.is_some() {
+            frame_stack_low = frame_stack_low.min(stack);
+        }
         if instruction || pc != previous {
             if let Some((segment, pc)) = pc {
                 if let Some(index) = tags.iter().position(|p| p.segment == segment && p.pc == pc) {
@@ -469,6 +594,7 @@ fn run() -> Result<()> {
                             return Err("overlapping frame boundaries".into());
                         }
                         frame_first = (ticks, retired);
+                        frame_stack_low = stack;
                     }
                     if let Some(old) = active.take() {
                         parts[old][0] += ticks - stage_first.0;
@@ -480,9 +606,52 @@ fn run() -> Result<()> {
                             {
                                 return Err("stage timing coverage differs".into());
                             }
-                            let mut row = json!({"serial":frames.len(),"ticks":ticks-frame_first.0,"retired_words":retired-frame_first.1,"stages":rows_json(&parts,&reads,&writes,&tags,instruction)});
+                            let mut row = json!({"serial":frames.len(),"ticks":ticks-frame_first.0,"retired_words":retired-frame_first.1,"stages":rows_json(&parts,&reads,&writes,&tags,instruction && !segments_only)});
                             row["begin_cycle"] = json!(frame_first.0);
                             row["end_cycle"] = json!(ticks);
+                            row["minimum_stack_word"] = json!(frame_stack_low);
+                            if call_graph {
+                                row["transfers"] = json!(transfers
+                                    .iter()
+                                    .map(|(&(from, site, to, target), &count)| [
+                                        u64::from(from),
+                                        u64::from(site),
+                                        u64::from(to),
+                                        u64::from(target),
+                                        count
+                                    ])
+                                    .collect::<Vec<_>>());
+                                transfers.clear();
+                            }
+                            if instruction {
+                                let mut total = SegmentCounts::default();
+                                for (stage, counts) in segment_counts[..index].iter().enumerate() {
+                                    row["stages"][stage]["segments"] = counts.json();
+                                    total.instructions += counts.instructions;
+                                    for (sum, part) in total.pages.iter_mut().zip(counts.pages) {
+                                        sum[0] += part[0];
+                                        sum[1] += part[1];
+                                    }
+                                }
+                                row["segments"] = total.json();
+                                let mut sites: Vec<_> = segment_sites.iter().collect();
+                                sites.sort_by_key(|(address, count)| {
+                                    (std::cmp::Reverse(**count), **address)
+                                });
+                                row["segments"]["top_sites"] = json!(sites.iter().take(32)
+                                    .map(|((segment, pc), count)| json!({"cseg":segment,"pc":pc,"instructions":count}))
+                                    .collect::<Vec<_>>());
+                                let mut destinations: Vec<_> = code_destinations.iter().collect();
+                                destinations.sort_by_key(|(address, count)| {
+                                    (std::cmp::Reverse(**count), **address)
+                                });
+                                row["segments"]["top_code_destinations"] = json!(destinations.iter().take(48)
+                                    .map(|((from, to, pc), count)| json!({"from":from,"to":to,"pc":pc,"jumps":count}))
+                                    .collect::<Vec<_>>());
+                                segment_counts.fill(SegmentCounts::default());
+                                segment_sites.clear();
+                                code_destinations.clear();
+                            }
                             if let Some(detail) = &mut detail {
                                 let registers = if let Some(s) = &sim {
                                     *s.cpu().registers()
@@ -604,7 +773,9 @@ fn run() -> Result<()> {
                 let registers = s.cpu().registers();
                 match op {
                     Instruction::Load { base, offset, .. }
-                    | Instruction::Store { base, offset, .. } => {
+                    | Instruction::Store { base, offset, .. }
+                        if !segments_only =>
+                    {
                         let offset =
                             prefix.map_or(offset as u16, |v: u16| (v << 4) | (offset as u16 & 15));
                         access = Some((
@@ -619,15 +790,15 @@ fn run() -> Result<()> {
                         subop,
                         mode,
                         ..
-                    } if subop <= 1 => {
+                    } if !segments_only && subop <= 1 => {
                         access = Some((
                             registers[usize::from(x)],
                             2 * u16::from(1 + (mode & 3)),
                             subop == 1,
                         ));
                     }
-                    Instruction::LineCopy { .. } => {
-                        return Err("LCOPY traffic needs a separate measurement".into())
+                    Instruction::LineCopy { .. } if !segments_only => {
+                        return Err("LCOPY traffic needs a separate measurement".into());
                     }
                     _ => {}
                 }
@@ -641,6 +812,46 @@ fn run() -> Result<()> {
                 };
             }
             if s.cpu().retired_words() != retired {
+                if let (Some(index), Some((segment, pc)), Some(op)) = (active, pc, decoded) {
+                    let counters = &mut segment_counts[index];
+                    if call_graph
+                        && matches!(
+                            op,
+                            Instruction::JumpRelative { .. }
+                                | Instruction::JumpAndLinkRegister { .. }
+                                | Instruction::JumpRegister { target: 0..=12 }
+                                | Instruction::JumpSegment { .. }
+                        )
+                    {
+                        *transfers
+                            .entry((segment, pc, s.cpu().code_segment(), s.cpu().pc()))
+                            .or_default() += 1;
+                    }
+                    match op {
+                        Instruction::JumpSegment { .. } => {
+                            counters.instructions += 1;
+                            counters.pages[0][0] += 1;
+                            let destination = s.cpu().code_segment();
+                            counters.pages[0][1] += u64::from(destination != segment);
+                            *segment_sites.entry((segment, pc)).or_default() += 1;
+                            *code_destinations
+                                .entry((segment, destination, s.cpu().pc()))
+                                .or_default() += 1;
+                        }
+                        Instruction::WriteDataSegment { index, .. } => {
+                            counters.instructions += 1;
+                            let now = s.cpu().data_segments();
+                            for (page, (old, new)) in pages.into_iter().zip(now).enumerate() {
+                                if index.is_none_or(|i| usize::from(i) == page) {
+                                    counters.pages[page + 1][0] += 1;
+                                    counters.pages[page + 1][1] += u64::from(old != new);
+                                }
+                            }
+                            *segment_sites.entry((segment, pc)).or_default() += 1;
+                        }
+                        _ => {}
+                    }
+                }
                 if let (Some(index), Some((address, count, write))) = (active, access) {
                     parts[index][if write { 3 } else { 2 }] += u64::from(count);
                     for j in 0..count {
@@ -720,7 +931,13 @@ fn run() -> Result<()> {
     }
     let passed =
         (halted || prefix_frames.is_some()) && active.is_none() && frames.len() as u64 == expected;
-    let scope = if system.is_some() {
+    let scope = if frame_output {
+        "Frame preparation, ordered world update and rendering through command submission on the combined runtime. Recorded input installation, loading and the final presentation drain are outside."
+    } else if frame_setup && system.is_some() {
+        "Frame preparation, raw race clock, ordered world update and Stop drain on the whole-system CPU/GPU/Display/native SDRAM cycle model. The recorded input row is installed before timing; camera inputs and authored world events are installed inside timing. Loading, validation, render recording and presentation are outside. GPU work from the preceding submission may overlap the measured update. Startup is synthetic cold-preloaded."
+    } else if frame_setup {
+        "Frame preparation, raw race clock, ordered world update and Stop drain. The recorded input row is installed before timing; camera inputs and authored world events are installed inside timing. Loading, validation, rendering and presentation are outside. Native ticks model CPU/cache/SDRAM with functional GPU/Display, without shared GPU memory contention."
+    } else if system.is_some() {
         "Ordered update and Stop drain on the whole-system CPU/GPU/Display/native SDRAM cycle model. Recorded input installation, render recording, presentation and loading are outside the measured boundaries. GPU work from the preceding submission may overlap the measured physics. Startup is synthetic cold-preloaded, not a board bootloader checkpoint."
     } else {
         "Ordered update loop and Stop drain. Input installation, clock/camera preparation, assertions and loading are outside. Native ticks use first Execute presence, including boundary holds, with functional GPU/Display; GPU work and shared GPU memory competition are outside CPU cycle costs. Instruction ticks are step calls; load/store words and unique physical 32-byte lines exclude instruction fetch, cache refill and SDRAM bus traffic. A skipped branch remains in its enclosing stage."
@@ -734,10 +951,13 @@ fn run() -> Result<()> {
         "response_beats":s.statistics.response_beats,"write_beats":s.statistics.write_beats,
         "stop_pc":s.core().executing_instruction_address()})
     });
-    let report = json!({"passed":passed,"execution_complete":halted,"requested_frame_prefix":prefix_frames,"reference_checks":assets.get("validation").and_then(Value::as_bool).unwrap_or(true),"artifact_id":manifest["artifact_id"],"profiling_tool_sha256":format!("{:x}",Sha256::digest(include_bytes!("driving_loop_profile.rs"))),"backend":args[2],"clock_hz":54000000,"case":cases[0]["name"],"unit":if cases[0]["world_pass"] == true {"world_frame"} else {"vehicle_update"},"host_seconds":started.elapsed().as_secs_f64(),"ticks_with_loading_and_assertions":ticks,"frames":frames,"gpu_commands":gpu_commands,"system":final_system,
+    let report = json!({"passed":passed,"execution_complete":halted,"requested_frame_prefix":prefix_frames,"reference_checks":assets.get("validation").and_then(Value::as_bool).unwrap_or(true),"artifact_id":manifest["artifact_id"],"profiling_tool_sha256":format!("{:x}",Sha256::digest(include_bytes!("driving_loop_profile.rs"))),"backend":args[2],"clock_hz":54000000,"case":cases[0]["name"],"cases":cases,"unit":if cases[0]["world_pass"] == true {"world_frame"} else {"vehicle_update"},"host_seconds":started.elapsed().as_secs_f64(),"ticks_with_loading_and_assertions":ticks,"frames":frames,"gpu_commands":gpu_commands,"system":final_system,
         "output_timeline":detail.as_ref().map(|d| &d.events),
         "selection_profile":detail.as_ref().map(|d| &d.selections),
         "synthetic_vblank_period_ticks":vblank_period,
+        "includes_frame_setup":frame_setup,
+        "instruction_checkpoint":checkpoint,"segments_only":segments_only,"includes_frame_output":frame_output,
+        "segment_count_scope":instruction.then_some("Retired JSEG and data-page writes within the frame. A full DSEG write touches four registers. Actual before/after changes exclude same-page writes."),
         "detail_tool_sha256":detailed.then(||format!("{:x}",Sha256::digest(include_bytes!("driving_detail.rs")))),
         "detail_scope":"Exclusive instruction step counts or native/system cycle occupancy at Execute PC; missing Execute addresses are reported separately. Frame-output milestones are passive frozen-source addresses.",
         "scope":scope,
