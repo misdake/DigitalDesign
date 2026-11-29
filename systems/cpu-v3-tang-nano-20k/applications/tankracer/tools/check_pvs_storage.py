@@ -81,6 +81,24 @@ class PvsStorage(unittest.TestCase):
                 view_pvs.build_coarse([], grid, .125, [], [], [])
         self.assertEqual(view_pvs.YAW_SECTORS, original)
 
+    def test_unit_masks_keep_successor_wrapping_and_empty_cells(self):
+        records = [0] * (6 * 16)
+        records[10::16] = [4, 1, 5, 0, 3, 2]
+        # The route projection can choose segment 1 or its successor 0.
+        # Segment 0 crosses the ring end. The second cell has no segment.
+        directory = [5, 2] + [0] * 10 + [2, 1] + [0] * 10
+        units = [1, 2, 3, 0, 1, 0]
+        fine_mask = 0b100111
+        with patch.object(view_pvs, 'build', return_value=(b'', dict(enabled=True, mask_words=1))), \
+             patch.object(view_pvs, 'decode', return_value=(fine_mask,)):
+            data, info = view_pvs.build_units(records, dict(enabled=True), .125,
+                                               [0, 2], [1, 1, 0], directory, units, 4)
+        headings = view_pvs.YAW_SECTORS
+        expected = [0b1011] * headings + [0] * headings
+        actual = [view_pvs.decode(data, info, key)[0] for key in range(2 * headings)]
+        self.assertEqual(actual, expected)
+        native_cache(data, info, struct.pack(f'<{len(expected)}H', *expected))
+
     def test_nearby_headings_and_cells_share_blocks_and_keep_dirty_tail_bits(self):
         width = 78
         masks = []

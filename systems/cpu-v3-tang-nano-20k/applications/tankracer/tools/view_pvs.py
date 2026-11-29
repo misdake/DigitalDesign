@@ -67,6 +67,48 @@ def build_coarse(records, location, scale, cells, lists, directory):
         YAW_SECTORS = original
 
 
+def build_units(records, location, scale, cells, lists, directory, select_index, units):
+    """Bake the conservative route candidates directly into Prepared unit order."""
+    stride = 16
+    groups = len(records) // stride
+    segments_count = len(directory) // 12
+    groups_pvs, info = build(records, location, scale, [lists[at] != 0 for at in cells])
+    if not info['enabled']:
+        raise ValueError('Prepared unit PVS requires fine group candidates')
+    unit_ids = [select_index[records[i * stride + 10]] for i in range(groups)]
+    width = (units + 15) // 16
+    keys, masks, intern = [], [], {}
+    for cell, at in enumerate(cells):
+        segments = set(lists[at+1:at+1+lists[at]])
+        # A route projection clamped to t=1 returns the next segment's span.
+        segments |= {(i+1) % segments_count for i in segments}
+        domain = 0
+        for segment in segments:
+            first, count = directory[segment*12:segment*12+2]
+            for i in range(count):
+                domain |= 1 << ((first+i) % groups)
+        for yaw in range(YAW_SECTORS):
+            result = 0
+            if domain:
+                fine = decode(groups_pvs, info, cell * YAW_SECTORS + yaw)
+                bits = int.from_bytes(struct.pack(f'<{len(fine)}H', *fine), 'little') & domain
+                while bits:
+                    low = bits & -bits
+                    result |= 1 << unit_ids[low.bit_length() - 1]
+                    bits ^= low
+            if result not in intern:
+                intern[result] = len(masks)
+                masks.append(result.to_bytes(width * 2, 'little'))
+            keys.append(intern[result])
+    result = pack(keys, masks, width)
+    if result is None:
+        raise ValueError('Prepared unit PVS exceeds the asset budget')
+    data, encoding = result
+    return data, dict(enabled=True, mask_words=width, bytes=len(data), unique_masks=len(masks),
+                      cells=len(cells), yaw_sectors=YAW_SECTORS, selection='prepared-unit',
+                      **encoding)
+
+
 def pack(keys, masks, mask_words):
     """Share heading rows and native 16-byte mask blocks; no dependency chains."""
     if len(keys) % YAW_SECTORS:

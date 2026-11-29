@@ -1,6 +1,7 @@
 //! Static-map playback through the ordinary application and Display path.
 use crate::dsl_rt::*;
 mod boot_resources;
+mod dynamic;
 mod gpu_api;
 mod gpu_board;
 mod playback;
@@ -14,6 +15,14 @@ use playback::Playback;
 use world::World;
 
 fn main() {
+    if DYNAMIC_ENABLED != 0 {
+        if MAP_PVS_UNITS != 0 {
+            dynamic::run_prepared_units();
+        } else {
+            dynamic::run();
+        }
+        return;
+    }
     if TANKRACER_PREPARED != 0 {
         if RANGE_LIMIT != 0 {
             range_map::run();

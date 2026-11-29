@@ -1,9 +1,32 @@
-# Tank Racer static-map playback
+# Tank Racer renderer
 
 The default scene is `assets/england/scene-grid-atlas.zip`, paired with
 `assets/england/cameras-replay.json.gz`: 60 seconds of actual Rust driving at
 30 samples/s. `--camera` and `--map` select alternative staged inputs.
 The application uses the regular SDK and Display path.
+
+Dynamic playback uses five recorded two-second clips at 30 samples/s, with
+matching cameras and presentation state:
+
+```powershell
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-static --dynamic scene --out target/tankracer-dynamic
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- preview bench-tankracer-static --snapshot target/tankracer-dynamic --presents 4 --max-steps 50000000
+```
+
+`--dynamic scene` pairs `assets/england/cameras-effects.json.gz` with
+`assets/england/dynamic-scene.zip`. The clips cover explosion smoke, boost,
+pickup/animated shield, shockwave and large explosion. The package also retains
+the sampled vehicles and moving scenery. `--dynamic vehicles` selects the
+60-second race replay. Add `--prepared-selection unit-pvs --prop-ring mock`
+to include the route-ordered opaque props and one simulated pose change.
+`--replay-frame N` holds a selected camera and dynamic sample for visual checks. The
+[dynamic resource guide](../../docs/tankracer-dynamic-rendering.md) describes
+finished resources, frame records and material states.
+
+Vehicle parts keep their regular opaque and cutout materials during
+invincibility. Animated shield color, pickup light and boost tiles use the
+separate effect pass in `rcc/effects.rs`, with SrcOver, LessEqual and disabled
+depth writes. `rcc/render_settings.rs` records the selected settings.
 
 This scene uses a 512-square atlas with an 8×8 grid of 64-square sampling cells,
 trilinear filtering and a −0.5-level application LOD bias. All 31 64-square
@@ -610,8 +633,13 @@ with geometry and billboard counts, depth coverage including cutouts, visible bi
 pixels, and RGB565 and D16 fingerprints. Measure raster overdraw and timing
 separately through the [application profiling workflow](../../docs/application-profiling.md).
 The CSV also reports CPU instruction advances since the preceding submission;
-its first row includes boot/startup. These counts are distinct from CPU cycles
+its first row includes application initialization after preload. These counts are distinct from CPU cycles
 and milliseconds.
+`--sample-us N` advances the simulated host clock by a fixed 1..1,000,000 us
+after each submission. Use 33334 for dense 30 Hz replay coverage, or 333334 to
+sample roughly every tenth presentation. Without this option the inspector
+retains its existing manual-vblank clock behavior. The opaque reference replay
+has a bounded 12-million-work limit per submission.
 
 For a bounded CPU timing window through the actual core, I/D caches, arbiter
 and native SDRAM controller:
@@ -720,35 +748,6 @@ to include pixels that are near in either the baseline or candidate; this also
 catches newly appearing near geometry. Colour and depth budgets default to zero. `--near-color-budget` and `--near-depth-budget` set
 explicit per-frame pixel limits for evaluated visual changes. Transparent foreground
 over far background and overall distant appearance still require visual review.
-
-## Rust/Wasm reference views
-
-At selected rendering checkpoints, compare a few matching camera poses with the
-existing Rust/Wasm static inspection renderer. The reference helper loads the
-existing build, stops its loop and uses only the camera API. It records game
-state before and after rendering. Source cameras use Y-up unreflected world
-coordinates; the Rust boundary reflects Z once. Both render targets use 400x240
-with the same focal scale.
-
-```powershell
-node systems/cpu-v3-tang-nano-20k/applications/tankracer/tools/rust_reference.mjs --source-root "$source" --cameras "$assets/cameras-coverage.json" --output "$out/rust-reference"
-```
-
-The helper accepts 1–16 upright `eye`/`target` cameras with optional labels.
-`up` and roll fields are rejected; the inspection API's pitch range is limited
-to 1.5 radians. `--site` selects an existing build, defaulting to the source
-checkout's `build/rust/site-extra-maps`; `--chrome` or `CHROME` selects Chromium.
-Outputs are `frame-NNN.ppm` and `result.json`, including actual camera poses,
-frame statistics and Wasm/resource hashes. The headless profile and local server
-belong to the probe and close after it finishes; the source checkout stays read-only.
-
-The playback clears to the static Rust scene's sky color `[0.48, 0.62, 0.72]`,
-rounded to RGB565 (`0x7cf6`).
-
-Use these views to assess composition, geometry, occlusion, billboard continuity
-and transparent edges. Native RGB565/RGBA4444, fixed-point interpolation and the
-native vertex quantization have explicit quality tradeoffs. Native byte/depth/state
-regressions and visual Rust reference checks remain separate evidence.
 
 ## Physics arithmetic
 

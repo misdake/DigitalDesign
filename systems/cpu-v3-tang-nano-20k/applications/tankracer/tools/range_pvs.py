@@ -92,7 +92,7 @@ def order_groups(rows, identities, priority, shift):
 
 def build(rows, packed, inventory, opaque_count, materials, ring, location,
           eligible, scale, shift, display, limit, layout='route', cell_world=16,
-          layout_only=False, shared_cutouts=False):
+          layout_only=False, shared_cutouts=False, separate_cutouts=False):
     if (limit not in ((30,) if layout_only else (4,6,8))
             or layout not in ('route','lanes','stable')):
         raise ValueError('unsupported bounded range configuration')
@@ -150,7 +150,7 @@ def build(rows, packed, inventory, opaque_count, materials, ring, location,
     fragments_by_block = {}
     for group,chunks in enumerate(streams):
         kind = int(group != 0)
-        if kind and chunks and used and (shared_opaque or shared_cutouts):
+        if kind and chunks and used and (shared_opaque or shared_cutouts or separate_cutouts):
             current_page += 1
             used = uploads = 0
         for chunk, block_index in chunks:

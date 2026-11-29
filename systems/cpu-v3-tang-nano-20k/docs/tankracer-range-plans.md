@@ -15,6 +15,7 @@ cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-st
 | `--prepared-selection coarse-sphere` | Runtime coarse PVS and sphere selection, with both opaque and cutout Prepared ranges. Requires Prepared recording and range-limit 0. |
 | `--prepared-selection coarse-sphere-shared` | Same runtime selection, with checked material sharing inside each cutout view group. |
 | `--prepared-selection coarse-sphere-incremental` | Exact coarse-sphere selection with a CPU-side cache for nearby camera poses. |
+| `--prepared-selection unit-pvs` | Select immutable opaque and cutout units directly from the camera PVS. Requires Prepared recording and range-limit 0. |
 | `--range-limit 0` | Default. Original dynamic selection, or the coarse-sphere mode selected above. |
 | `--range-limit 4\|6\|8` | Maximum number of immutable links across opaque and cutout work combined. Requires Prepared recording, culling policy and a route. |
 | `--range-layout route` | Prefer route progress for opaque and cutout grouping, while retaining intersecting surfaces' native relative order. Default. |
@@ -108,6 +109,27 @@ and native GPU replays validate the actual submitted command lists. CPU work,
 GPU work, startup, cache misses and presentation must be reported separately;
 fixed list length alone does not imply a bounded board frame time.
 
+## Direct unit PVS
+
+`--prepared-selection unit-pvs` maps the offline group PVS to Prepared units
+of up to three groups. A camera cell and heading select the unit bitmap.
+The cooker includes route-span successors so a cell transition can expose
+its endpoint groups. A cached range plan is reused while the bitmap agrees.
+The spatial selector handles views outside the PVS camera domain. After a
+bitmap change, the dynamic renderer resolves the selected unit spans to
+Prepared page and command offsets. It keeps those offsets and the opaque
+count in a 120-byte frame-loop buffer for reuse while the plan is current.
+
+The command list links opaque units, records solid dynamic models, links
+static cutout units in texture and stable group order, then records the
+existing depth-ordered dynamic transparency. Both dynamic passes resume the
+frame target established by the prefix. They retain their closing render
+fences and the usual material and World transitions. Units expand group visibility
+conservatively. To keep the command list within its limit, the selector can
+include gaps within a Prepared page. The cooker separates opaque and cutout
+pages so this expansion preserves the draw phases. Fractional static alpha
+uses the ordinary renderer.
+
 ## Runtime coarse PVS with Prepared cutouts
 
 ```powershell
@@ -122,6 +144,14 @@ The producer retains only chunks that the cell's route segments or their
 successors can query, including complete partially queried chunks. Outside
 the PVS corridor/grid/pitch domain, ordinary runtime candidate selection remains
 available. This mode does not require the offline range-plan camera domain.
+
+The Prepared unit fallback scans the route span when the route projection
+succeeds and the spatial clusters for a free view. It populates the same ordered
+unit mask as the PVS path. Cluster rejection and full acceptance retain their
+fixed-point tests. Boundary groups use the existing sphere tests with the view
+translation in the homogeneous lane. A contained cluster is scanned directly
+through its mapped asset page. A cluster crossing a page boundary uses the
+bounded scratch copy. The fallback restores DSEG3 before recording resumes.
 
 A resident stable-group-to-unit index maps visible groups into a unit bitmap.
 There are no per-frame opaque draw arrays, alpha draw arrays or cutout sorting.

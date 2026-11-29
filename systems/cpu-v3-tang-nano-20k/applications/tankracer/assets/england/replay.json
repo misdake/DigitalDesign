@@ -1,62 +1,77 @@
 {
-  "format": "tankracer.replay-inventory.v1",
-  "provenance": {
-    "recording_sha256": "e5e80de123ecf51cd3866585521cee27d5080fff8fa0ab7c022e4ac6a2f04d55",
-    "recording_created": "2026-11-20T14:46:02.165Z",
-    "recorded_asset_set": "england-v1",
-    "recorded_assets": {
-      "DATA": "5f2024e041958d279c509e6068b584092fd8c80ebac2b135738c7e4e6ef21be6",
-      "BRONZE": "9c7a0c87ec9dc60632628d3ef9c3c17c46416b4ce65eff054ceea449a2b92774",
-      "INGAME": "5cbafe1c41b231fa80b026307a6549b4d2ccf80fe31a7d1f5b809b6afee4f973",
-      "COMMON": "2b974511ace8a9ebb9fb72952296d83e55a86ba2f8daf2febd1d0047601ba2b0",
-      "ENGLAND": "580f47c55d093430a24f8e81f222055c8cfbb1d609a6e1f5c6951be46e6cea14"
-    },
-    "reference_archives": {
-      "DATA": "6876b03467812d400e46272a51a557b0775ecbf9f869c6e33b61c2b7ee3c808c",
-      "BRONZE": "42b80c19bac485467cf2c7b4da787d4bb4c9e1217442238ea2531b042e83034e",
-      "INGAME": "89a654e074d074a9ec6c8bbf059df88aed6a185c8edcec7948d6f2b268fb6d1a",
-      "COMMON": "1e5e5556e7770ed074cdf39da87851d86aec2402bd9a2e26562abc8c7498f614",
-      "ENGLAND": "c0615c0683d17aa4b2f1753ad4be5ea5f9db291f8a37981edcaf38dfba151b76"
-    },
-    "reference_sources_sha256": "e905d022b88c22313892469167c37211086ff8ed0b50042b0e7f1abdbfdaf0a8",
-    "exporter_sha256": {
-      "export_replay.py": "f57287f977b44e115d1968449e4bd2dd34897bc18fe0cf4b3280addfd224f5fa",
-      "replay_export.rs": "d58e37bcd8848a829274ef819fb4b3c17524985db0d4b4f15e69786ca4561734",
-      "replay_state.rs": "667e8210948c6f449883f6fadd5f7b39e24d802bb7624201ea89491db506882e"
-    },
-    "physics": "orthogonal-v1",
-    "scene_revision": 5
-  },
-  "start_ms": 0,
-  "duration_ms": 60000,
+  "format": "tankracer.playback-example.v2",
+  "temporary": true,
+  "recording_sha256": "e5e80de123ecf51cd3866585521cee27d5080fff8fa0ab7c022e4ac6a2f04d55",
   "frames_per_second": 30,
-  "frame_count": 1800,
-  "sampling": "last completed recorded update at each uniform presentation time",
-  "compared_updates": 3750,
-  "diagnostic_fields": 160,
-  "compared_values": 600160,
-  "visual_states_sha256": "d5ca601dce2ca2d52e2b1f88c393fba949502d465d04d789496a0680c61ec096",
-  "maximum_records": {
-    "actors": 63,
-    "explosions": 9,
-    "lines": 40,
-    "mines": 3,
-    "objects": 248,
-    "projectiles": 7,
-    "quads": 96,
-    "ufos": 0,
-    "vehicles": 8
-  },
-  "mesh_identities": 223,
-  "uncompressed_visual_bytes": 293244924,
+  "examples": [
+    {
+      "name": "Static map and vehicles",
+      "camera": "cameras-replay.json.gz",
+      "dynamic": "vehicles.zip",
+      "frame_count": 1800,
+      "duration_ms": 60000
+    },
+    {
+      "name": "Dynamic effects",
+      "camera": "cameras-effects.json.gz",
+      "dynamic": "dynamic-scene.zip",
+      "frame_count": 300,
+      "duration_ms": 10000,
+      "clips": [
+        {
+          "name": "Explosion and smoke",
+          "first": 0,
+          "frames": 60,
+          "source_first": 232,
+          "source_sequence": 483
+        },
+        {
+          "name": "Boost cross and flame",
+          "first": 60,
+          "frames": 60,
+          "source_first": 560,
+          "source_sequence": 1166
+        },
+        {
+          "name": "Pickup and animated shield",
+          "first": 120,
+          "frames": 60,
+          "source_first": 632,
+          "source_sequence": 1316
+        },
+        {
+          "name": "Shockwave and battle smoke",
+          "first": 180,
+          "frames": 60,
+          "source_first": 1352,
+          "source_sequence": 2816
+        },
+        {
+          "name": "Large explosion",
+          "first": 240,
+          "frames": 60,
+          "source_first": 1420,
+          "source_sequence": 2958
+        }
+      ]
+    }
+  ],
   "files": {
     "cameras-replay.json.gz": {
       "bytes": 60884,
       "sha256": "b7ca47314b6a1617fafd8a3f91543ef657b05e736ce69fdc680d14e9aaf55dd0"
     },
-    "dynamic-replay.jsonl.gz": {
-      "bytes": 4130821,
-      "sha256": "828c0c74c94680dbaa95a222f298c8fe23a3102eaf2731d8939dad15427f0ebc"
+    "cameras-effects.json.gz": {
+      "bytes": 12943,
+      "sha256": "feb8c9953ff2ca189bf9eecc5c1ec7f79c0f3871ddde16d9496a17da4688c37b"
+    },
+    "vehicles.zip": {
+      "bytes": 632595,
+      "sha256": "3632b4ee5395c911f28ac00deb23e1886f516a29cd9b39386f0f3d815a6c6f36"
+    },
+    "dynamic-scene.zip": {
+      "bytes": 785160,
+      "sha256": "ba21b56762466f2ec6e7e6184268c5500e757ac844ac9db2608d3e0e6a8f5c71"
     }
   }
 }

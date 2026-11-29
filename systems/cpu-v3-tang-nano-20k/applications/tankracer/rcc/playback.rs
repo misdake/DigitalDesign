@@ -22,6 +22,9 @@ impl Playback {
     }
 
     pub fn next(&mut self) -> u16 {
+        if DYN_FIXED_FRAME != 65535 {
+            return DYN_FIXED_FRAME;
+        }
         if CAMERA_FPS == 0 {
             let frame = self.frame;
             self.frame += 1;

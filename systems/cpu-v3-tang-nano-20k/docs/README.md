@@ -37,6 +37,7 @@ live in [`hardware/vendor/gowin/doc`](../../../hardware/vendor/gowin/doc/README.
   boot chain, device ownership, display integration, and validation boundary.
 - [Wall clock](/systems/cpu-v3-tang-nano-20k/docs/wall-clock.md): SystemControl millisecond timestamps, RCC access, wrap limits and functional-model time.
 - [Tank Racer camera playback](/systems/cpu-v3-tang-nano-20k/docs/tankracer-camera-playback.md): interpolated recorded laps and frame-rate-independent timed camera loops.
+- [Tank Racer dynamic rendering](/systems/cpu-v3-tang-nano-20k/docs/tankracer-dynamic-rendering.md): replay inputs, native model and light resources, pass state, and route-ordered props.
 - [Tank Racer PVS storage](/systems/cpu-v3-tang-nano-20k/docs/tankracer-pvs-storage.md): shared heading directories, native mask blocks and incremental cache updates with bounded random entry.
 - [Tank Racer bounded visibility plans](tankracer-range-plans.md): offline range budgets, runtime coarse-PVS/sphere selection, shared opaque/cutout Prepared layouts and bounded submission.
 - [DualShock 2](/systems/cpu-v3-tang-nano-20k/docs/dualshock2.md): autonomous Device5 receiver, latest-only CPU snapshot protocol, pin ownership and controller diagnostics.

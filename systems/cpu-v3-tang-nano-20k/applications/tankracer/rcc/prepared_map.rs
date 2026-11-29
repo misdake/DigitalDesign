@@ -20,21 +20,37 @@ const MAX_RANGES: u16 = 30;
 #[static_buffer]
 pub const OPAQUE_STORAGE: StaticBuffer = StaticBuffer::new(PREPARED_STORAGE_BYTES, 128);
 
-struct PreparedMap {
+pub struct PreparedMap {
     pool: PreparedPool,
     // The native mesh limit bounds the ring to at most 43 command pages.
     parts: Buf<PreparedDrawsPtr, 43>,
     offsets: Ptr,
 }
 
-struct Plan {
-    ranges: u16,
-    tail_span: u16,
-    seed: DrawSpan,
+pub struct Plan {
+    pub ranges: u16,
+    pub tail_span: u16,
+    pub seed: DrawSpan,
+}
+
+impl Plan {
+    pub fn empty() -> Self {
+        Self {
+            ranges: 0,
+            tail_span: 0,
+            seed: DrawSpan {
+                first: 0,
+                count: 0,
+                material: 0,
+                item: 0,
+                page: 0,
+            },
+        }
+    }
 }
 
 impl PreparedMap {
-    fn new(world: &mut World) -> Self {
+    pub fn new(world: &mut World) -> Self {
         let mut pool = PreparedPool::new(GpuMemory::from_buffer(OPAQUE_STORAGE));
         let first = pool.allocate(8192, 32768);
         let mut result = Self {
@@ -100,19 +116,9 @@ impl PreparedMap {
 
     // Consecutive route groups share a slice. Visibility holes remain explicit;
     // only the caller's exact selected geometry enters the list.
-    fn plan(&self, world: &World, selected: &Selection, mut ranges: Array<u16>) -> Plan {
+    pub fn plan(&self, world: &World, selected: &Selection, mut ranges: Array<u16>) -> Plan {
         let offsets = unsafe { self.offsets.as_u16_array() };
-        let mut result = Plan {
-            ranges: 0,
-            tail_span: 0,
-            seed: DrawSpan {
-                first: 0,
-                count: 0,
-                material: 0,
-                item: 0,
-                page: 0,
-            },
-        };
+        let mut result = Plan::empty();
         let mut index: u16 = 0;
         if selected.opaque != 0 {
             result.seed = world.opaque_span(0);
@@ -148,7 +154,7 @@ impl PreparedMap {
         result
     }
 
-    fn append(&self, commands: &mut CommandBuffer, ranges: Array<u16>, count: u16) {
+    pub fn append(&self, commands: &mut CommandBuffer, ranges: Array<u16>, count: u16) {
         let mut index: u16 = 0;
         while index < count {
             let at = index * 3;
@@ -177,13 +183,17 @@ pub fn run() {
     let mut world = World::new();
     let atlas = PreparedMap::new(&mut world);
     let ranges: Buf<u16, 90> = Buf::new([0; 90]);
+    let mut plan = Plan::empty();
     let mut playback = Playback::new();
     let mut odd = false;
     let mut active = false;
     let mut completed_color = color_b.ptr();
     loop {
         let selected = world.select_frame(playback.next());
-        let plan = atlas.plan(&world, &selected, ranges.as_array());
+        // The array contains the previous plan's immutable prepared offsets.
+        if MAP_PVS_ONLY == 0 || !selected.reuse_opaque {
+            plan = atlas.plan(&world, &selected, ranges.as_array());
+        }
         let mut back = color_b.ptr();
         if odd {
             back = color_a.ptr();

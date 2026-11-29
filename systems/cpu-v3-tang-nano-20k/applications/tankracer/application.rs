@@ -8,15 +8,21 @@ use std::path::Path;
 const CAMERA_INPUT: &str = "TANKRACER_CAMERA_INPUT";
 const MAP_INPUT: &str = "TANKRACER_MAP_INPUT";
 const ROUTE_INPUT: &str = "TANKRACER_ROUTE_INPUT";
+const DYNAMIC_INPUT: &str = "TANKRACER_DYNAMIC_INPUT";
+const PROP_RING_INPUT: &str = "TANKRACER_PROP_RING_INPUT";
 
 fn inputs(context: &mut Context<'_>) {
     let repository = context.root.join("../..").canonicalize().unwrap();
     if std::env::var_os(CAMERA_INPUT).is_none() {
         std::env::set_var(
             CAMERA_INPUT,
-            context
-                .root
-                .join("applications/tankracer/assets/england/cameras-replay.json.gz"),
+            context.root.join(
+                if std::env::var("TANKRACER_DYNAMIC").as_deref() == Ok("scene") {
+                    "applications/tankracer/assets/england/cameras-effects.json.gz"
+                } else {
+                    "applications/tankracer/assets/england/cameras-replay.json.gz"
+                },
+            ),
         );
     }
     if std::env::var_os(MAP_INPUT).is_none() {
@@ -46,6 +52,41 @@ fn inputs(context: &mut Context<'_>) {
             path.starts_with(&repository),
             "--{flag} must be staged within the repository"
         );
+        (context.watch)(&path);
+    }
+    if matches!(
+        std::env::var("TANKRACER_DYNAMIC").as_deref(),
+        Ok("vehicles" | "scene")
+    ) {
+        let path = std::env::var_os(DYNAMIC_INPUT)
+            .map_or_else(
+                || {
+                    context.root.join(
+                        if std::env::var("TANKRACER_DYNAMIC").as_deref() == Ok("scene") {
+                            "applications/tankracer/assets/england/dynamic-scene.zip"
+                        } else {
+                            "applications/tankracer/assets/england/vehicles.zip"
+                        },
+                    )
+                },
+                Into::into,
+            )
+            .canonicalize()
+            .expect("dynamic input must exist");
+        assert!(
+            path.starts_with(&repository),
+            "--dynamic-input must be staged within the repository"
+        );
+        std::env::set_var(DYNAMIC_INPUT, &path);
+        (context.watch)(&path);
+    }
+    if std::env::var("TANKRACER_PROP_RING").as_deref() == Ok("mock") {
+        let path = context
+            .root
+            .join("applications/tankracer/assets/england/opaque-props.zip")
+            .canonicalize()
+            .expect("ENGLAND prop asset must exist");
+        std::env::set_var(PROP_RING_INPUT, &path);
         (context.watch)(&path);
     }
 }
@@ -80,9 +121,46 @@ const STATIC_APPLICATION: Definition = Definition {
             "TANKRACER_CANDIDATES",
             OptionValues::Choices(&["clusters", "route"]),
         ),
+        BuildOption::environment(
+            "static-visibility",
+            "TANKRACER_STATIC_VISIBILITY",
+            OptionValues::Choices(&["precise", "pvs"]),
+        ),
         BuildOption::environment("map", MAP_INPUT, OptionValues::InputFile),
         BuildOption::environment("camera", CAMERA_INPUT, OptionValues::InputFile),
         BuildOption::environment("route", ROUTE_INPUT, OptionValues::InputFile),
+        BuildOption::environment(
+            "dynamic",
+            "TANKRACER_DYNAMIC",
+            OptionValues::Choices(&["none", "vehicles", "scene"]),
+        ),
+        BuildOption::environment(
+            "effects",
+            "TANKRACER_EFFECTS",
+            OptionValues::Choices(&["all", "none"]),
+        ),
+        BuildOption::environment(
+            "prop-ring",
+            "TANKRACER_PROP_RING",
+            OptionValues::Choices(&["off", "mock"]),
+        ),
+        BuildOption::environment(
+            "ambient",
+            "TANKRACER_AMBIENT",
+            OptionValues::Integer {
+                minimum: 0,
+                maximum: 7,
+            },
+        ),
+        BuildOption::environment("dynamic-input", DYNAMIC_INPUT, OptionValues::InputFile),
+        BuildOption::environment(
+            "replay-frame",
+            "TANKRACER_REPLAY_FRAME",
+            OptionValues::Integer {
+                minimum: 0,
+                maximum: 2729,
+            },
+        ),
         BuildOption::environment(
             "recording",
             "TANKRACER_RECORDING",
@@ -96,6 +174,7 @@ const STATIC_APPLICATION: Definition = Definition {
                 "coarse-sphere",
                 "coarse-sphere-shared",
                 "coarse-sphere-incremental",
+                "unit-pvs",
             ]),
         ),
         BuildOption::environment(

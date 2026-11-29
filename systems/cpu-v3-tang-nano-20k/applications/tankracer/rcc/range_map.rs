@@ -14,20 +14,21 @@ use gpu_window::gpu_window_asset_read;
 use playback::Playback;
 use world::{DrawSpan, World};
 
-struct RangeMap {
+pub struct RangeMap {
     pool: PreparedPool,
     parts: Buf<PreparedDrawsPtr, 8>,
     offsets: Ptr,
     headings: Buf<u16, 32>,
     plan: Buf<u16, 64>,
     scratch: Ptr,
+    selection_valid: bool,
     seed: Buf<u16, 4>,
     cell: u16,
     root: u16,
 }
 
 impl RangeMap {
-    fn new(world: &mut World) -> Self {
+    pub fn new(world: &mut World) -> Self {
         let mut pool = PreparedPool::new(GpuMemory::from_buffer(prepared_map::OPAQUE_STORAGE));
         let first = pool.allocate(8192, 65408);
         let mut result = Self {
@@ -35,6 +36,7 @@ impl RangeMap {
             parts: Buf::new([first; 8]),
             offsets: malloc(RANGE_UNITS * 5),
             scratch: Ptr::from_addr(0),
+            selection_valid: false,
             headings: Buf::new([0; 32]),
             plan: Buf::new([0; 64]),
             seed: Buf::new([0; 4]),
@@ -42,7 +44,11 @@ impl RangeMap {
             root: 65535,
         };
         if RANGE_HYBRID != 0 {
-            result.scratch = malloc(RANGE_UNITS * 2);
+            let mut words = RANGE_UNITS * 2;
+            if MAP_PVS_UNITS != 0 {
+                words += OPAQUE_MASK_WORDS;
+            }
+            result.scratch = malloc(words);
         }
         let mut page: u16 = 1;
         while page < RANGE_PAGES as u16 {
@@ -186,7 +192,26 @@ impl RangeMap {
 
     // Selection rounds up to marked units. Only overflow merges holes; page
     // boundaries are mandatory cuts, and the CPU never records a cutout tail.
-    fn select(&mut self, mut mask: Array<u16>) {
+    pub fn select(&mut self, mut mask: Array<u16>) -> bool {
+        if MAP_PVS_UNITS != 0 {
+            // Compare the input before split expansion and seed extraction.
+            let prior = self.scratch.add((RANGE_UNITS * 2) as i16);
+            let mut prior = unsafe { prior.as_u16_array() };
+            let mut word: u16 = 0;
+            if self.selection_valid {
+                while word < OPAQUE_MASK_WORDS && prior[word] == mask[word] {
+                    word += 1;
+                }
+                if word == OPAQUE_MASK_WORDS {
+                    return false;
+                }
+            }
+            while word < OPAQUE_MASK_WORDS {
+                prior[word] = mask[word];
+                word += 1;
+            }
+            self.selection_valid = true;
+        }
         let offsets = unsafe { self.offsets.as_u16_array() };
         let mut raw = unsafe { self.scratch.as_u16_array() };
         let mut seed: u16 = 65535;
@@ -271,7 +296,7 @@ impl RangeMap {
                 i += 1;
             }
             self.plan[0u16] = count;
-            return;
+            return true;
         }
         // Keep the most expensive gaps, treating page crossings as infinite.
         // At most eight pages exist, so every physical boundary is retained.
@@ -323,6 +348,7 @@ impl RangeMap {
         }
         self.store_range(i, start, raw[count * 2 - 1]);
         self.plan[0u16] = RANGE_LIMIT;
+        true
     }
 
     fn store_range(&mut self, index: u16, first: u16, end: u16) {
@@ -331,6 +357,56 @@ impl RangeMap {
         } else {
             self.plan[2 + index * 2] = first;
             self.plan[3 + index * 2] = end;
+        }
+    }
+
+    pub fn seed_span(&self) -> DrawSpan {
+        DrawSpan {
+            first: self.seed[0u16],
+            count: self.seed[1u16],
+            material: self.seed[2u16],
+            item: self.seed[3u16],
+            page: 0,
+        }
+    }
+
+    // Two header words followed by up to 29 ranges. A Prepared page owns
+    // at most 2048 commands, so the start and page fit in one word.
+    pub fn resolve_links(&self, mut links: Array<u16>) {
+        let offsets = unsafe { self.offsets.as_u16_array() };
+        let mut count = 0u16;
+        let mut opaque = 0u16;
+        let mut index = 0u16;
+        while index < self.plan[0u16] {
+            let first = self.range_first(index);
+            let last = self.range_end(index) - 1;
+            let page = offsets[first * 5 + 3];
+            let mut start = offsets[first * 5];
+            if first == self.plan[1u16] {
+                start = offsets[first * 5 + 2];
+            }
+            let stop = offsets[last * 5 + 1];
+            if start < stop {
+                links[2 + count * 2] = (page << 12) | start;
+                links[3 + count * 2] = stop;
+                count += 1;
+                if MAP_RANGE_PAGE_KIND[page] == 0 {
+                    opaque += 1;
+                }
+            }
+            index += 1;
+        }
+        links[0u16] = count;
+        links[1u16] = opaque;
+    }
+
+    pub fn link_ranges(&self, commands: &mut CommandBuffer, links: Array<u16>, from: u16, to: u16) {
+        let mut at = 2 + from * 2;
+        let end = 2 + to * 2;
+        while at < end {
+            let start = links[at];
+            commands.link_prepared_range(self.parts[start >> 12], start & 4095, links[at + 1]);
+            at += 2;
         }
     }
 
@@ -350,13 +426,7 @@ impl RangeMap {
             segments = self.shared_segment_count(count);
         }
         commands.begin_list(segments);
-        let seed = DrawSpan {
-            first: self.seed[0u16],
-            count: self.seed[1u16],
-            material: self.seed[2u16],
-            item: self.seed[3u16],
-            page: 0,
-        };
+        let seed = self.seed_span();
         let mesh = Mesh::from_native(TRACK_MESH.subset(seed.first, seed.count));
         world.record_prefix(commands, mesh.ptr(), &seed, color, depth);
         drop(mesh);
