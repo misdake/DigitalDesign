@@ -20,36 +20,56 @@ $manualBootArray = [regex]::new(
 )
 
 $errors = [System.Collections.Generic.List[string]]::new()
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 foreach ($relativePath in $sourceFiles) {
     $path = Join-Path $repoRoot $relativePath
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
 
+    $texts = [System.Collections.Generic.List[string]]::new()
     try {
-        if ([System.IO.Path]::GetExtension($path) -eq '.gz') {
+        if ([System.IO.Path]::GetExtension($path) -eq '.zip') {
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($path)
+            try {
+                foreach ($entry in $zip.Entries) {
+                    $texts.Add($entry.FullName)
+                    $reader = [System.IO.StreamReader]::new(
+                        $entry.Open(), [System.Text.UTF8Encoding]::new($false, $true), $true)
+                    try {
+                        # Inspect decoded source entries, rather than random compressed bytes.
+                        $decoded = $reader.ReadToEnd()
+                        if (-not $decoded.Contains([string][char]0)) { $texts.Add($decoded) }
+                    } catch [System.Text.DecoderFallbackException] {
+                        # Native mesh/texture entries are binary resources.
+                    } finally { $reader.Dispose() }
+                }
+            } finally { $zip.Dispose() }
+        } elseif ([System.IO.Path]::GetExtension($path) -eq '.gz') {
             $file = [System.IO.File]::OpenRead($path)
             try {
                 $gzip = [System.IO.Compression.GZipStream]::new(
                     $file, [System.IO.Compression.CompressionMode]::Decompress)
                 $reader = [System.IO.StreamReader]::new($gzip)
-                try { $text = $reader.ReadToEnd() }
+                try { $texts.Add($reader.ReadToEnd()) }
                 finally { $reader.Dispose() }
             } finally { $file.Dispose() }
         } else {
-            $text = [System.IO.File]::ReadAllText($path)
+            $texts.Add([System.IO.File]::ReadAllText($path))
         }
     } catch {
         continue
     }
 
-    if ($absoluteWindowsPath.IsMatch($text)) {
-        $errors.Add("absolute Windows path: $relativePath")
-    }
-    if ($legacyG16.IsMatch($text)) {
-        $errors.Add("legacy CPU V3 predecessor name: $relativePath")
-    }
-    if ($relativePath -notmatch '^systems/cpu-v3-tang-nano-20k/build\.rs$' -and
-        $manualBootArray.IsMatch($text)) {
-        $errors.Add("hand-maintained generated boot array: $relativePath")
+    foreach ($text in $texts) {
+        if ($absoluteWindowsPath.IsMatch($text)) {
+            $errors.Add("absolute Windows path: $relativePath")
+        }
+        if ($legacyG16.IsMatch($text)) {
+            $errors.Add("legacy CPU V3 predecessor name: $relativePath")
+        }
+        if ($relativePath -notmatch '^systems/cpu-v3-tang-nano-20k/build\.rs$' -and
+            $manualBootArray.IsMatch($text)) {
+            $errors.Add("hand-maintained generated boot array: $relativePath")
+        }
     }
 }
 
