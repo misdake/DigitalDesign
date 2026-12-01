@@ -69,6 +69,7 @@ pub struct Surface {
     pub height: fix32,
     pub material: u16,
 }
+#[derive(Copy, Clone)]
 pub struct Terrain {
     saved: u16,
     sector: u16,

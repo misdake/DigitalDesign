@@ -25,7 +25,8 @@ order and records the setting in the asset manifest. Vehicles, pickups and
 projectiles belong to the core stream. Legacy packages without instance
 identities keep their authored pose stream when loaded with default options.
 
-For a CPU-constrained build, use `--prepared-selection unit-pvs` with the scene.
+For a CPU-constrained scene playback build, use
+`--prepared-selection unit-pvs --static-visibility pvs`.
 The camera PVS selects immutable static command ranges. The unit layout can
 submit extra static geometry when it shares a unit or fills a range gap.
 See the [range plans](tankracer-range-plans.md#direct-unit-pvs) and
@@ -92,8 +93,8 @@ source order.
 The selected pickup wave/ray, boost cross/glow/flame, animated shield, projectile
 lights, explosion frames, shockwave rings and additive smoke are represented
 by finished straight-alpha RGBA4444 tiles. Original vertex gradients and color
-samples are included in the tile content. Repeated light submissions retain
-their order. The full-screen flash is omitted.
+samples are included in the tile content. Each light surface is submitted
+once in sorted order.
 
 `rcc/render_settings.rs` defines the selected appearance. The live draw path
 uses its blend and depth settings. The tile package carries
@@ -190,10 +191,19 @@ projected camera route segment as the static map. An unchanged span reuses its
 command offsets, a wrapped span links tail then head, and out-of-corridor views
 link the whole ring. There are no per-prop visibility tests in the frame loop.
 
-Startup records the shared-state draws and a four-command atlas setup once.
-The frame list links the setup and one or two draw ranges before moving opaque
-models. The setup binds the atlas from the tail of a resident World packet.
-The draw ranges wait for data DMA and preserve the shared raster and response.
+The standalone replay benchmark records the shared-state draws and a
+four-command atlas setup once. The frame list links the setup and one or two
+draw ranges before moving opaque models. The setup binds the atlas from the
+tail of a resident World packet.
+
+The combined renderer links the original RGB565 mip chains and vertex UVs
+from the scene's native material batches. The shape bindings in
+`live-models.json` identify the source models. The linker verifies meshlet
+layout, triangle order, vertex geometry and tint before copying UVs. The
+draw record's high byte in the blue word selects a texture. Each Prepared
+slice records its material binding during startup and the frame links one
+or two ranges from the same resident ring.
+
 Frame lists record View, vehicle and effect commands. The mock moves the
 authored bollard at sample 300 and restores it
 when playback loops. The CPU applies the position change after GPU retirement
@@ -234,6 +244,365 @@ variant for each visible effect. Use the following geometry boundaries.
 A live card or mesh that crosses the near plane needs a clipped fallback.
 Keep draw visibility distinct from collision membership. Effect selection
 controls presentation and leaves gameplay event order under the publisher.
+
+## Combined ENGLAND application
+
+The recorded and live publishers both call `dynamic::record_units`. They share
+the command list, Prepared range linking, draw bindings, depth target, and
+opaque/cutout/transparent passes. Each publisher supplies its camera and
+visible model records. The recorded publisher supplies geometry prepared with
+the captured camera, material, depth bias and blend order. The live publisher
+reads model transforms and effect parameters from the game state.
+
+| Draw category | Rendering capture fields | Live publisher |
+| --- | --- | --- |
+| Vehicle body, turret, gun, tracks and attachments | `vehicles.parts`, `poses`, `visible_vehicles`, `shaded` | `live_renderer` supplies seven part matrices and the ground half-color flag. |
+| Player aerial | `vehicles.poses.aerial` | The recorded build links the reference native mesh and loads the authored socket and height. Live poses use the completed turret, body basis and lean springs. |
+| Player vehicle deformation | Body and turret revisions, gun vertices | The recorded build clones the reference native topology and bindings for these three parts. The live publisher patches local positions from the damage and articulation owners. |
+| Vehicle surface updates | `track_travel` and shadow | Track UV phases and projected shadows require their own inputs. |
+| Resident opaque props | Authored object identity and pose, Prepared route ranges | `race_props` applies an initial snapshot and dirty objects from tick, contact, transfer and terminal events. |
+| Other placed objects | `ordinary_objects`, `special_objects`, `objects.pose`, `reference`, `visibility` | `live_scene` reads the ordered lists, lifetime flags and final collider pose. |
+| Pickup body, chute and rigid fragments | `actors.pickup`, `objects.auxiliary_mesh`, `auxiliary_active`, debris and mesh revisions | The body and chute have separate draw bindings. Once fractured, the object publishes its active private mesh with the original material ranges and per-face retirement flags. |
+| Birds and train | `actors.flock.birds`, `actors.train` poses and running state | The flock and train publishers use the actor banks and common View. |
+| Lamp, emitter and background movement | `actors.lamps`, `actors.emitter`, `actors.background` | The capture identifies these producers separately for a live binding. |
+| Projectile, trail and ordinary explosion | `projectiles`, `weapon_glows`, `explosions` | `live_fx` reads the weapon directory, heads, trails and explosion smoke pools. Mines, UFOs and explosion fragments require separate draw bindings. |
+| Chimney and vehicle smoke | `actors.smoker.particles`, vehicle smoke | `live_fx` reads active particles, position, size and roll. |
+| Pickup light, rings and weapon marks | `pickup_lights`, explosion bands and rings, `quads` | `live_fx` projects pickup and blast state for the current camera. Weapon marks use their stored pool geometry. |
+| Boost, shield, spark and debris particles | `vehicles.boost`, `boost_uv`, `shields`, `lines`, `vehicle_debris` | `live_fx` uses the ability timers, pose and animation inputs. The shared line pool and debris packets require separate draw bindings. |
+| Camera and screen presentation | `camera`, `view`, `overlay` | The frame fixture provides the captured View. Both publishers use it for selection and transparent sorting. |
+
+Quad positions use Q7 and model translations use Q10. Both convert to Q16.16
+before applying the same map scale and origin. The last quad slot uses
+the pool accessor for its shared tail storage. The quad publisher reserves
+both triangles after their shared visibility test and publishes gameplay
+quads before ambient smoke and flocks. The quad pool's RGB channels supply
+the tint and the linked variant supplies alpha. Light draws use base-level
+bilinear and share a stable back-to-front order with transparent models.
+
+The prop ring links authored IDs to zero-based collider rows with one rendering
+owner per row. Tick, contact, transfer and terminal events mark an ID. After the
+previous GPU list retires, the recorder reads that object's final collider
+and lifetime flags, builds its World, and patches the resident record only
+when its words differ. A retired or fractured object collapses its basis to
+zero with the same translation. An active object restores its live basis.
+The route selection still links one or two Prepared ranges. The host fixture
+uses the asset manifest's draw counts to check every World sector against its
+own collider and lifetime, including all draws of a multi-part object. It also
+compares actual patch counts with changed object matrices across consecutive
+frames.
+
+Lap-scoped models use the same live ordinary and special lists as other placed
+objects. The ENGLAND telephone booth at collider row 225 uses the native
+two-sided model and RGBA4444 mip chain from the original assets. Its authored
+lifetime shows it on lap two, and its draws use SrcOver with read-only depth.
+
+The render heap lives in the map selection bank. The combined application
+keeps material bindings, selection work and replay-only effect scratch off the
+physics stack.
+
+The player's private meshlets keep the reference indices, texture coordinates
+and material ranges. The packer checks each native position against the exact
+authored vertex grid and stores the source vertex offsets. Once the previous
+GPU list retires, a changed part updates the origin and packed position words
+in its private payloads. The shared list submission publishes those writes.
+Each opponent has one private gun-tip packet using the same position updater.
+The game supplies the four displaced tip vertices and the renderer refreshes
+the packet when their common Z displacement changes.
+
+Breakable objects use the authored vertices, faces and UVs from the map
+catalog. Each drawable has its own writable native payload. The game supplies
+the private coordinates and face flags after its update. Retired faces
+collapse to a point, preserving the draw range. The renderer reads these
+records after map selection has released the group scratch. The range chooser
+uses that same scratch for two words per possible disjoint visible run within
+each Prepared page. The prior selection mask has its own storage across
+frames. The remaining aligned space belongs to the render heap.
+Pickup bindings are read under the physics DSEG2 mapping before the fragment
+geometry is published under the render mapping.
+
+When invincibility is active, the vehicle center separates the farther and
+nearer transparency ranges. Between those ranges, the renderer draws the
+vehicle shell in one color pass at opacity 0.6 with SrcOver and LessEqual.
+Overlapping vehicle surfaces can each contribute color in this pass.
+The vehicle shell and the light effects read scene depth and leave it
+available for subsequent transparent draws.
+
+### Render parity
+
+Use the rendering branch at `59076d40` for the shared recorder check. Use
+the archived `native-effects/optimization/native-final` workloads for the
+visual acceptance check. These workloads reproduce the archived reference
+PNGs at RGB565 precision and also provide their D16 planes. The frame index
+addresses `cameras-effects.json.gz`. The update number addresses the
+ENGLAND TRR2 recording named in `replay.json`.
+
+| Reference image | Replay index | Source update |
+| --- | ---: | ---: |
+| `scene-explosion.png` | 8 | 500 |
+| `scene-boost.png` | 76 | 1200 |
+| `scene-pickup-shield.png` | 130 | 1337 |
+| `scene-shockwave.png` | 196 | 2850 |
+| `scene-large-explosion.png` | 248 | 2975 |
+
+1. Compare both checkouts with the same recorded input, View, map settings
+   and 400×240 output. Reuse the reference packer, bindings and command
+   recorder. Compare all color and depth pixels, including blended pixels
+   over distant opaque surfaces.
+2. Supply vehicle parts, map actors, pickups and private fragment meshes
+   from the live world. Reuse the source geometry and material ranges.
+   Compare consecutive frames around contact, fracture and expiry.
+   The 20K renderer uses the reference archive's forty UV phases per track.
+   `tools/bake_track_models.py` resolves their source geometry hashes to model
+   IDs. Track travel advances on the completed game update using tread speed,
+   yaw and the reverse-brake lock. Recorded boot frames seed the two unsigned
+   travel counters for each racer. `live_track_assets.py` verifies that all
+   archived phases share each track's material, topology and packed vertex
+   layout. It retains the animated V words and gives each racer private copies
+   of the reference meshlets. After the previous GPU list retires, the renderer
+   updates those words on visible tracks whose phase changed.
+   Vehicle shadows project the suspension footprint and its center onto the
+   collision terrain. The renderer batches the resulting untextured meshlets
+   between the opaque ground and the vehicles with SrcOver and read-only depth.
+   Mipmapped scenery and vehicle materials share a half-level negative LOD bias.
+3. Supply boost and shield state, then projectile, smoke, explosion and
+   ring state. Reuse the reference geometry, texture preparation and draw
+   rules for view-depth bias, clipping and transparent order.
+   Project active pickup and blast slots for the current render camera.
+   Submit the resulting geometry in back-to-front SrcOver order. Blast
+   projection shares the game calculation and uses one slot of group scratch.
+   Directly drawn quad faces have both index windings over the same vertices
+   and UVs. The GPU keeps the facing triangle.
+   Projected explosion bands and rings use the pickup geometry batch with
+   a dedicated 256×256 RGBA4444 atlas. Source color and corner clipping
+   select a baked triangle pair from `tools/bake_blast_quads.mjs`. The
+   sprite package manifest records the source material and profile hashes.
+   The recorder combines consecutive faces that share an atlas after
+   depth sorting. A conservative depth test rejects whole blast slots
+   behind the camera before projecting their vertices.
+   For native frame comparisons, keep the reference atlas pages from the
+   original capture set. Atlas repacking can change which faces share a
+   position grid and therefore change raster coverage at the same View.
+   The A_EXP02 source directory records the logical page of each face. Both
+   faces live in one native atlas. The live queue clips and packs the whole
+   card at its source depth in one position grid, using the first logical
+   page to select its run. The shared diagonal therefore keeps identical
+   endpoints. Consecutive draws in the run can bind different resident
+   textures. Cards rejected before recording still contribute to area
+   profiles and leave the visible run continuous.
+   Match the archived `vehicle-focus` material profile by applying each
+   effect's tint and light gain before quantizing its straight-alpha texels.
+   For pickup rays and waves, the source RGB and corner-clip branch select
+   a pair of 16×16 tiles. Both windings of one triangle template share the
+   selected read-only texture view. Its sorting depth comes from the
+   original three corners before raster clipping.
+   The live presenter can omit the ray half with two inner corners when
+   its projected base is subpixel. For the 400-by-240 view it compares
+   the inner radius times the wrapped angular span with 28 times the
+   bank depth. This bounds the base to about 0.685 pixels before position
+   quantization. The live presenter keeps the culled face in the sorted
+   group with a zero texture sector. Its clipped corners still determine
+   the group grid, and only visible faces emit packed vertices and draws.
+   The pickup mesh builder clips the source corners and requantizes each
+   consecutive draw group onto a shared 10-bit position grid. It interpolates
+   tile UVs at the clipped vertices and keeps the original triangle depth
+   for sorting.
+   `tools/bake_pickup_atlas.mjs` regenerates `pickup-lights.bin` and its style
+   keys. Use the input paths and hashes in
+   `assets/england/pickup-atlas-sources.json` with an output directory.
+   FLARE3 and GLOW provide the authored texels. The clipped pickup wave
+   uses integer UV endpoints and interpolates them in the reference
+   atlas coordinates to preserve texel rounding. Both UV states use the
+   same face order. Pass the archived `unique-tiles.bin` as the last argument
+   to verify the generated clipped pair against the capture in the manifest.
+   Replaying four fixed states with six camera transforms per state matched
+   all 480 wave faces, covering the clipped and unclipped UV states.
+   The bake checks both the atlas and style directory against the inputs
+   used by `live-sprites.zip`.
+   The native packer keeps the pickup tiles at their authored addresses and
+   places both 32-face A_EXP02 area profiles in unused macros of the same
+   256×256 RGBA4444 atlas. Blast meshes use exact Q16 texel centers at that
+   extent. Small cards use the reference's brighter profile. The optional
+   second pass uses the projected coverage budget and keeps both passes
+   adjacent in the light stream.
+   A blast card that crosses the viewport retains both in-plane columns at
+   Q16 precision and uses the same-source chase basis when it agrees with
+   the active View. The projected mesh builder clips it in source vertex
+   order and interpolates UVs before quantization. Adjacent smoke can
+   contribute bounds to the shared position grid. The transparent queue
+   keeps each effect's draw order.
+   The two boost cross cards share a resident atlas containing four pairs of
+   native triangle tiles. The frame-local light variation selects a pair,
+   and the source sprite size, rotation and depth offset shape both cards.
+   The round boost glow shares the smoke sprite templates and area profiles.
+   `tools/bake_boost_glow.mjs` uses the original `GLOW` surface and live color
+   combinations, with red and green set by the animation phase and blue set
+   by the read-only presenter random stream.
+   The ordinary FIREBALL card uses two pairs of authored 16×16 light tiles.
+   These are copied from the renderer's native FX atlas at macros 0 and 16.
+   The standard and small-area pairs use the same source card and camera.
+   The shared sprite path selects the area profile using the extent of each
+   run. Small isolated projectile and smoke cards share the shield intensity
+   budget. The coverage estimate sums the two view-clipped triangle rectangles
+   with their two-pixel pads.
+   The boost core uses the 18 authored double-sided `FLAME4` faces.
+   `tools/bake_flame4.mjs` uses the reference light encoder, render settings,
+   authored UVs and `FLAME2B` RGBA surface to produce the face tiles. The two
+   cone tips follow the boost animation. Apply their current World transforms
+   to the face centers, then submit them with the other lights in view-depth
+   order. The face meshlets use the same straight-alpha tile binding as the
+   pickup rays.
+   The shield uses the source spin pose and authored single-sided faces.
+   For its color, use the packed live spin color with the reference energy
+   encoding and the source's byte-normalized model UVs. The reference
+   16×16 sampling yields 266 distinct RGB responses across the 18 shield UV
+   triangles, including the solid-white source tint. Prepare those responses,
+   the reference straight-alpha quantization and the edge-fill maps offline.
+   Seven nonempty tile layouts cover the source tint levels. Recolor the
+   resident tiles when the packed spin color changes, after GPU retirement and
+   before recording the next submission. The folded atlas stores the same RGB
+   with alpha rounded to RGBA4444 after applying `a * (2 - a)`. Small isolated
+   faces that fit the intensity budget sample this atlas.
+   Use `tools/bake_shield_light.mjs` with the reference `effect_texture.mjs`,
+   `render-settings.json`, `live-ability-meshes.json`, and source `HELIX` RGBA
+   to regenerate `shield-light.json` in `assets/england/live-sprites.zip`.
+   The native atlas, lookup tables and computed colors occupy one 32 KiB bank.
+   The main explosion uses the reference `A_EXP02` triangle tiles. Bake all
+   16 animation cells with `tools/bake_blast_sprite.mjs` and the reference
+   encoder and settings. The packer builds two resident 64×64 RGBA4444
+   atlas pages. The live explosion sprite supplies its UV cell, size,
+   rotation, location and depth offset to the shared billboard path.
+   The smoke publishers follow the reference scene's chimney, projectile
+   trail and explosion owners.
+   The chimney reads the ambient actor page and uses `smoker::sprites` to
+   build the visible cards. Its ordinary alpha draw reuses the archived
+   SMOKE2 mesh, UVs, life-dependent RGB tint and 128/255 opacity.
+   `tools/bake_smoke_sprites.mjs` prepares `SMKE2` and `SMOKE2` for both
+   projected-area profiles at each live grayscale value. The bake caps excess
+   green on A4 levels 1–3 and extends the corrected color into fully transparent
+   texels for bilinear sampling. The projected smoke and blast paths keep
+   Q20 billboard poses through corner assembly and clipping in source
+   winding. Each clipped position rounds once before meshlet packing.
+   The shared light clipper keeps a 20-bit intersection ratio. It composes
+   the affine planes from the active View and recovers three extra distance
+   bits from the dot-product remainder for representable crossing spans.
+   The ray bias includes the fractional camera eye contribution. Full-view
+   smoke and blast cards whose depth offset remains clear of the near clamp
+   correct each corner by its own depth before clipping. The center bias
+   still supplies the card's sort depth.
+   Consecutive smoke and full-view main blast cards with the same
+   reference page share a position grid for up to sixteen faces.
+   This logical page follows
+   `assets/england/sprite-pages.json`. Each draw binds the appropriate
+   resident 256×256 atlas and uses the group's original grid. An unmatched
+   smoke variant groups with other unmatched variants on its resident page.
+   `bake_sprite_pages.py` regenerates the directory from the archived
+   `fx_texture_*.bin` pages, the existing sprite package, and a smoke bake
+   made with `bake_smoke_sprites.mjs --reference-colors`. The ENGLAND
+   directory identifies the pages from the 2026-11-28 reference's
+   `native-final/large-explosion/tankracer-static-assets` build by SHA-256.
+   Both source faces
+   must resolve to one page. Uniquely matching tiles within one RGBA4444
+   quantization step of one texel retain their page. The live draw still
+   samples the edge-corrected tiles. Twelve mesh slots serve billboard
+   groups in the projected geometry buffer. The original per-card
+   templates cover the remaining draws.
+   The original map's alpha triangle bounds delimit effect runs in the
+   sorted queue. The geometric radius and the billboard's world-XZ
+   expansion contribute separately to the side-plane tests. The landed
+   parachute contributes its native face depths because its canopy can
+   interleave with the boost cards and flame. Each run's clipped billboard
+   rectangle selects the profile. An isolated `SMOKE2` card within the
+   900-pixel area threshold repeats its two triangles in place when the
+   shared 3,600-pixel budget covers both rectangles. The repeated draw uses
+   the same SrcOver, depth test and disabled depth write as the first draw.
+   Expand camera-facing sprites with the source horizontal basis and matching
+   triangle winding. Apply signed depth offsets along the eye ray, with
+   sorting based on each triangle's depth before that offset. The native
+   draw omits cards behind the 0.03125 near plane after the depth offset.
+4. Repeat the five reference views and short live sequences. Check the
+   gameplay outputs and RNG against the same replay while comparing the
+   rendered color, depth and transparent effect footprints.
+   The combined build defaults to `--static-visibility pvs`. Within the
+   table's camera coverage, the renderer selects Prepared ranges from the
+   route PVS alone. Views outside that coverage use geometric culling.
+   Use `--static-visibility precise` on `bench-tankracer-combined` to check
+   the reference display distance. This mode tests member bounding spheres
+   against the current View and can trim or split Prepared ranges at marked
+   draws within the command-list budget.
+   Replay startup restores the three flock flight states, bird poses and
+   wing model vertices from the player snapshot. The ordinary world update
+   then consumes random values from each restored actor's current phase.
+
+The combined renderer resolves deformable scenery through the same component
+and mesh slot as collision. The packer links each authored vertex to the
+native meshlets that use it. It reserves a distinct writable copy for each
+object that can deform, keeping the original draw groups, UVs and materials.
+The renderer checks the four-word mesh revision. After the previous GPU list
+retires, it re-encodes positions on the native draw's shared grid. Race
+snapshot startup restores these same vertices and the component's hit and
+sampling state before it advances the first recorded update.
+
+The dynamic draw queue stores the source Q12 bases and Q16 translations.
+It expands them only when recording World through the existing SDK draw
+entry points. The opaque and cutout phases follow the reference export's
+back-to-front order by part center. Equal Q16 depths compare the discarded
+View dot-product fraction, and exact ties keep publication order. A shared
+sorted index keeps blend ordering across transparent models and light triangles. The Prepared map keeps its existing page and
+range layout, sizing each page's push area against its original draw count.
+
+Use `check_game_flow.py --host-replay --capture --capture-planes` to
+save live RGB565 and D16 in addition to PPM. The camera fixture uses the
+same signed position conversion as the rendering branch. Each render input
+pairs the native View with its source position and Q12 basis so camera-facing
+effects can reuse the same integer projection as the reference.
+The ENGLAND slice starting at update 1332 uses six consecutive inputs and
+ends at the standard pickup view. Starting at 1387 exercises one more pickup
+breaking while other fragments are active.
+Qualify the opponent turret and gun poses as well as the player trajectory.
+For a continuous host replay, feed the recorded opponent turret yaw before
+building that tick's pose, alongside the other recorded opponent controls.
+Use `compare_frames.py <workload-capture> <live-capture> --live-frame 0
+--near 20 --near-mode union --out <report>` to compare the first live update
+with a reference capture.
+Add `--region X0 Y0 X1 Y1` to compare a prop or effect over every pixel in
+its screen rectangle. The rectangle excludes the right and bottom edges.
+RGB and D16 differences have separate pixel budgets and both default to
+zero. Use the same replay step and View when choosing the rectangle.
+
+## Fixed-tick effect preparation
+
+The board path advances game time in a repeating 33, 33, 34 ms sequence.
+An overrun delays the next tick. Each tick advances one interval, and
+the next wait starts from the actual tick start. Each effect's authored
+update owns its lifetime and RNG calls. Host Replay carries the original
+elapsed time.
+
+| Effect | Resident data | Per-view work |
+| --- | --- | --- |
+| Impact and skid sparks | The current bank already has local scatter and age meshes. A prepared range per mesh can also retain its material and draw commands. | Select the age mesh and publish one World per visible batch. |
+| Expanding blast band | Bake the local ring at each reachable age, including its initial radius and the authored seam. The 12 quads fit one meshlet with separate UV edges. | Publish the camera-facing World. Keep face ranges for near-plane clipping and for other transparent geometry that interleaves in depth. |
+| FLAME4 | The two local cones already have native faces and style tables. Keep prepared face ranges for each material variant. | Publish the two cone Worlds, then select and sort the visible faces. |
+| A_EXP02 and smoke | The sprite shape and the baked tile variants can stay resident. | Select the cell, place and sort the live card, and use the clipping path at the near plane. |
+| Random blast rays and shield | Reuse local face templates and the palette response tables. | Retain live ray parameters, shield color, visibility and transparent order. |
+
+The expanding band starts at radius 10 and adds 45 units per game
+millisecond. The two authored limits are 15,360 and 20,480 units. Over
+the three possible birth phases, the larger limit admits 23 distinct
+radius pairs, including the initial pair. Its 26 pairs of signed local
+coordinates take 104 bytes per shape, or 2,392 bytes for the complete
+schedule. The combined renderer looks up the current radius, reads
+that local shape, and applies the authored fixed-point view transform.
+A radius outside the table uses the original projection. Face clipping
+and depth ordering run for the current view.
+
+A Prepared part carries its World resource address and material. The
+enclosing pass supplies the current View. The SDK's resident World update
+replaces the 48-byte unlit position matrix on an idle GPU, using the
+existing aligned transfer path. Overlapped recording requires separate World
+slots with lifetime extending through each dependent submission. Select
+consecutive transparent ranges only after their per-view order is known.
+Measure update and recording cycles, resident bytes and GPU coverage against
+the same combat clip before choosing the final preparation granularity.
 
 ## Build and checks
 

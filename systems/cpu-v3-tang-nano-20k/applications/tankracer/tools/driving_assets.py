@@ -100,7 +100,7 @@ def module_directory(output):
     return modules
 
 
-def write_car_rows(modules, count):
+def write_car_rows(modules, count, live_opponents):
     constructors = [
         ('cars', 'driving::Car', 'state: Array<u16>, gun: Array<i16>, binding: Array<u16>',
          lambda i: f'car(at(state,{i * 266}), unsafe{{gun.as_ptr().add((DRIVING_GUN_WORDS*{i}) as i16).as_i16_array()}}, binding,{i})'),
@@ -121,8 +121,9 @@ def write_car_rows(modules, count):
     replay = 8 if count == 8 else 0
     fields = [('ballast', replay * 14), ('bounds', replay * 26), ('metadata', replay * 28),
               ('input', replay * 26), ('effects', max(0, replay - 3) * 956),
-              ('selection', replay * 4), ('commands', replay * 30), ('inventory', replay * 4),
-              ('debris', replay)]
+              ('selection', replay * 4), ('commands', 0 if live_opponents else replay * 30),
+              ('inventory', replay * 4), ('debris', replay),
+              ('opponent_state', 428 if live_opponents else 0)]
     source.append('pub struct Replay {\n')
     source.extend(f'pub {name}:Buf<u16,{length}>,\n' for name, length in fields)
     source.append('}\npub fn replay()->Replay { Replay {\n')
@@ -137,14 +138,19 @@ def main():
     parser.add_argument('--recorded-frame', type=int, help='Export the reference boundaries of this TRR2 tick')
     parser.add_argument('--recorded-count', type=int, default=1, help='Number of consecutive TRR2 ticks to export')
     args = parser.parse_args()
-    if not 1 <= args.recorded_count <= 96 or (args.recorded_count != 1 and args.recorded_frame is None):
-        parser.error('--recorded-count must be in 1..96 and requires --recorded-frame')
+    if not 1 <= args.recorded_count <= 1024 or (args.recorded_count != 1 and args.recorded_frame is None):
+        parser.error('--recorded-count must be in 1..1024 and requires --recorded-frame')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     modules = module_directory(out)
     owner = Path(__file__).resolve().parent
     qualification_scope=os.environ.get('TANKRACER_DRIVING_SCOPE','full')
     race_source = os.environ.get('TANKRACER_RACE_SNAPSHOT')
+    live_input = os.getenv('TANKRACER_LIVE_INPUT') == '1'
+    live_opponents = os.getenv('TANKRACER_LIVE_OPPONENTS', '1' if live_input else '0') == '1'
+    if live_opponents and (not (live_input or race_source) or qualification_scope != 'world'):
+        raise ValueError('live opponents require the ordinary race or a verified race snapshot')
+    cold_start = live_opponents and not race_source
     spark_qualification = os.environ.get('TANKRACER_SPARK_QUALIFICATION')
     if spark_qualification and not race_source:
         raise ValueError('spark qualification requires --race-frame')
@@ -173,7 +179,7 @@ def main():
     project.mkdir(exist_ok=True)
     game = prepare(root, out, driving=True, lifecycle=True, meshes=True, symbols=True)
     append_player_probe(root, out, game)
-    if args.recorded_frame is not None:
+    if args.recorded_frame is not None or cold_start:
         from reference_recording import attach
         attach(root, out, game)
     manifest = ('[package]\nname="tankracer-driving-assets"\nversion="0.1.0"\nedition="2024"\n'
@@ -187,6 +193,8 @@ def main():
     (project / 'Cargo.toml').write_text(manifest)
     build = ['cargo', 'build', '--release', '--offline', '--manifest-path', str(project / 'Cargo.toml'),
              '--target-dir', str(project / 'target')]
+    if cold_start:
+        build.extend(['--features', 'recorded-frame'])
     if args.recorded_frame is not None:
         build.extend(['--bin', 'paired-driving-oracle', '--features', 'recorded-frame'])
     with (project / 'build.log').open('w') as log:
@@ -526,19 +534,24 @@ def main():
     binary(out / 'cases.bin', metadata)
     binary(out / 'binding.bin', words(data['collision_binding']))
     subprocess.run([sys.executable, str(owner / 'export_trig_assets.py'), '--reference', str(root), '--output', str(out)], check=True)
+    host_replay = os.getenv('TANKRACER_HOST_REPLAY') == '1'
     race = None
-    if race_source:
+    if race_source or live_opponents:
         if len(data['cases']) != 1 or updates != 1:
-            raise ValueError('select one single-update world case for race snapshot replay')
+            raise ValueError('select one single-update world case for the eight-car startup')
+        if cold_start:
+            subprocess.run([str(exe), str(root), str(out), '--race-start'], check=True, timeout=60)
         from recorded_frame_pack import install
-        race = install(Path(race_source), out, player_catalog, out / data['cases'][0]['player_context'],
-                       spark_qualification)
+        race = install(out / 'race-start.json' if cold_start else Path(race_source),
+                       out, player_catalog, out / data['cases'][0]['player_context'],
+                       spark_qualification, host_replay=host_replay, cold_start=cold_start,
+                       native_ai=live_opponents)
         frame_words = 60
         cold_cases = []
     elif qualification_scope == 'world' and len(data['cases']) == 1:
         initial_scene = out / data['cases'][0]['scenery_initial']
         (out / 'scenery.bin').write_bytes(initial_scene.read_bytes())
-    write_car_rows(modules, 8 if race else 3)
+    write_car_rows(modules, 8 if race else 3, live_opponents)
     lookup = (owner.parent / 'rcc/trig_asset_lookup.rs').read_text()
     packed_sine = pack_sine(out)
     if packed_sine:
@@ -579,11 +592,19 @@ def main():
     declarations.append(f'pub const DRIVING_VERIFY:u16={int(verify)};\n')
     contact_geometry = str(terrain_map['contact_geometry_proven']).lower()
     declarations.append(f'pub const DRIVING_CONTACT_GEOMETRY_PROVEN:bool={contact_geometry};\n')
-    declarations.append(f'pub const DRIVING_RACE:bool={str(race is not None).lower()};\n')
+    declarations.append(f'pub const DRIVING_RACE:bool={str(bool(race_source)).lower()};\n')
+    declarations.append(f'pub const DRIVING_LIVE_OPPONENTS:bool={str(live_opponents).lower()};\n')
+    declarations.append(f'pub const DRIVING_EIGHT_CARS:bool={str(race is not None).lower()};\n')
     declarations.append(f'pub const DRIVING_CAR_LIMIT:u16={8 if race else 3};\n')
     declarations.append(f'pub const DRIVING_RACE_CARS:u16={8 if race else 0};\n')
     race_updates = 1 + len(race.get('continuation', [])) if race else 0
-    declarations.append(f'pub const DRIVING_RACE_CLIP:bool={str(race_updates > 1).lower()};\n')
+    declarations.append(f'pub const DRIVING_RACE_CLIP:bool={str(race_updates > 1 and not live_opponents).lower()};\n')
+    if host_replay and (not race or verify or race_updates != 1):
+        raise ValueError('host replay requires one initial race snapshot and runtime mode')
+    declarations.append(f'pub const DRIVING_HOST_REPLAY:bool={str(host_replay).lower()};\n')
+    if live_input and (verify or race_source or qualification_scope != 'world'):
+        raise ValueError('live input requires a cold world runtime')
+    declarations.append(f'pub const DRIVING_LIVE_INPUT:bool={str(live_input).lower()};\n')
     sparks = race.get('spark_qualification') if race else None
     declarations.append(f'pub const DRIVING_SPARK_CHECK: bool = {str(sparks is not None).lower()};\n')
     if sparks is not None:
@@ -595,13 +616,42 @@ def main():
     visual_rows = str(sparks['initial']) if sparks else '[65535; 64]'
     (modules / 'frame_output.rs').write_text('''//! Qualification keeps graphics output external.
 use crate::dsl_rt::*;
+mod scene_parent;
+mod player_world;
+mod pickup_runtime;
+mod prefix;
+mod deform_contact;
+pub struct Frame {
+    pub deform: Array<deform_contact::Component>,
+    pub state: Array<scene_parent::State>,
+    pub player: Array<player_world::Player>,
+    pub pickups: Array<pickup_runtime::Pickups>,
+    pub camera_pose: Array<u16>,
+    pub object_count: u16,
+    pub fixed_objects: u16,
+    pub dynamic_page: u16,
+    pub prefixes: Array<prefix::State>,
+    pub boost_delta: u16,
+    pub world_page: u16,
+    pub effects_page: u16,
+}
 pub struct Renderer { reserved: u16 }
+pub const LIVE_VIEW: bool = false;
+pub struct Chase {}
+impl Chase {
+    pub fn new() -> Self { Self {} }
+    pub fn advance(&mut self, car: &crate::driving::Car, config: &crate::driving::Config,
+                   dt: fix32, rear: bool, output: Array<u16>) {}
+}
 impl Renderer {
     pub fn new(arena_bytes:u16)->Self { Self {reserved:0} }
     pub fn close(self) {}
+    pub fn checkpoint(&mut self) {}
+    pub fn reset(&mut self) {}
 }
 pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
-            basis: Array<u16>, motion: Array<u16>) {}
+            scene: &Frame, view: Ptr) {}
+pub fn scene_changed(object: u16) {}
 ''' + f'pub const SPARKS_LIVE: bool = {str(sparks is not None).lower()};\n'
     + f'pub fn spark_initial() -> Buf<u16, 64> {{ Buf::new({visual_rows}) }}\n')
     declarations.append('pub fn driving_orthogonal(case:u16)->bool {\n')
@@ -622,14 +672,30 @@ pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
                                 ('INVERSE_COSINE', 'cosine-angle.bin', 128),
                                 ('SCENERY', 'scenery.bin', 128), ('IDENTITY', 'identity.bin', 128), ('LIFETIME', 'lifetime.bin', 128)]
     resource_specs.append(('FINISH_SCENE', 'finish-scene.bin', 128))
+    verification_images = {'before', 'expected', 'flights', 'weapons-after', 'fragments-after'}
     for name in ('race', 'commands', 'profiles', 'meshes', 'before', 'expected', 'impacts',
                  'scene', 'flights', 'weapons', 'weapons-after', 'weapon-params',
                  'fragments', 'fragments-after'):
         symbol = name.upper().replace('-', '_')
-        if race:
+        if race and (verify or name not in verification_images) and (not live_opponents or name != 'commands'):
             resource_specs.append(('REPLAY_' + symbol, f'recorded-{name}.bin', 128))
         else:
             declarations.append(f'pub const DRIVING_REPLAY_{symbol}:AssetBytes=AssetBytes'
+                                '{first_sector:0,sector_count:0,byte_len_lo:0,byte_len_hi:0};\n')
+    size = 160 if live_opponents else 0
+    declarations.append(f'pub fn driving_opponent_tuning_scratch()->Buf<u16,{size}>'
+                        f'{{ Buf::new([0;{size}]) }}\n')
+    if live_opponents and not cold_start and verify:
+        resource_specs.append(('OPPONENT_EXPECTED', 'race-expected-ai.bin', 128))
+    else:
+        declarations.append('pub const DRIVING_OPPONENT_EXPECTED:AssetBytes=AssetBytes'
+                            '{first_sector:0,sector_count:0,byte_len_lo:0,byte_len_hi:0};\n')
+    if live_opponents:
+        resource_specs.extend([('OPPONENT_START', 'race-start-ai.bin', 128),
+                               ('OPPONENT_TUNING', 'race-start-tuning.bin', 128)])
+    else:
+        for suffix in ('START', 'TUNING'):
+            declarations.append(f'pub const DRIVING_OPPONENT_{suffix}:AssetBytes=AssetBytes'
                                 '{first_sector:0,sector_count:0,byte_len_lo:0,byte_len_hi:0};\n')
     profile_lines = []
     if race:
@@ -883,8 +949,11 @@ pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
     scenery_words = (out / 'scenery.bin').stat().st_size // 2
     scenery_header = struct.unpack('<48H', (out / 'scenery.bin').read_bytes()[:96])
     assert scenery_header[13] == scenery_header[15]
-    entity_capacity = scenery_header[13] if race else 512
     object_capacity = max(272, scenery_header[2] + 8) if race else scenery_header[2] + 215
+    entity_capacity = scenery_header[13] if race else 512
+    if live_input:
+        # Each placed/spawned object and each racer can own an ID. ID zero is reserved.
+        entity_capacity = max(entity_capacity, object_capacity + 8 + 1)
     # Components have one resident owner; diagnostic identity columns are not
     # copied. Resident flags and lists use one word per ID.
     live_words = scenery_words - scenery_header[13] - scenery_header[15] - scenery_header[5]
@@ -963,6 +1032,12 @@ pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
     sources += [owner / n for n in ['scene_export.rs', 'deform_assets.rs', 'driving_step.rs', 'scenery_assets.rs',
         'scenery_frame.rs', 'identity_assets.rs', 'identity_capture.rs', 'reference_scene.rs',
         'parent_scene_assets.rs', 'prefix_scene_assets.rs', 'pickup_scene_assets.rs', 'pickup_snapshot.rs', 'driving_devices.rs', 'debris_scene_assets.rs', 'reference_symbols.rs', 'complete_scene_assets.rs', 'complete_driving_step.rs', 'vehicle_startup_assets.rs']]
+    if race:
+        sources += [owner / n for n in ('recorded_frame_pack.py', 'recorded_frame.rs',
+                                        'recorded_vehicle_assets.rs', 'reference_recording.py')]
+    if live_opponents:
+        sources += [root / 'crates/game/src' / n for n in ('ai/driving.rs', 'ai/routes.rs',
+                    'ai/combat.rs', 'ai/loading.rs', 'vehicle_runtime/opponents.rs', 'session.rs')]
     sources.append(inverse)
     sources += [Path(row['file']) for row in json.loads((catalog_reference / 'mesh-store-sources.json').read_text())['sources']]
     sources += [Path(row['file']) for row in json.loads((player_catalog_reference / 'mesh-store-sources.json').read_text())['sources']]
@@ -991,6 +1066,7 @@ pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
         checked_scenery_words=checked_scenery_words,
         sources=[dict(file=str(p), sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sources])
     manifest['validation'] = verify
+    manifest['native_opponents'] = live_opponents
     if not verify:
         manifest['scope'] = ('Recorded independent controls, time, camera and events through the '
                              'continuous native level runtime. Reference comparisons run separately.')
@@ -1003,14 +1079,23 @@ pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
                 manifest[key] = 0
         wrapper = owner / 'runtime_assets.py'
         manifest['sources'].append(dict(file=str(wrapper), sha256=hashlib.sha256(wrapper.read_bytes()).hexdigest()))
-    if race:
-        manifest['scope'] = 'Eight-car recorded world update with replayed opponent decisions.'
+    if cold_start:
+        manifest['scope'] = 'Authored ENGLAND race grid, frame zero, eight vehicles and ordinary controller input.'
+        manifest['cases'][0].update(name='england-race-start', cars=8, cold_scene=False, scheduled_tanks=8)
+    elif race:
+        manifest['scope'] = ('Eight-car world update from a recorded state with native opponent decisions.'
+                             if live_opponents else
+                             'Eight-car recorded world update with replayed opponent decisions.')
         manifest['recording'] = race.get('recording')
+        manifest['host_replay'] = host_replay
+        if host_replay:
+            manifest['host_render_view_words'] = 48
+            manifest['host_opponent_yaw_words'] = 8
         manifest['recorded_sequence'] = race['sequence']
         manifest['recorded_updates'] = race_updates
         manifest['recorded_ms'] = race['raw_dt'] + sum(tick['raw_dt'] for tick in race.get('continuation', []))
         if sparks is not None:
-            manifest['spark_qualification'] = dict(stale_ordinary_lines=sparks['stale'])
+            manifest['spark_qualification'] = dict(initial=sparks['initial'])
         manifest['cases'][0].update(name=f'recorded-race-{race["sequence"]}', cars=8,
                                     cold_scene=False, scheduled_tanks=8, updates=race_updates)
         manifest['updates'] = race_updates

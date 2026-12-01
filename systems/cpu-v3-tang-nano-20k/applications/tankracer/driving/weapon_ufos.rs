@@ -272,6 +272,12 @@ pub fn tick(
     unsafe {
         write_dseg_page(3, saved);
     }
+    if status == n(0) && entities::handle_kind(&state.lifetime.identities, target) == 1 {
+        let object = entities::handle(&state.lifetime.identities, target);
+        if object.hi_bits() == 0 {
+            frame_output::scene_changed(object.lo_bits());
+        }
+    }
     status
 }
 fn target_shape(

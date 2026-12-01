@@ -54,7 +54,8 @@ fn peer_basis(
         && world.properties[properties + 8] & 2 != 0
     {
         let source = at(components.state, components.records[row + 1] as i16);
-        let peer = entities::binding_for_tick(&state.lifetime.identities, fix32::load_words(source, 8));
+        let peer =
+            entities::binding_for_tick(&state.lifetime.identities, fix32::load_words(source, 8));
         if peer.index.hi_bits() == 0 {
             let index = peer.index.lo_bits();
             if peer.kind == 2 && index < state.car_count {
@@ -95,9 +96,11 @@ pub fn tick(
     let mut geo = peers.geometry;
     let saved_slot = fix32::load_words(state.runtime.slot, 0);
     let mut pass = lifecycle::begin(&state.runtime.ticks, components.work_limit);
+    let tuning = driving_opponent_tuning_scratch();
     loop {
         let mut data = record;
         let mut own = data[55u16];
+        let mut far_opponent = false;
         if frame.ordered {
             let progress =
                 lifecycle::prepare(&mut state.runtime.ticks, &mut pass, components.work_limit);
@@ -203,6 +206,7 @@ pub fn tick(
                     mark(0x4000 | (-status).lo_bits());
                     halt(0x7f17);
                 }
+                frame_output::scene_changed(object);
                 lifecycle::resume(&mut pass, &state.runtime.ticks);
                 continue;
             }
@@ -211,18 +215,23 @@ pub fn tick(
                 halt(0x7f13);
             }
             own = id.lo_bits();
-            if DRIVING_RACE && own != state.slots[0u16] {
+            if DRIVING_RACE && !DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
                 let decision = at(
                     frame.decisions,
                     (own * recorded_race::DECISION_WORDS) as i16,
                 );
                 if recorded_race::current(&mut actors[own], decision) {
-                    if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero() {
+                    if !recorded_race::advance_far(&actors[own], decision)
+                        && fix32::load_words(player.fields, own * 30 + 26) != fix32::zero()
+                    {
                         finish_drive::advance_rail(
                             at(actors[own].motion, 18),
                             actors[own].motion,
                             fix32::load_words(record, 0),
                         );
+                    }
+                    if DRIVING_HOST_REPLAY && decision[1u16] != 0 {
+                        state.map.seed = recorded_race::opponent_random(state.map.seed, decision[1u16]);
                     }
                     recorded_race::next(&actors[own], decision);
                     if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero()
@@ -235,6 +244,22 @@ pub fn tick(
                     continue;
                 }
             }
+            if DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
+                recorded_race::load_profile(c.spring, own);
+                finish_driver::load_tuning(tuning.as_array(), own);
+                let mut driver = finish_driver::opponent(
+                    player, state.slots[0u16], own, record, tuning.as_array(),
+                );
+                driver.rank = finish_driver::update_rank(state, player, own);
+                let status = finish_driver::before_driver(
+                    scene, state, scenery, player, complete, &driver,
+                );
+                if status < fix32::zero() {
+                    unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                    halt(0x7fb1);
+                }
+                far_opponent = status != fix32::zero();
+            }
             if own != data[55u16] || player.finish_stage >= 2 {
                 if !runtime.multiple_vehicles {
                     halt(0x7f74);
@@ -244,7 +269,8 @@ pub fn tick(
             }
             fix32::store_words(state.runtime.slot, 0, integer::from_i16(12));
         }
-        if own == state.slots[0u16]
+        if !(DRIVING_LIVE_INPUT && DRIVING_LIVE_OPPONENTS)
+            && own == state.slots[0u16]
             && player.finish_stage == 0
             && fix32::load_words(player.fields, own * 30 + 24) == integer::from_i16(3)
         {
@@ -289,8 +315,10 @@ pub fn tick(
             );
         }
         let mut profile = 0u16;
-        if DRIVING_RACE {
-            recorded_race::load_profile(c.spring, own);
+        if DRIVING_EIGHT_CARS {
+            if !DRIVING_LIVE_OPPONENTS || own == state.slots[0u16] {
+                recorded_race::load_profile(c.spring, own);
+            }
         } else {
             profile = actors[own].profile;
         }
@@ -301,6 +329,9 @@ pub fn tick(
             actors[own].visible = visibility & 1 != 0;
         }
         if data[59u16] & 2 != 0 {
+            if !actors[own].player {
+                halt(0x7f62);
+            }
             let status = player_world::prepare(scene, state, scenery, complete, player, data);
             if status != fix32::zero() {
                 unsafe {
@@ -320,7 +351,7 @@ pub fn tick(
                 halt(0x7f58);
             }
         }
-        if !far_finish {
+        if !far_finish && !far_opponent {
             if complete.enabled && !actors[own].visible {
                 let status = car_runtime::inactive(
                     complete,
@@ -479,6 +510,7 @@ pub fn tick(
                                 vehicle: v,
                                 target: hit.object.lo_bits(),
                                 own: own,
+                                inventory: at(player.inventory, (own * 4) as i16),
                                 mode: fix32::load_words(data, 2),
                                 number: if runtime.player_enabled {
                                     fix32::load_words(data, 52)
@@ -569,6 +601,9 @@ pub fn tick(
                     }
                     if status != fix32::zero() {
                         halt(0x7f14);
+                    }
+                    if hit.code != fix32::zero() && hit.object.hi_bits() == 0 {
+                        frame_output::scene_changed(hit.object.lo_bits());
                     }
                     // The fresh hit row stays untouched on a geometric miss.
                     // A threshold-only bounce still changes velocity and sets code.
@@ -757,7 +792,8 @@ pub fn tick(
             }
         }
         if own == 2 && player.finish_stage != 0 {
-            let status = finish_driver::after(state, scenery, player, data);
+            let driver = finish_driver::Driver::finish(data);
+            let status = finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
             if status != fix32::zero() {
                 unsafe {
                     addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
@@ -769,14 +805,43 @@ pub fn tick(
             }
         }
         if frame.ordered {
-            if DRIVING_RACE && own != state.slots[0u16] {
-                recorded_race::next(
-                    &actors[own],
-                    at(
-                        frame.decisions,
-                        (own * recorded_race::DECISION_WORDS) as i16,
-                    ),
+            if DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
+                let driver = finish_driver::opponent(
+                    player, state.slots[0u16], own, data, tuning.as_array(),
                 );
+                let status = finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
+                if status != fix32::zero() {
+                    unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                    halt(0x7fb2);
+                }
+            }
+            if DRIVING_RACE && !DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
+                let decision = at(
+                    frame.decisions,
+                    (own * recorded_race::DECISION_WORDS) as i16,
+                );
+                if DRIVING_HOST_REPLAY {
+                    let mut draws = decision[1u16];
+                    if decision[0u16] & 8 != 0 {
+                        if data[55u16] != own {
+                            halt(0x7f62);
+                        }
+                        state.map.seed = recorded_race::opponent_random(state.map.seed, draws & 255);
+                        let status =
+                            player_world::prepare(scene, state, scenery, complete, player, data);
+                        if status != fix32::zero() {
+                            unsafe {
+                                addr_of(&DRIVING_FIELD).write(0, status.lo_bits());
+                            }
+                            halt(0x7f62);
+                        }
+                        draws >>= 8;
+                    }
+                    if draws != 0 {
+                        state.map.seed = recorded_race::opponent_random(state.map.seed, draws);
+                    }
+                }
+                recorded_race::next(&actors[own], decision);
                 if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero()
                     && finish_driver::progress(
                         state,
@@ -799,10 +864,131 @@ pub fn tick(
         }
     }
     if frame.ordered {
-        if scene_auxiliaries::drain(scene, state, scenery, parent_data, &mut player.weapons)
-            != fix32::zero()
-        {
+        if drain(scene, runtime, scenery) != fix32::zero() {
             halt(0x7f18);
         }
     }
+}
+
+fn drain(
+    scene: &scene_query::Scene,
+    runtime: &mut Runtime,
+    world: &mut scene_world::World,
+) -> fix32 {
+    let state = &mut runtime.parents[0u16];
+    let weapons = &mut runtime.players[0u16].weapons;
+    let pickups = &mut runtime.pickups[0u16];
+    let components = &runtime.components[0u16];
+    let bindings = runtime.parent_data;
+    let mut pass = lifecycle::begin_drain(state.lifetime.limit);
+    loop {
+        let event = lifecycle::pop(&mut state.runtime.queues, &mut pass, state.lifetime.limit);
+        if event.status == 0 {
+            break;
+        }
+        if event.status != 1 {
+            return integer::from_i16(-1);
+        }
+        let mut weapon = false;
+        if entities::handle_kind(&state.lifetime.identities, event.id) == 1 {
+            let id = entities::handle(&state.lifetime.identities, event.id);
+            weapon = id.hi_bits() == 0
+                && id.lo_bits() < weapons.object_capacity
+                && scene_creation::component_kind(weapons, id.lo_bits()) != 0;
+        }
+        if weapon {
+            let status = scene_creation::dispatch(
+                scene,
+                &mut state.lifetime,
+                &mut state.runtime,
+                world,
+                weapons,
+                &scene_creation::Call {
+                    entity: event.id,
+                    slot: 5,
+                },
+            );
+            if status != fix32::zero() {
+                return status;
+            }
+            if event.destroy && entities::present(&state.lifetime.identities, event.id) {
+                let mut slot = 2u16;
+                while slot < 4 {
+                    let status = scene_creation::dispatch(
+                        scene,
+                        &mut state.lifetime,
+                        &mut state.runtime,
+                        world,
+                        weapons,
+                        &scene_creation::Call {
+                            entity: event.id,
+                            slot,
+                        },
+                    );
+                    if status != fix32::zero() {
+                        return status;
+                    }
+                    slot += 1;
+                }
+                entities::finish_destroy(&state.lifetime.identities);
+            }
+            continue;
+        }
+        let status = scene_lifecycle::stop(
+            scene,
+            &mut state.lifetime,
+            &mut state.runtime,
+            &mut world.grid,
+            event.id,
+        );
+        if status != fix32::zero() {
+            return status;
+        }
+        let mut changed_object = 65535u16;
+        if entities::handle_kind(&state.lifetime.identities, event.id) == 1 {
+            let object = entities::handle(&state.lifetime.identities, event.id);
+            if object.hi_bits() == 0 {
+                changed_object = object.lo_bits();
+            }
+        }
+        frame_output::scene_changed(changed_object);
+        if event.destroy {
+            let mut selected = 65535u16;
+            if changed_object != 65535 {
+                spatial::select(&world.grid);
+                if pickup_index(pickups, changed_object) != 65535 {
+                    let status =
+                        destroy_pickup(scene, state, world, components, pickups, event.id);
+                    if status != fix32::zero() {
+                        return status;
+                    }
+                    continue;
+                }
+                selected = scene_auxiliaries::find(bindings, changed_object);
+            }
+            let mut status = fix32::zero();
+            if selected == 65535 {
+                status = scene_lifecycle::destroy(
+                    scene,
+                    &mut state.lifetime,
+                    &mut state.runtime,
+                    &mut world.grid,
+                    event.id,
+                );
+            } else {
+                let mut parents = state.actors;
+                status = scene_parent::destroy(
+                    scene,
+                    state,
+                    &mut world.grid,
+                    &mut parents[selected],
+                    event.id,
+                );
+            }
+            if status != fix32::zero() {
+                return status;
+            }
+        }
+    }
+    fix32::zero()
 }

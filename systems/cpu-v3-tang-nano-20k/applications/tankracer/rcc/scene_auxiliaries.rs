@@ -1,118 +1,12 @@
 //! Constructed parent views into stable level state and the shared motion bank.
 use crate::dsl_rt::*;
 use crate::{
-    attitude, entities, integer, lifecycle, mesh_break, scene_creation, scene_fragments,
-    scene_lifecycle, scene_meshes, scene_parent, scene_query, scene_world, scenery_contact,
-    shatter,
+    attitude, mesh_break, scene_fragments, scene_meshes, scene_parent, scene_world,
+    scenery_contact, shatter,
 };
 
 fn at(data: Array<u16>, offset: u16) -> Array<u16> {
     unsafe { data.as_ptr().add(offset as i16).as_u16_array() }
-}
-pub fn drain(
-    scene: &scene_query::Scene,
-    state: &mut scene_parent::State,
-    world: &mut scene_world::World,
-    bindings: Array<u16>,
-    weapons: &mut scene_creation::Weapons,
-) -> fix32 {
-    let mut pass = lifecycle::begin_drain(state.lifetime.limit);
-    loop {
-        let event = lifecycle::pop(&mut state.runtime.queues, &mut pass, state.lifetime.limit);
-        if event.status == 0 {
-            break;
-        }
-        if event.status != 1 {
-            return integer::from_i16(-1);
-        }
-        let mut weapon = false;
-        if entities::handle_kind(&state.lifetime.identities, event.id) == 1 {
-            let id = entities::handle(&state.lifetime.identities, event.id);
-            weapon = id.hi_bits() == 0
-                && id.lo_bits() < weapons.object_capacity
-                && scene_creation::component_kind(weapons, id.lo_bits()) != 0;
-        }
-        if weapon {
-            let status = scene_creation::dispatch(
-                scene,
-                &mut state.lifetime,
-                &mut state.runtime,
-                world,
-                weapons,
-                &scene_creation::Call {
-                    entity: event.id,
-                    slot: 5,
-                },
-            );
-            if status != fix32::zero() {
-                return status;
-            }
-            if event.destroy && entities::present(&state.lifetime.identities, event.id) {
-                let mut slot = 2u16;
-                while slot < 4 {
-                    let status = scene_creation::dispatch(
-                        scene,
-                        &mut state.lifetime,
-                        &mut state.runtime,
-                        world,
-                        weapons,
-                        &scene_creation::Call {
-                            entity: event.id,
-                            slot,
-                        },
-                    );
-                    if status != fix32::zero() {
-                        return status;
-                    }
-                    slot += 1;
-                }
-                entities::finish_destroy(&state.lifetime.identities);
-            }
-            continue;
-        }
-        let status = scene_lifecycle::stop(
-            scene,
-            &mut state.lifetime,
-            &mut state.runtime,
-            &mut world.grid,
-            event.id,
-        );
-        if status != fix32::zero() {
-            return status;
-        }
-        if event.destroy {
-            let mut selected = 65535u16;
-            if entities::handle_kind(&state.lifetime.identities, event.id) == 1 {
-                let id = entities::handle(&state.lifetime.identities, event.id);
-                if id.hi_bits() == 0 {
-                    selected = find(bindings, id.lo_bits());
-                }
-            }
-            let mut status = fix32::zero();
-            if selected == 65535 {
-                status = scene_lifecycle::destroy(
-                    scene,
-                    &mut state.lifetime,
-                    &mut state.runtime,
-                    &mut world.grid,
-                    event.id,
-                );
-            } else {
-                let mut parents = state.actors;
-                status = scene_parent::destroy(
-                    scene,
-                    state,
-                    &mut world.grid,
-                    &mut parents[selected],
-                    event.id,
-                );
-            }
-            if status != fix32::zero() {
-                return status;
-            }
-        }
-    }
-    fix32::zero()
 }
 pub fn find(data: Array<u16>, object: u16) -> u16 {
     let mut i = 0u16;

@@ -1393,6 +1393,12 @@ carry the source phase and are checked in order from the initial seed to the end
 seed. During replay, the recorded decisions supply inputs, while the simulation
 is responsible for physical and scene changes and their random calls.
 
+Host-driven replay also carries the weapon call made during an opponent's
+decision phase. Decision flag bit 3 identifies the call. For that row, the
+low and high bytes of the RNG word count decision draws before and after the
+call. The live weapon method runs at that point and advances its own RNG.
+Its resulting entities enter the ordinary scene lists and renderer.
+
 `tankracer-physics-check OUTPUT_DIRECTORY DIRECTORY/recorded-frame.json 600 recorded-rails`
 uses the same RCC core loader as the driving application. It restores the eight
 vehicle core rows in the instruction emulator and compares the far-driver
@@ -1453,6 +1459,35 @@ fields keep the canonical comparison.
 
 ## Combined recorded race check
 
+The ordinary ENGLAND entry uses the current player's completed base position
+and attitude for its chase camera. The render View and effect pose come from
+that one sample. Build the world runtime with `--live-input 1 --scope world
+--case 4` to read a digital controller and pace updates at 30 Hz. The race
+clock and update consume 33, 33 and 34 integer milliseconds in sequence.
+Each update schedules its successor from its actual start. A missed display
+interval keeps the previous picture visible and slows race time in wall time.
+Host Replay supplies the original recording's intervals for comparison.
+D-pad steers,
+accelerates and brakes, Cross also accelerates, Square is the handbrake,
+L1/R1 rotate the turret, Circle fires, R2 holds rear view and Select exits.
+The simulator drives that same controller with
+`tankracer-game-flow --ordinary-camera ARTIFACT OUTPUT`. It checks the
+minimum interval between controller samples and compares the submitted
+Views and presented frames with regular timing and with injected delays.
+
+The combined race draws static scenery and foliage from the route and heading
+PVS. It reuses the resolved Prepared links while membership and the prop list
+budget stay stable. Views outside the table's coverage use geometric selection.
+`--static-visibility precise` additionally checks member depth bounds and
+uses static transparent faces when selecting effect intensity profiles.
+
+The CPU records the next map prefix while the GPU executes the previous list.
+It retires that list before updating shared meshlets, World data and HUD cells.
+The completed color is queued for display while the CPU records the dynamic
+passes. Submission waits for the old scanout to release its color target.
+In controller mode, the final UI pass draws lap, position, race time, pickup,
+speed and the start or finish signal from the same update as the camera.
+
 Run the CPU instruction simulator and functional GPU/Display through a short recorded
 race clip in the same booted application. The first capture restores the world
 once. Subsequent records supply elapsed time, player keys and opponent decisions.
@@ -1466,6 +1501,24 @@ starts with ticks 385–411 of the ENGLAND recording. Adjust `--start` and
 `--count` to use another uninterrupted racing span. The exporter rejects
 segments that need AI visibility transitions or far-route refresh decisions.
 
+Pass `--host-replay` to use one boot snapshot and supply the rest of the
+recording from the host. The default starts at ENGLAND tick 897. The game
+signals the next input boundary after the GPU is idle and the display has
+presented the preceding frame. The host branches the instruction simulator
+there, starts the native CPU with cold caches, and sends the same control,
+elapsed-time, opponent input, and camera rows to each branch. The test
+compares the eight car cores, racer fields, shared RNG, seven physics banks,
+and displayed pixels after each selected steering and firing update.
+Snapshots are held in host memory for the duration of the run.
+
+With `--host-replay --capture`, the same entry advances the full span and
+exports the settled 400×240 framebuffer after each update. Its default is
+ENGLAND ticks 7751–8375. The runner samples native CPU checkpoints and writes
+the player's base trajectory and shared RNG for comparison with the source
+recording. Recorded far-route decisions supply opponent movement deltas and
+velocities. Recorded combat decisions advance the shared RNG within the
+corresponding opponent update.
+
 ### Combined memory layout
 
 The board boots the application image at Flash byte `0x100000`. Up to 7 MiB of
@@ -1477,29 +1530,41 @@ The display planes, GPU driver arenas, and UI retain their board allocations.
 | --- | --- |
 | `0x000000–0x010000` | Resident CPU data, heap, and stack in DSEG0/1 |
 | `0x040000–0x100000` | CSEG2–7, six 128 KiB instruction windows |
-| `0x100000–0x400000` | Render working buffers, native dynamic assets, and live render output |
+| `0x100000–0x400000` | Low asset bank and aligned application working buffers |
 | `0x400000–0x4e0000` | Color and depth planes, and the first GPU driver arena |
-| `0x4e0000–0x7df800` | Static map assets, physics tables, and physics working banks |
+| `0x4e0000–0x7df800` | High asset bank and aligned application working buffers |
 | `0x7df800–0x800000` | UI pages and the second GPU driver arena |
 
-The combined ENGLAND test image uses about 3.05 MiB of Flash. The link map leaves
-2,711,552 consecutive bytes in the low asset bank and 50,048 bytes of gaps in
-the high bank. Physics takes 416 KiB of external working banks including the
-32 KiB mesh replay bank in the low region. The renderer reserves another 392
-KiB there for range selection and prepared static draws. The selection
-page also holds a 12 KiB renderer heap for object metadata and command
-lists. The renderer selects that heap while its page is mapped in DSEG2.
-The 2 KiB physics heap stays in DSEG0/1 with its stack. DSEG3 remains the
-short window used by asset reads.
+DSEG0/1 hold the resident car state, physics heap and stack. The map selection
+page in DSEG2 holds the selection tables, Prepared ranges, shared scratch and
+the renderer heap. DSEG3 maps physics working pages and asset reads. The
+8 KiB folded shield atlas shares an aligned allocation with the retained
+ROLLS positions used by transparent ordering. The translucent vehicle draws
+directly into the current color target with read-only depth.
 
-The complete dynamic rendering replay would add 3,427,530 decoded bytes,
-including 1,002,204 bytes of baked poses, effect geometry and frame indexes.
-For live play, retain 2,425,326 bytes of native meshes, materials and effect
-textures. Cars and effects publish their poses and animation state from the
-current game update. In a capacity image, all 58 retained resources fit
-using the native 128-byte mesh and 256-byte texture alignments. A page-aligned
-128 KiB live output region fits at `0x170000–0x190000`, followed by the
-assets. The resulting image uses about 5.37 MiB of Flash and leaves 127 KiB
-contiguous in the low bank. Holding 64 KiB for growth leaves 63 KiB there
-plus the separate high-bank gaps. Validate live command and buffer peaks
-when the renderer draws all cars and effects.
+Hybrid selection uses the cutout order in the Prepared ranges. The ordinary
+selection path owns its cutout rank table. Each Prepared range page reserves
+up to one 128-byte push sector per draw for its World and material response.
+The active pass supplies View and Scene.
+
+The build artifact's boot map accounts for installed COPY and ZERO ranges.
+The selection layout in the render asset manifest accounts for the DSEG2
+heap and scratch. Measure stack and heap peaks during cold startup and
+eight-car replay separately, and count GPU list segments and registrations
+during effect-heavy frames. A host replay image also includes the recorded
+state and its dedicated mesh page. Live draw inputs come from the current
+game update.
+
+The next placement reserves two 32 KiB CPU-mappable pages at
+`0x3a8000–0x3b8000` and two 64 KiB dynamic mesh slots at
+`0x3e0000–0x400000`. The intermediate range at
+`0x3b8000–0x3e0000` holds whole read-only resources relocated from the
+end of the high bank, opening `0x7bf800–0x7df800` for asset growth.
+The loader applies its regular sector relocations to those resources.
+Each dynamic slot remains owned by its GPU list until that list retires.
+
+The current default live image and the precise one-snapshot replay image
+both have room for these ranges. Placement must be checked against the
+installed COPY and ZERO intervals for each image. Budget the stack, the
+largest free render-heap block, and GPU list segments independently of
+the asset-bank totals.

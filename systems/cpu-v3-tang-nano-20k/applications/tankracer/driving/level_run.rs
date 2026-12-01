@@ -2,12 +2,18 @@
 #![link_cseg = "frame"]
 use super::*;
 
+pub struct Outcome {
+    pub serial: u16,
+    pub restart: bool,
+}
+
 pub fn run(
     c: &driving::Config,
     scenery: &mut scene_world::World,
+    output: &mut frame_output::Renderer,
     asset_set: u16,
     mut serial: u16,
-) -> u16 {
+) -> Outcome {
     let finish_routes = finish_world::load(scenery);
     let storage: DrivingStorage = driving_storage();
     let cfg = c.spring;
@@ -89,7 +95,7 @@ pub fn run(
     );
     let present = car_rows::present();
     let mut active = present.as_array();
-    if DRIVING_RACE {
+    if DRIVING_EIGHT_CARS {
         let mut i = 0u16;
         while i < DRIVING_CAR_LIMIT {
             active[i] = 1;
@@ -102,7 +108,7 @@ pub fn run(
     let mut attitude_config = c.attitude;
     attitude_config[4u16] = driving_orthogonal(asset_set) as u16;
     if meta[21u16] != 0 {
-        if !DRIVING_RACE
+        if !DRIVING_EIGHT_CARS
             && !load_live(
                 live,
                 storage.records.as_array(),
@@ -112,7 +118,7 @@ pub fn run(
             halt(0x7f11);
         }
         scenery.count = scenery.fixed_count;
-        if DRIVING_RACE {
+        if DRIVING_EIGHT_CARS {
             scenery.count = live[2u16];
         }
         if scene.load_world(scenery) != 0 {
@@ -219,7 +225,7 @@ pub fn run(
         actors: no_actors.as_array(),
         actor_count: 0,
         cars: actors,
-        car_count: if DRIVING_RACE { DRIVING_CAR_LIMIT } else { 2 },
+        car_count: if DRIVING_EIGHT_CARS { DRIVING_CAR_LIMIT } else { 2 },
         slots: at(meta, 7),
         symbols: unsafe { Ptr::from_addr(0).as_u16_array() },
         models: catalog.models,
@@ -640,8 +646,10 @@ pub fn run(
     player.weapons.directory = at(storage.records.as_array(), 1);
     player.weapons.quads = view_of(&mut pickups.quads);
     player.weapons.lines = view_of(&mut effects.pool);
+    let mut expected_words = reference(DRIVING_MESH, fix32::zero(), 0);
     if driving_has_snapshot(asset_set) {
-        let mut saved_state = reference(
+        reference_seek(
+            &mut expected_words,
             driving_snapshot(asset_set),
             fix32::zero(),
             DRIVING_STATE_VALUES * 2,
@@ -652,7 +660,7 @@ pub fn run(
             &player,
             &mut impacts,
             &mut effects,
-            &mut saved_state,
+            &mut expected_words,
         );
     }
     let mut complete_offset = fix32::zero();
@@ -680,10 +688,10 @@ pub fn run(
             unsafe {
                 write_dseg_page(3, resources.actors_page);
             }
-            let mut expected_camera = reference(driving_scene_boot_camera(), fix32::zero(), 56);
+            reference_seek(&mut expected_words, driving_scene_boot_camera(), fix32::zero(), 56);
             expect_block(
                 unsafe { Ptr::from_addr(0xc000 + 2880).as_u16_array() },
-                &mut expected_camera,
+                &mut expected_words,
                 0,
                 56,
             );
@@ -715,7 +723,15 @@ pub fn run(
     }
 
     let race = car_rows::replay();
-    if DRIVING_RACE {
+    if DRIVING_LIVE_OPPONENTS {
+        read(race.opponent_state.as_array(), DRIVING_OPPONENT_START, fix32::zero(), finish_driver::AI_WORDS);
+        read(
+            player.opponent_tuning.as_array(), DRIVING_OPPONENT_TUNING,
+            fix32::from_words(finish_driver::HOT_TUNING_OFFSET, 0), finish_driver::HOT_TUNING_WORDS,
+        );
+        player.opponent_state = race.opponent_state.as_array();
+    }
+    if DRIVING_EIGHT_CARS {
         recorded_race::load(
             &race,
             &mut state,
@@ -724,8 +740,11 @@ pub fn run(
             &mut impacts,
             &mut effects,
         );
+        recorded_race::deformed_surfaces(deform);
         read(c.spring, DRIVING_REPLAY_PROFILES, fix32::zero(), 695);
-        recorded_race::fragments(&mut state, &pickups, DRIVING_REPLAY_FRAGMENTS, false);
+        recorded_race::fragments(
+            &mut state, &pickups, scenery.grid.page - 1, DRIVING_REPLAY_FRAGMENTS, false,
+        );
         if DRIVING_VERIFY != 0 {
             recorded_race::check(
                 &mut state,
@@ -745,7 +764,7 @@ pub fn run(
         level_init::config_view(c.spring, c.sine, c.angle),
         level_init::config_view(c.spring, c.sine, c.angle),
     ]);
-    let mut output = frame_output::Renderer::new(1024);
+    let mut chase = frame_output::Chase::new();
     let mut runtime = game_update::Runtime {
         parents: view_of(&mut state),
         players: view_of(&mut player),
@@ -783,8 +802,23 @@ pub fn run(
     let frame_asset = driving_frames(asset_set);
     let surface_asset = driving_surfaces(asset_set);
     let mut frames = meta[20u16];
+    let mut live_controls = play_input::Controls::new();
+    let mut paused = false;
+    let mut finished = false;
+    let mut restart = false;
+    if DRIVING_LIVE_INPUT {
+        frames = 65535;
+        live_controls.begin();
+    }
     if DRIVING_VERIFY != 0 {
         frames += driving_finish_frames();
+    }
+    if DRIVING_HOST_REPLAY {
+        frames = 65535;
+        dev_send(7, 9, state.lifetime.records.as_ptr().addr());
+        dev_send(7, 10, states.as_array().as_ptr().addr());
+        dev_send(7, 13, state.runtime.seed.as_ptr().addr());
+        dev_send(7, 14, route_fields.as_array().as_ptr().addr());
     }
     // Bind collision and damage to the level owners. Finish takeover
     // refreshes these views at the exact point where ownership changes.
@@ -800,12 +834,60 @@ pub fn run(
     };
     while frame < frames {
         let finish_tick = DRIVING_VERIFY != 0 && frame >= meta[20u16];
-        let first_finish = frame == meta[20u16];
+        let mut camera_rear = false;
+        let first_finish = finish_tick && frame == meta[20u16];
         let direct_finish = first_finish && !driving_finish_world();
         unsafe {
             addr_of(&DRIVING_FRAME).write(0, serial);
         }
-        if !finish_tick {
+        if DRIVING_HOST_REPLAY {
+            dev_send(7, 12, frame);
+            let marker = dev_recv(7, 15);
+            if marker == 0 {
+                break;
+            }
+            host_words(record, 60);
+            if !DRIVING_LIVE_OPPONENTS {
+                host_words(
+                    race.commands.as_array(),
+                    DRIVING_RACE_CARS * recorded_race::DECISION_WORDS,
+                );
+            }
+            if marker == 2 {
+                let yaw: Buf<u16, 8> = Buf::new([0; 8]);
+                host_words(yaw.as_array(), DRIVING_RACE_CARS);
+                if !DRIVING_LIVE_OPPONENTS {
+                    recorded_race::opponent_yaw(&state, yaw.as_array(), complete.page);
+                }
+            }
+            host_words(prefix_camera.as_array(), 24);
+        } else if DRIVING_LIVE_INPUT {
+            read(record, frame_asset, fix32::zero(), 60);
+            let buttons = live_controls.sample(record, serial);
+            if play_input::quit(buttons) {
+                break;
+            }
+            let pressed = live_controls.take_pressed();
+            if finished {
+                if play_input::pause(pressed) || play_input::restart(pressed) {
+                    restart = true;
+                    break;
+                }
+                continue;
+            }
+            if play_input::pause(pressed) {
+                paused = !paused;
+            }
+            if paused {
+                if play_input::restart(pressed) {
+                    restart = true;
+                    break;
+                }
+                continue;
+            }
+            live_controls.advance();
+            camera_rear = play_input::rear(buttons);
+        } else if !finish_tick {
             read(
                 record,
                 frame_asset,
@@ -827,14 +909,28 @@ pub fn run(
         }
         let data = record;
         if !finish_tick {
-            if driving_has_camera_input(asset_set) {
+            if (!DRIVING_LIVE_INPUT || frame == 0) && driving_has_camera_input(asset_set) {
                 let saved = read_dseg_page(3);
                 unsafe {
                     write_dseg_page(3, player.weapons.effect_page);
                 }
-                read_mapped(ptr_camera(), driving_camera_input(asset_set), frame * 6, 6);
+                if DRIVING_HOST_REPLAY {
+                    copy(ptr_camera(), prefix_camera.as_array(), 6);
+                } else {
+                    read_mapped(ptr_camera(), driving_camera_input(asset_set), frame * 6, 6);
+                }
                 unsafe {
                     write_dseg_page(3, saved);
+                }
+            }
+            if DRIVING_LIVE_OPPONENTS {
+                player.threatened = false;
+                let status = finish_driver::global_opponents(
+                    &state, scenery, &player, attitude::get(data, 26),
+                );
+                if status != fix32::zero() {
+                    unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                    halt(0x7fb0);
                 }
             }
             if player_world::clock(&state, &mut player, data) != fix32::zero() {
@@ -846,13 +942,18 @@ pub fn run(
                     write_dseg_page(3, complete.page);
                 }
                 if driving_world_pass(asset_set) {
-                    read(
-                        prefix_camera.as_array(),
-                        driving_world_view(asset_set),
-                        fmul_lo32(fix32::from_words(frame, 0), fix32::from_words(24, 0)),
-                        24,
-                    );
+                    if !DRIVING_HOST_REPLAY && (!DRIVING_LIVE_INPUT || frame == 0) {
+                        read(
+                            prefix_camera.as_array(),
+                            driving_world_view(asset_set),
+                            fmul_lo32(fix32::from_words(frame, 0), fix32::from_words(24, 0)),
+                            24,
+                        );
+                    }
                     copy(ptr_camera(), prefix_camera.as_array(), 6);
+                    if DRIVING_LIVE_OPPONENTS {
+                        copy(at(ptr_camera(), 6), at(prefix_camera.as_array(), 18), 6);
+                    }
                 } else {
                     copy(prefix_camera.as_array(), ptr_camera(), 6);
                 }
@@ -860,7 +961,7 @@ pub fn run(
                     write_dseg_page(3, saved);
                 }
             }
-            if driving_has_world_events(asset_set) {
+            if !DRIVING_LIVE_INPUT && driving_has_world_events(asset_set) {
                 apply_world_event(
                     scene,
                     &mut state,
@@ -961,6 +1062,9 @@ pub fn run(
                     DRIVING_REPLAY_EXPECTED,
                 );
                 recorded_race::check_scene(&state, scenery, scene, live, DRIVING_REPLAY_EXPECTED);
+                if DRIVING_LIVE_OPPONENTS {
+                    finish_driver::check_opponents(&state, &player);
+                }
                 recorded_race::check_weapons(
                     &player.weapons,
                     scenery.count,
@@ -970,6 +1074,7 @@ pub fn run(
                 recorded_race::fragments(
                     &mut state,
                     &pickups,
+                    scenery.grid.page - 1,
                     DRIVING_REPLAY_FRAGMENTS_AFTER,
                     true,
                 );
@@ -985,7 +1090,8 @@ pub fn run(
                     finish_check::result(&mut state, scenery, &mut player, &complete, &checkpoint);
                 }
             } else {
-                let mut expected = reference(
+                reference_seek(
+                    &mut expected_words,
                     frame_asset,
                     fmul_lo32(
                         fix32::from_words(frame, 0),
@@ -999,15 +1105,16 @@ pub fn run(
                     &peers,
                     &mut impacts,
                     &mut effects,
-                    &mut expected,
+                    &mut expected_words,
                 );
                 expect_value(
                     attitude::get(current_slot.as_array(), 0),
-                    &mut expected,
+                    &mut expected_words,
                     2285,
                 );
                 if meta[19u16] != 0 {
-                    let mut expected = reference(
+                    reference_seek(
+                        &mut expected_words,
                         surface_asset,
                         fmul_lo32(
                             fix32::from_words(frame, 0),
@@ -1015,26 +1122,30 @@ pub fn run(
                         ),
                         DRIVING_SURFACE_VALUES * 2,
                     );
-                    check_surfaces(deform, &mut expected);
+                    check_surfaces(deform, &mut expected_words);
                     check_resource_versions(deform, driving_mesh_versions(asset_set), frame);
                 }
                 if driving_has_prefix(asset_set) {
-                    let mut expected =
-                        reference(driving_prefix_frames(asset_set), prefix_offset, 238);
+                    reference_seek(
+                        &mut expected_words,
+                        driving_prefix_frames(asset_set),
+                        prefix_offset,
+                        238,
+                    );
                     if complete.enabled {
-                        expect_block(cores, &mut expected, 0, 100);
-                        expect_block(at(prefix_data, 100), &mut expected, 100, 56);
+                        expect_block(cores, &mut expected_words, 0, 100);
+                        expect_block(at(prefix_data, 100), &mut expected_words, 100, 56);
                         let saved = read_dseg_page(3);
                         unsafe {
                             write_dseg_page(3, complete.page);
                         }
-                        expect_block(complete.shared.temporary.core, &mut expected, 156, 82);
+                        expect_block(complete.shared.temporary.core, &mut expected_words, 156, 82);
                         unsafe {
                             write_dseg_page(3, saved);
                         }
                     } else {
-                        expect_block(cores, &mut expected, 0, 100);
-                        expect_block(at(prefix_data, 100), &mut expected, 100, 138);
+                        expect_block(cores, &mut expected_words, 0, 100);
+                        expect_block(at(prefix_data, 100), &mut expected_words, 100, 138);
                     }
                     prefix_offset = prefix_offset + fix32::from_words(238, 0);
                 }
@@ -1089,18 +1200,62 @@ pub fn run(
         unsafe {
             addr_of(&DRIVING_CHECKS).write(0, DRIVING_CHECKS + 1);
         }
-        let own = state.slots[0u16];
+        let mut render_view = Ptr::from_addr(0);
+        let mut render_camera = prefix_camera.as_array();
+        if DRIVING_HOST_REPLAY {
+            host_words(record, 48);
+            render_view = record.as_ptr();
+            render_camera = at(record, 24);
+        } else if frame_output::LIVE_VIEW {
+            let dt = attitude::get(record, 0);
+            let saved = read_dseg_page(3);
+            unsafe { write_dseg_page(3, complete.page) };
+            chase.advance(&state.cars[state.slots[0u16]], c, dt, camera_rear, record);
+            unsafe { write_dseg_page(3, saved) };
+            render_view = record.as_ptr();
+            render_camera = at(record, 24);
+            if DRIVING_LIVE_OPPONENTS {
+                copy(prefix_camera.as_array(), render_camera, 24);
+            }
+        }
+        if DRIVING_LIVE_OPPONENTS {
+            finish_driver::publish_primary_rank(&state, &player);
+        }
         frame_output::draw(
-            &mut output,
+            output,
             frame,
             spark_rows.as_array(),
-            state.cars[own].attitude,
-            state.cars[own].motion,
+            &frame_output::Frame {
+                deform,
+                state: view_of(&mut state),
+                player: view_of(&mut player),
+                pickups: view_of(&mut pickups),
+                camera_pose: render_camera,
+                object_count: scenery.count,
+                fixed_objects: scenery.fixed_count,
+                dynamic_page: scenery.dynamic_page,
+                prefixes: prefixes.as_array(),
+                boost_delta: prefix_shared.boost[2u16],
+                world_page: scenery.grid.page - 1,
+                effects_page: complete.page,
+            },
+            render_view,
         );
+        if DRIVING_HOST_REPLAY {
+            output.checkpoint();
+        }
+        // Apply the Session completion boundary used without a finish owner.
+        if DRIVING_LIVE_INPUT && DRIVING_LIVE_OPPONENTS {
+            let fields = at(player.fields, (state.slots[0u16] * 30) as i16);
+            finished = attitude::get(fields, 12) >= integer::from_i16(3);
+            if finished {
+                output.checkpoint();
+            }
+        }
         frame += 1;
         serial += 1;
     }
-    output.close();
+    output.checkpoint();
     if DRIVING_VERIFY != 0 && driving_finish_transfer(asset_set) {
         let checkpoint = finish_check::Checkpoint {
             case: asset_set,
@@ -1133,5 +1288,13 @@ pub fn run(
     }
     free(deform_data_ptr);
     free(deform_flags_ptr);
-    serial
+    Outcome { serial, restart }
+}
+
+fn host_words(mut destination: Array<u16>, count: u16) {
+    let mut i = 0u16;
+    while i < count {
+        destination[i] = dev_recv(7, 15);
+        i += 1;
+    }
 }

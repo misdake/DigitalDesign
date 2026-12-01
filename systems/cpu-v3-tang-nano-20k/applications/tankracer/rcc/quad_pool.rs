@@ -71,15 +71,14 @@ pub fn replace(pool: &Pool, lines: &effect_pool::Pool, handle: fix32, quad: Arra
                 .add((handle.lo_bits() * 32) as i16)
                 .as_u16_array()
         };
-        let mut i = 0u16;
-        while i < 16 {
-            let mut value = fix32::load_words(quad, i * 2);
-            if i < 12 {
-                value = integer::sar(value, 3);
-            }
-            fix32::store_words(row, i * 2, value);
-            i += 1;
-        }
+        // A signed Q16 multiply by 1/8 is the pool's arithmetic Q10 -> Q7 shift.
+        let scale = fix32::from_words(8192, 0);
+        vec3::store_words(row, 0, vec3::load_words(quad, 0) * scale);
+        vec3::store_words(row, 6, vec3::load_words(quad, 6) * scale);
+        vec3::store_words(row, 12, vec3::load_words(quad, 12) * scale);
+        vec3::store_words(row, 18, vec3::load_words(quad, 18) * scale);
+        vec3::store_words(row, 24, vec3::load_words(quad, 24));
+        fix32::store_words(row, 30, fix32::load_words(quad, 30));
         return 0;
     }
     // Quad 159's tail and the -1/160 exhaustion aliases retain their split views.
@@ -95,10 +94,14 @@ pub fn replace(pool: &Pool, lines: &effect_pool::Pool, handle: fix32, quad: Arra
     0
 }
 pub fn allocate(pool: &mut Pool, lines: &effect_pool::Pool, quad: Array<u16>) -> fix32 {
+    allocate_from(pool, lines, quad, 0)
+}
+// A batch with no intervening releases can resume at its last returned slot.
+// Recheck that slot because its packed Y value can itself be the free marker.
+pub fn allocate_from(pool: &mut Pool, lines: &effect_pool::Pool, quad: Array<u16>, mut i: u16) -> fix32 {
     if pool.count == n(160) {
         return n(-1);
     }
-    let mut i = 0u16;
     while i < 160 {
         let handle = fix32::from_words(i, 0);
         // The free marker of every ordinary slot, including 159, is resident.

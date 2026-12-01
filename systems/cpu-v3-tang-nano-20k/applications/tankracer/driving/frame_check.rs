@@ -17,6 +17,12 @@ pub fn reference(asset: AssetBytes, offset: fix32, words: u16) -> Reference {
         cache: Buf::new([0; 64]),
     }
 }
+pub fn reference_seek(expected: &mut Reference, asset: AssetBytes, offset: fix32, words: u16) {
+    expected.asset = asset;
+    expected.offset = offset;
+    expected.words = words;
+    expected.block = 65535;
+}
 pub fn word(expected: &mut Reference, index: u16) -> u16 {
     if index >= expected.words {
         halt(0x7f34);

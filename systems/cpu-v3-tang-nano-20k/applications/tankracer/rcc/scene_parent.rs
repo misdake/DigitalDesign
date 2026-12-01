@@ -665,6 +665,10 @@ pub fn destroy_method(
     let mut active = actor.fragments.active;
     active[0u16] = 0;
     row[7u16] &= 65347;
+    if actor.kind == 3 {
+        // Pickup fragments were the class-owned resources for this record.
+        row[7u16] &= 65279;
+    }
     let cell = spatial::Cell {
         x: row[4u16] as i16,
         z: row[5u16],

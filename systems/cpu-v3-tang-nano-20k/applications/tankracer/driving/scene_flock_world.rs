@@ -58,6 +58,22 @@ pub fn load() {
         write_dseg_page(3, saved);
     }
 }
+
+pub fn restore(asset: AssetBytes, mut offset: u16) {
+    let saved = read_dseg_page(3);
+    unsafe { write_dseg_page(3, DRIVING_ACTORS.first_sector() >> 8) };
+    let mut flock = 0u16;
+    while flock < 3 {
+        let row = 0xc000 + WORD + 16 + flock * ROW;
+        read_mapped(ptr(row + 4), asset, offset, 288);
+        read_mapped(ptr(row + 296), asset, offset + 288, 24);
+        read_mapped(ptr(row + 324), asset, offset + 312, 24);
+        // The following two rows describe the scene mesh slots and their revisions.
+        offset += 396;
+        flock += 1;
+    }
+    unsafe { write_dseg_page(3, saved) };
+}
 fn geometry(store: &scene_meshes::Store, id: u16) -> scene_flock::Geometry {
     if id >= store.count {
         return scene_flock::Geometry {

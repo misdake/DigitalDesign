@@ -8,10 +8,12 @@ TABLES = ('MAP_RANGE_SELECT_INDEX', 'MAP_CLUSTERS', 'MAP_RING_CHUNKS',
           'MAP_RING_SEGMENTS', 'MAP_ROUTE_LOCATION_CELLS', 'MAP_ROUTE_LOCATION_LISTS',
           'MAP_MATERIALS', 'MAP_PVS_QUADRANT', 'MAP_ALPHA_PITCH_THRESHOLDS')
 SCRATCH = ('groups', 'mask', 'axes', 'chunks', 'pvs', 'ranges')
+PAGE_WORDS = 16384
+MIN_RENDER_HEAP_WORDS = 7936
 
 
-def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, heap_words=0):
-    if (scratch or heap_words) and not hybrid:
+def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, heap=False):
+    if (scratch or heap) and not hybrid:
         raise ValueError('banked render scratch requires the hybrid render stage')
     scratch = scratch or {}
     if set(scratch) - set(SCRATCH) or any(words < 0 for words in scratch.values()):
@@ -20,6 +22,7 @@ def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, he
     words = []
     getters = []
     tables = {}
+    heap_words = 0
     for name in TABLES:
         pattern = r'pub static ' + name + r':\s*Buf<u16,\s*(\d+)>\s*=\s*Buf::new\(\[([^]]*)\]\);'
         match = re.search(pattern, source)
@@ -56,9 +59,14 @@ def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, he
                 end = (end + 15) & ~15
                 scratch_layout[name] = dict(first_word=end, words=size)
                 end += size
-        heap_base = (end + 63) & ~63 if heap_words else 0
-        end = heap_base + heap_words if heap_words else end
-        if end > 16384:
+        heap_base = (end + 63) & ~63 if heap else 0
+        if heap:
+            heap_words = PAGE_WORDS - heap_base
+            if heap_words < MIN_RENDER_HEAP_WORDS:
+                raise ValueError(f'static selection page leaves {heap_words * 2} bytes for the render heap; '
+                                 f'need at least {MIN_RENDER_HEAP_WORDS * 2}')
+            end = PAGE_WORDS
+        if end > PAGE_WORDS:
             raise ValueError(f'static selection page needs {end * 2} bytes; limit is 32768')
         assets.bytes('MAP_STAGE_METADATA', struct.pack(f'<{len(words)}H', *words))
         layout = dict(bytes=32768, metadata_bytes=len(words) * 2,

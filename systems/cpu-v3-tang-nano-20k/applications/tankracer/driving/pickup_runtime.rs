@@ -21,6 +21,7 @@ pub struct PickupContact {
     pub vehicle: scenery_contact::Vehicle,
     pub target: u16,
     pub own: u16,
+    pub inventory: Array<u16>,
     pub mode: fix32,
     pub number: fix32,
     pub camera: Array<u16>,
@@ -65,6 +66,26 @@ fn save_pickup(actor: &scene_parent::Actor) {
     attitude::put(at(actor.definition, 8), 0, actor.fragments.private_mesh);
     let mut row = actor.definition;
     row[11u16] = actor.fragments.motion.count;
+}
+
+pub fn destroy_pickup(
+    scene: &scene_query::Scene,
+    state: &mut scene_parent::State,
+    world: &mut scene_world::World,
+    components: &scenery_contact::Components,
+    store: &Pickups,
+    entity: fix32,
+) -> fix32 {
+    spatial::select(&world.grid);
+    let object = entities::handle(&state.lifetime.identities, entity);
+    let index = pickup_index(store, object.lo_bits());
+    if object.hi_bits() != 0 || index == 65535 {
+        return integer::from_i16(-1);
+    }
+    let mut actor = pickup_actor(store, index, components, world, state);
+    let status = scene_parent::destroy(scene, state, &mut world.grid, &mut actor, entity);
+    save_pickup(&actor);
+    status
 }
 pub fn pickup_contact(
     scene: &scene_query::Scene,
@@ -130,7 +151,7 @@ pub fn pickup_contact(
             sine: store.sine,
         };
         let mut collection = scene_pickups::Collection {
-            inventory: at(store.meta, (51 + frame.own * 4) as i16),
+            inventory: frame.inventory,
             amounts: at(store.meta, 40),
             cooldown: at(state.cars[frame.own].suspension, 66),
             lights: pickup_light::State {

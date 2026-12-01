@@ -19,6 +19,7 @@ import view_pvs
 import range_pvs
 import camera_path
 import dynamic_assets
+import live_assets
 import render_stage
 import prop_ring_assets
 
@@ -420,7 +421,8 @@ def prepared_ring(rows, opaque_count, ring, position_shift=10, strict=True):
     return directory or [0] * 5, index, starts
 
 
-def build(output, route_path=None, combined=False, live_body=None):
+def build(output, route_path=None, combined=False, player_aerial=None, player_mesh_vertices=None,
+          fragment_catalog=None, track_travel=None):
     recording = os.getenv('TANKRACER_RECORDING', 'reuse')
     dynamic_mode = os.getenv('TANKRACER_DYNAMIC', 'none')
     if dynamic_mode not in ('none', 'vehicles', 'scene'):
@@ -436,8 +438,13 @@ def build(output, route_path=None, combined=False, live_body=None):
     shared_cutouts = selection == 'coarse-sphere-shared'
     incremental = selection == 'coarse-sphere-incremental'
     unit_pvs = selection == 'unit-pvs'
-    prop_ring = os.getenv('TANKRACER_PROP_RING', 'off')
-    if prop_ring not in ('off', 'mock'):
+    visibility = os.getenv('TANKRACER_STATIC_VISIBILITY', 'pvs' if combined else 'precise')
+    if visibility not in ('precise', 'pvs'):
+        raise ValueError('static visibility must be precise or pvs')
+    unit_depth_bounds = unit_pvs and visibility == 'precise'
+    trim_range_depths = combined and unit_depth_bounds
+    prop_ring = 'live' if combined else os.getenv('TANKRACER_PROP_RING', 'off')
+    if prop_ring not in ('off', 'mock', 'live'):
         raise ValueError('prop-ring must be off or mock')
     if prop_ring == 'mock' and (dynamic_mode != 'vehicles' or not unit_pvs):
         raise ValueError('mock prop messages require --dynamic vehicles and --prepared-selection unit-pvs')
@@ -459,7 +466,7 @@ def build(output, route_path=None, combined=False, live_body=None):
     camera_data = Path(camera_input).read_bytes()
     route_path = route_path or os.getenv("TANKRACER_ROUTE_INPUT")
     route_input = read_json(route_path) if route_path else None
-    if prop_ring == 'mock' and route_input is None:
+    if prop_ring != 'off' and route_input is None:
         raise ValueError('the prop ring requires an authored route')
     assets = Sources(output)
     with zipfile.ZipFile(io.BytesIO(map_data)) as package:
@@ -534,6 +541,14 @@ def build(output, route_path=None, combined=False, live_body=None):
     if range_limit:
         ranks, rank_sectors = bytes(128), 1
     assets.bytes('MAP_ALPHA_RANKS', ranks)
+    alpha_triangles = b''
+    if combined and visibility == 'precise':
+        original_alpha = Path(map_path).parent / 'scene.zip'
+        with zipfile.ZipFile(original_alpha) as package:
+            alpha_source = json.loads(package.read('scene.json'))
+        assets.sources.add(original_alpha)
+        alpha_triangles = alpha_order.triangle_bounds(alpha_source, origin, scale)
+    assets.bytes('MAP_ALPHA_TRIANGLE_BOUNDS', alpha_triangles or bytes(128))
     ring = None
     if route_input is not None:
         ring = route_ring.build_ring(route_input[0], packed, opaque_count, origin, scale, display,
@@ -584,13 +599,13 @@ def build(output, route_path=None, combined=False, live_body=None):
             [location_lists[offset] != 0 for offset in location_cells], scale, shift,
             display, range_limit, layout,
             int(os.getenv('TANKRACER_RANGE_CELL','16')), layout_only=hybrid, shared_cutouts=shared_cutouts,
-            separate_cutouts=unit_pvs)
+            separate_cutouts=unit_pvs, mark_group_slices=trim_range_depths)
         if incremental or unit_pvs:
             range_info['selection'] = selection
-        if unit_pvs and dynamic_mode != 'none':
+        if unit_pvs and (combined or dynamic_mode != 'none'):
             # The dynamic solid pass sits between the opaque and cutout ranges.
             range_info['limit'] = 29
-            if prop_ring == 'mock':
+            if prop_ring != 'off':
                 # Reserve the shared setup and up to two prop ranges.
                 range_info['limit'] -= 3
         if not hybrid:
@@ -610,23 +625,32 @@ def build(output, route_path=None, combined=False, live_body=None):
             ring[0], location, scale, location_cells, location_lists, ring[1],
             select_index, len(range_units))
         assets.bytes('MAP_VIEW_PVS', pvs)
+    if unit_depth_bounds:
+        depths = range_pvs.unit_depth_bounds(packed, range_units)
+        assets.bytes('MAP_UNIT_DEPTH_BOUNDS', depths)
+        range_info['depth_bounds_bytes'] = len(depths)
     yaw_sectors = pvs_info.get('yaw_sectors', view_pvs.YAW_SECTORS)
     extra = "use crate::dsl_rt::*;\n"
+    if not unit_depth_bounds:
+        extra += 'pub const MAP_UNIT_DEPTH_BOUNDS:AssetBytes=MAP_RANGE_DRAWS;\n'
     props_info = None
-    if prop_ring == 'mock':
+    if prop_ring != 'off':
+        if combined:
+            props_input = Path(__file__).resolve().parent.parent / 'assets/england/opaque-props.zip'
+            assets.sources.add(props_input)
+        else:
+            props_input = Path(os.environ['TANKRACER_PROP_RING_INPUT'])
         props_code, props_info = prop_ring_assets.build(
-            assets, Path(os.environ['TANKRACER_PROP_RING_INPUT']), ring[1], ring[2], origin, scale,
-            route_input[0]['source']['scene_sha256'])
+            assets, props_input, ring[1], ring[2], origin, scale,
+            route_input[0]['source']['scene_sha256'], native_materials=combined)
         extra += props_code
     else:
         extra += prop_ring_assets.disabled()
     candidates = os.getenv('TANKRACER_CANDIDATES', 'route')
     if candidates not in ('clusters', 'route'):
         raise ValueError('candidates must be clusters or route')
-    visibility = os.getenv('TANKRACER_STATIC_VISIBILITY', 'precise')
-    if visibility not in ('precise', 'pvs'):
-        raise ValueError('static visibility must be precise or pvs')
-    if visibility == 'pvs' and (not pvs_info['enabled'] or candidates != 'route' or not policy or range_limit):
+    if visibility == 'pvs' and (not pvs_info['enabled'] or candidates != 'route'
+                                or not policy or (range_limit and not unit_pvs)):
         raise ValueError('PVS-only visibility requires fine route PVS with the cull policy')
     safe_corridor = 0 if ring is None else max(0, ring[2]['camera_corridor'] - scale)
     constants = dict(
@@ -643,6 +667,7 @@ def build(output, route_path=None, combined=False, live_body=None):
         MAP_PVS_YAW_SECTORS=yaw_sectors,
         ALPHA_RANK_SECTORS=rank_sectors,
         ALPHA_PITCH_COUNT=len(alpha_order.PITCH_DEGREES),
+        ALPHA_TRIANGLE_COUNT=len(alpha_triangles) // 16,
         TANKRACER_ROUTE_CANDIDATES=int(candidates == 'route'),
         RING_GROUP_WORDS=route_ring.RING_WORDS, RING_SEGMENT_WORDS=route_ring.SEGMENT_WORDS,
         RING_CHUNK_GROUPS=chunk_groups,
@@ -709,18 +734,52 @@ def build(output, route_path=None, combined=False, live_body=None):
     for name,value in range_constants.items():
         extra += f'pub const {name}:u16={value};\n'
     extra += f'pub const RANGE_PAGES:usize={range_info["pages"]};\n'
-    storage_bytes = range_info['pages']*73728 if range_limit else (len(command_pages)-1)*40960
+    if range_limit:
+        # Prepared draws share the pass's View and Scene. Each draw can append
+        # at most one 128-byte World sector, which includes the material response.
+        # Slice marks and finish only change the command stream.
+        draws_by_page = [0] * range_info['pages']
+        for unit in range_units:
+            draws_by_page[unit['page']] += unit['count']
+        page_push_bytes = [min(65408, count * 128) for count in draws_by_page]
+        storage_bytes = sum(8192 + size for size in page_push_bytes)
+        range_info['prepared_push_bytes'] = page_push_bytes
+    else:
+        page_push_bytes = [65408]
+        storage_bytes = (len(command_pages)-1) * 40960
+    extra += 'pub fn map_range_push_bytes(page:u16)->u16 {\n'
+    for page, size in enumerate(page_push_bytes[:-1]):
+        extra += f'    if page == {page} {{ return {size}; }}\n'
+    extra += f'    {page_push_bytes[-1]}\n}}\n'
     extra += f'pub const PREPARED_STORAGE_BYTES:usize={storage_bytes};\n'
     extra += f'pub const RANGE_UNITS:u16={len(range_units)};\n'
+    extra += f'pub const MAP_TRIM_RANGE_DEPTHS:u16={int(trim_range_depths)};\n'
     split_blocks = range_info.get('split_blocks', [])
     extra += f'pub const RANGE_SPLIT_WORDS:u16={sum(2 for _ in split_blocks)};\n'
     extra += word_table('MAP_RANGE_SPLIT_BLOCKS',
                         [v for ids in split_blocks for v in (ids[0], ids[-1]+1)] or [0])
     extra += word_table('MAP_RANGE_UNITS', [0]*4 if hybrid else unit_words)
-    extra += word_table('MAP_RANGE_SELECT_INDEX', select_index if hybrid else [0])
-    extra += word_table('MAP_RANGE_PAGE_FIRST',[
+    # The fallback maps group IDs to Prepared units. Store eight ten-bit IDs in
+    # five words to leave room for both live command lists in the selection bank.
+    packed_ids = hybrid and max(select_index, default=0) < 1024
+    extra += f'pub const MAP_PACKED_SELECT_IDS:u16={int(packed_ids)};\n'
+    if packed_ids:
+        compact = []
+        for first in range(0, len(select_index), 8):
+            ids = (select_index[first:first + 8] + [0] * 8)[:8]
+            compact.extend((ids[i] & 255) | ((ids[i + 1] & 255) << 8) for i in range(0, 8, 2))
+            compact.append(sum((unit >> 8) << (i * 2) for i, unit in enumerate(ids)))
+        extra += word_table('MAP_RANGE_SELECT_INDEX', compact)
+    else:
+        extra += word_table('MAP_RANGE_SELECT_INDEX', select_index if hybrid else [0])
+    page_first = [
         next(i for i,u in enumerate(range_units) if u['page']==page)
-        for page in range(range_info['pages'])]+[len(range_units)])
+        for page in range(range_info['pages'])] + [len(range_units)]
+    extra += word_table('MAP_RANGE_PAGE_FIRST', page_first)
+    # Each page has at most ceil(units / 2) disjoint visible runs.
+    run_words = sum(2 * ((end - first + 1) // 2)
+                    for first, end in zip(page_first, page_first[1:]))
+    extra += f'pub const RANGE_RUN_WORDS:u16={run_words};\n'
     extra += word_table('MAP_RANGE_PAGE_GROUP',[
         next(u.get('group', 0) for u in range_units if u['page']==page)
         for page in range(range_info['pages'])])
@@ -745,40 +804,53 @@ def build(output, route_path=None, combined=False, live_body=None):
     extra += material_code
     cutouts = [i for i in range(opaque_count, len(inventory))
                if material_words[inventory[i]['material'] * 4 + 1] & 8]
-    cutouts.sort(key=lambda i: (material_words[inventory[i]['material'] * 4], i))
-    cutout_ranks = [0] * max(1, len(inventory) - opaque_count)
-    for rank, identity in enumerate(cutouts):
-        cutout_ranks[identity - opaque_count] = rank
+    cutout_ranks = [0]
+    # Hybrid selection takes cutouts from Prepared ranges in draw order.
+    if not hybrid:
+        cutouts.sort(key=lambda i: (material_words[inventory[i]['material'] * 4], i))
+        cutout_ranks = [0] * max(1, len(inventory) - opaque_count)
+        for rank, identity in enumerate(cutouts):
+            cutout_ranks[identity - opaque_count] = rank
     extra += f'pub const MAP_CUTOUT_COUNT:u16={len(cutouts)};\n'
     extra += word_table('MAP_CUTOUT_RANKS', cutout_ranks)
     dynamic_info = dict(scope='none')
-    if dynamic_mode != 'none':
+    if combined:
+        dynamic_code, dynamic_info = live_assets.build(
+            assets, Path(__file__).resolve().parent.parent / 'assets/england',
+            props_info['object_rows'] if props_info else (), player_aerial, player_mesh_vertices,
+            fragment_catalog, track_travel, scale)
+        extra += dynamic_code
+    elif dynamic_mode != 'none':
         dynamic_code, dynamic_info = dynamic_assets.build(
             assets, os.environ['TANKRACER_DYNAMIC_INPUT'], camera_data, len(cameras), scale)
         extra += dynamic_code
     else:
         extra += dynamic_assets.disabled(len(cameras))
-    if live_body is None:
-        extra += 'pub const MAP_LIVE_BODY:MeshDesc=TRACK_MESH;\n'
-    else:
-        # Collision vertices use 128 local units per source-world unit.
-        points = [Vertex(tuple(axis * scale / 128 for axis in point), color=(68, 115, 178))
-                  for point in live_body['vertices']]
-        payload, count, relocations = encode_mesh(points, live_body['indices'])
-        assets.mesh('MAP_LIVE_BODY', payload, 0, count, relocations)
-    extra += f'pub const MAP_LIVE_BODY_ENABLED:bool={str(live_body is not None).lower()};\n'
     extra += word_table('MAP_LIVE_ORIGIN', [word for axis in origin for word in q16(axis * scale)])
     extra += word_table('MAP_LIVE_SCALE', q16(scale))
     stage = dict(bytes=0)
     if combined:
+        fragment_scratch = dynamic_info['fragment_scratch_words']
+        if fragment_scratch and (fragment_scratch > scratch_words or not unit_pvs):
+            raise ValueError('live fragments must fit the Prepared selection group scratch')
+        if dynamic_info['vehicle_scratch_words'] > scratch_words or not unit_pvs:
+            raise ValueError('live vehicle mesh updates must fit the Prepared selection group scratch')
+        if dynamic_info['surface_scratch_words'] > scratch_words or not unit_pvs:
+            raise ValueError('live surfaces must fit the Prepared selection group scratch')
+        if dynamic_info['alpha_profile_words'] > scratch_words or not unit_pvs:
+            raise ValueError('live alpha face bounds must fit the Prepared selection group scratch')
+        if scratch_words < 16 * 22:
+            raise ValueError('sixteen chimney sprites must fit the Prepared selection group scratch')
         pvs_words = 14 if hybrid and not unit_pvs else (pvs_info['block_count'] * 10 + yaw_sectors + 17) & ~15
-        scratch = dict(groups=scratch_words, mask=constants['OPAQUE_MASK_WORDS'],
-                       pvs=pvs_words, ranges=len(range_units) * 2 + constants['OPAQUE_MASK_WORDS'])
+        # Group reads, planning temporary ranges and live geometry use occur
+        # in that order. The prior PVS mask persists in a separate slice.
+        scratch = dict(groups=max(scratch_words, run_words), mask=constants['OPAQUE_MASK_WORDS'],
+                       pvs=pvs_words, ranges=constants['OPAQUE_MASK_WORDS'])
         extra, stage = render_stage.prepare(assets, extra, hybrid, incremental,
-                                            len(inventory), len(range_units), scratch, heap_words=6144)
+                                            len(inventory), len(range_units), scratch, heap=True)
     else:
         extra, stage = render_stage.prepare(assets, extra, False, False, 0, 0)
-    manifest = assets.write_manifest("tankracer_static.rs", sources=[__file__, export_route.__file__, route_ring.__file__, alpha_order.__file__, view_pvs.__file__, range_pvs.__file__, camera_path.__file__, dynamic_assets.__file__, prop_ring_assets.__file__, render_stage.__file__], extra=extra)
+    manifest = assets.write_manifest("tankracer_static.rs", sources=[__file__, export_route.__file__, route_ring.__file__, alpha_order.__file__, view_pvs.__file__, range_pvs.__file__, camera_path.__file__, dynamic_assets.__file__, live_assets.__file__, prop_ring_assets.__file__, render_stage.__file__], extra=extra)
     manifest.update(candidate_source=candidates, static_visibility=visibility, render_stage=stage,
                     map_sha256=hashlib.sha256(map_data).hexdigest(),
                     dynamic=dynamic_info,

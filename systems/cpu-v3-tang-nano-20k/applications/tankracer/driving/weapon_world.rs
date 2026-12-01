@@ -270,6 +270,10 @@ fn resolve_impact(
     }
     let shot = at(scene_creation::record(&player.weapons, object, 3), 30);
     let weapon = attitude::get(shot, 2);
+    let mut owner = integer::from_i16(-1);
+    if DRIVING_LIVE_OPPONENTS && attitude::get(shot, 0) != zero {
+        owner = attitude::get(shot, 1);
+    }
     unsafe {
         write_dseg_page(3, page);
     }
@@ -318,6 +322,9 @@ fn resolve_impact(
         );
         if status >= zero {
             status = zero;
+            if DRIVING_LIVE_OPPONENTS {
+                opponent_combat::blast(state, player, action.origin.as_array(), owner);
+            }
             if weapon == integer::from_i16(1) || weapon == integer::from_i16(4) {
                 status = scene_projectile_impact::area(&state.runtime, &player.weapons, &impact);
             } else {

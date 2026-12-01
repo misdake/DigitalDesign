@@ -154,10 +154,12 @@ fn main(){
  while i<steps{
   let car=finish_drive::Car{present:g(param,4)!=fix32::zero(),state:ptr(0x1000),controls:ptr(0x1080),
    position:ptr(0x10a0),velocity:ptr(0x10b0),reference:ptr(0x10c0),local_speed:g(param,1),
-   horn:ptr(0x1340),laps:g(race.race,1).lo_bits() as i16,visible:g(param,3)!=fix32::zero()};
+   horn:ptr(0x1340),laps:g(race.race,1).lo_bits() as i16,visible:g(param,3)!=fix32::zero(),
+   boost_timer:g(param,6),rank:g(param,7).lo_bits(),player_rank:g(param,8).lo_bits(),
+   finish_owner:g(param,9)==fix32::zero()};
   let frame=finish_drive::Frame{dt:g(ptr(0x1700),i),seed:ptr(0x1140)};
   let op=g(param,0).lo_bits();let mut result=fix32::zero();
-  if op==0{result=finish_drive::throttle(&car,&routes,&ids,&config,&frame);}
+  if op==0||op>=7{result=finish_drive::throttle(&car,&routes,&ids,&config,&frame);}
   if op==1{result=finish_drive::steer(&car,&routes,&ids,&world,&config,&frame);}
   if op==2{result=finish_drive::reverse(&car,&routes,&ids,&world,&config,&frame);}
   if op==3{result=finish_drive::branch(&routes,&ids,g(param,5),car.laps,frame.seed);}
@@ -259,8 +261,9 @@ fn main(){
                 }
                 let points = memory[0x2000..0x2000 + point_count * 22].to_vec();
                 memory[asset + 256..asset + 256 + points.len()].copy_from_slice(&points);
-                let config = memory[0x1200..0x1200 + 124].to_vec();
-                memory[asset + 1048..asset + 1172].copy_from_slice(&config);
+                let config_words = case["config"].as_array().unwrap().len() * 2;
+                let config = memory[0x1200..0x1200 + config_words].to_vec();
+                memory[asset + 1048..asset + 1048 + config_words].copy_from_slice(&config);
                 let mut ids =
                     memory[0x4100..0x4100 + case["ids"].as_array().unwrap().len()].to_vec();
                 for row in ids.chunks_exact_mut(4) {
@@ -276,7 +279,7 @@ fn main(){
                         *values = ids.clone();
                     }
                 }
-                immutable.push((asset + 16, memory[asset + 16..asset + 1172].to_vec()));
+                immutable.push((asset + 16, memory[asset + 16..asset + 1048 + config_words].to_vec()));
                 immutable.push((
                     colliders,
                     memory[colliders..colliders + count * 60].to_vec(),

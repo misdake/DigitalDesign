@@ -195,10 +195,13 @@ pub fn reset(state: &State, capacity: u16) -> u16 {
 }
 pub fn grow(state: &State) -> u16 {
     let old = attitude::get(state.header, 0).lo_bits();
-    if old > 5333 || state.storage_capacity < 128 || old > state.storage_capacity - 128 {
+    if old > 5333 || old >= state.storage_capacity {
         return 4;
     }
-    let count = old + 128;
+    let mut count = old + 128;
+    if count > state.storage_capacity {
+        count = state.storage_capacity;
+    }
     let mut rows = state.rows;
     let mut i = old * state.row_words;
     while i < count * state.row_words {

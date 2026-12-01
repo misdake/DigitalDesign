@@ -190,6 +190,7 @@ static READS: AtomicUsize = AtomicUsize::new(0);
 #[derive(Copy, Clone)]
 struct Ptr { pointer: *mut u16, words: usize }
 impl Ptr {
+    fn addr(self) -> usize { self.pointer as usize }
     fn add(self, n: i16) -> Self {
         assert!(n >= 0 && n as usize <= self.words);
         Self { pointer: unsafe { self.pointer.add(n as usize) }, words: self.words - n as usize }
@@ -260,7 +261,7 @@ MAIN = r'''
 fn main() {
     let count = EXPECTED.len()/(MAP_PVS_MASK_WORDS as usize*2);
     assert!(count > 0 && count <= 65535);
-    let cache = new();
+    let cache = new(Ptr { pointer: std::ptr::null_mut(), words: 0 });
     let mut state = 48931_u32;
     for step in 0..count*2+10000 {
         let key = if step < count { step } else if step < count*2 { count*2-step-1 } else {

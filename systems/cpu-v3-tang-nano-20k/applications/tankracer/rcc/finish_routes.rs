@@ -50,13 +50,29 @@ pub fn checkpoint(
     if next_id < n(0) {
         return next_id;
     }
-    let raw: Buf<u16, 60> = Buf::new([0; 60]);
-    let collider = raw.as_array();
-    if !finish_drive::load_collider(r, world, next_id.lo_bits(), collider) {
+    let object = next_id.lo_bits();
+    if object >= world.count {
         return n(-4);
     }
-    let point = finish_drive::row(r, next_id.lo_bits());
-    let hit = player_route::inside_gate(collider, gate.position, g(point, 9));
+    let point = finish_drive::row(r, object);
+    let width = g(point, 9);
+    let hit = if object < world.fixed_count {
+        // The position and route may live behind the incoming DSEG2 mapping.
+        let position: Buf<u16, 6> = Buf::new([0; 6]);
+        vec3::store_words(position.as_array(), 0, vec3::load_words(gate.position, 0));
+        let saved = read_dseg_page(2);
+        let switch = r.collider_page != 65535 && saved != r.collider_page;
+        if switch { unsafe { write_dseg_page(2, r.collider_page); } }
+        let inside = player_route::inside_gate(at(world.colliders, object * 60), position.as_array(), width);
+        if switch { unsafe { write_dseg_page(2, saved); } }
+        inside
+    } else {
+        let raw: Buf<u16, 60> = Buf::new([0; 60]);
+        if !finish_drive::load_collider(r, world, object, raw.as_array()) {
+            return n(-4);
+        }
+        player_route::inside_gate(raw.as_array(), gate.position, width)
+    };
     let mut present = n(0);
     let mut entity = n(0);
     let mut lap = n(0);

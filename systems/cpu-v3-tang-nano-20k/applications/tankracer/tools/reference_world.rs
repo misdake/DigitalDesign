@@ -148,17 +148,21 @@ pub fn full_race(root: &Path) -> SinglePlayer {
     .world
 }
 pub fn constructed(root: &Path) -> tankracer_game::world_startup::Constructed {
-    construct(root, None)
+    construct(root, None, None)
 }
 pub fn constructed_pair(
     root: &Path,
     peer: tankracer_game::vehicle_model::VehicleModel,
 ) -> tankracer_game::world_startup::Constructed {
-    construct(root, Some(peer))
+    construct(root, Some(peer), None)
+}
+pub fn constructed_race(root: &Path) -> tankracer_game::world_startup::Constructed {
+    construct(root, None, Some(1))
 }
 fn construct(
     root: &Path,
     peer: Option<tankracer_game::vehicle_model::VehicleModel>,
+    roster_seed: Option<u32>,
 ) -> tankracer_game::world_startup::Constructed {
     let read = |name: &str| {
         let path = root.join("assets/game").join(name).join("FASTFILE.DAT");
@@ -191,6 +195,8 @@ fn construct(
         let mut prepared = Prepared::load_complete(terrain, files, selection).unwrap();
         prepared.rcc_add_peer(peer).unwrap();
         tankracer_game::world_startup::Constructed::from_prepared(prepared, selection).unwrap()
+    } else if let Some(seed) = roster_seed {
+        tankracer_game::world_startup::Constructed::load_opponents(files, selection, seed).unwrap()
     } else {
         tankracer_game::world_startup::Constructed::load(files, selection).unwrap()
     }

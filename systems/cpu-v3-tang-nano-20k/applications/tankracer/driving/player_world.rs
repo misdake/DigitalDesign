@@ -46,6 +46,9 @@ pub struct Player {
     pub finish_old: u16,
     pub finish_stage: u16,
     pub finish_rank: u16,
+    pub opponent_state: Array<u16>,
+    pub opponent_tuning: Buf<u16, 60>,
+    pub threatened: bool,
 }
 pub fn combat(owner: u16) -> Array<u16> {
     if owner == 2 {
@@ -113,6 +116,9 @@ pub fn load(
         finish_old: 65535,
         finish_stage: 0,
         finish_rank: 0,
+        opponent_state: ptr(0),
+        opponent_tuning: Buf::new([0; 60]),
+        threatened: false,
         weapons: scene_creation::Weapons {
             directory: ptr(0),
             directory_stride: 8,
@@ -431,6 +437,7 @@ pub fn load(
         unsafe {
             write_dseg_page(3, saved);
         }
+        scene_flock_world::restore(initial, ambient_offset + 430);
     }
     let saved_ufo = read_dseg_page(3);
     unsafe {
@@ -603,7 +610,9 @@ pub fn prepare(
 ) -> fix32 {
     let command = g(frame, 29).lo_bits();
     let own = g(frame, 27).hi_bits();
-    if own >= state.car_count || !state.cars[own].player {
+    if own >= state.car_count
+        || (!DRIVING_HOST_REPLAY && !DRIVING_LIVE_OPPONENTS && !state.cars[own].player)
+    {
         return n(-1);
     }
     let h = player.context_header.as_array();
@@ -613,14 +622,12 @@ pub fn prepare(
     let mine_resources = player.mine_params.as_array();
     let slides = player.slide_materials.as_array();
     let bounds = player.collision_bounds.as_array();
-    let camera: Buf<u16, 6> = Buf::new([0; 6]);
     let saved = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, complete.page);
     }
     let mut actors = state.cars;
     let car = &mut actors[own];
-    copy(camera.as_array(), ptr(0xc000 + 10174), 6);
     let fields = car.input;
     let stored = at(car.metadata, 2);
     let core = at(complete.prefixes, (own * 50) as i16);
@@ -687,7 +694,7 @@ pub fn prepare(
     // target selection only reads these rows for homing projectile kinds.
     let weapon = g(at(player.inventory, (own * 4) as i16), 0);
     let mut i = 0u16;
-    if command & 128 != 0 && (weapon == n(3) || weapon == n(10)) {
+    if (!car.player || command & 128 != 0) && (weapon == n(3) || weapon == n(10)) {
         while i < state.car_count {
             let c = &state.cars[i];
             let e = c.effects;
@@ -737,6 +744,23 @@ pub fn prepare(
         },
         shot: shot.as_array(),
     };
+    // The replay calls the same weapon method after the opponent's Tank update.
+    if !car.player {
+        let status = scene_fire::apply(
+            scene,
+            &mut state.lifetime,
+            &mut state.runtime,
+            world,
+            &mut player.weapons,
+            &mut fire,
+        );
+        unsafe {
+            write_dseg_page(3, saved);
+        }
+        return status;
+    }
+    let camera: Buf<u16, 6> = Buf::new([0; 6]);
+    copy(camera.as_array(), ptr(0xc000 + 10174), 6);
     let attachments: Buf<scene_laps::Attachment, 10> = Buf::new(
         [scene_laps::Attachment {
             object: 0,
@@ -898,6 +922,10 @@ pub fn finish(
                     write_dseg_page(3, saved);
                 }
                 return n(-1);
+            }
+            if DRIVING_LIVE_OPPONENTS && peer != 65535 && state.cars[peer].visible {
+                let ai = finish_driver::opponent_row(player.opponent_state, peer);
+                p(ai, 19, g(ai, 19) + n(2000));
             }
             slot += 1;
         }

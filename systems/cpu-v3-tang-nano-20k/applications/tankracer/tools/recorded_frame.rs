@@ -68,6 +68,8 @@ fn vehicles(world: &SinglePlayer) -> Vec<Value> {
             "model": car.ai.map_or(1, |a| a.vehicle), "visible": car.visible,
             "far": car.ai.is_some_and(|a| a.flags & 1 != 0),
             "ai_flags": car.ai.map(|a| a.flags),
+            "ai": car.ai.map(|_| super::finish_scene_assets::state(car)),
+            "rank": car.rank,
             "driving": car.race.driving, "controls": input(car.input.drive),
             "core": core,
             "physics_profile": recorded_vehicle_assets::profile(world, car),
@@ -91,6 +93,7 @@ fn vehicles(world: &SinglePlayer) -> Vec<Value> {
             "effects": complete_scene_assets::car(world, id.0),
             "metadata":complete_scene_assets::metadata(car),
             "input_state":complete_scene_assets::input(car),
+            "turret_yaw":v.pose_input.turret_yaw,
             "prefix": prefix, "racer":player_scene_assets::car_fields(car),
             "weapon": [car.inventory.weapon, u32::from(car.inventory.ammo)],
             "track_travel": car.tracks.travel,
@@ -276,8 +279,54 @@ fn encode_trace(trace: Vec<trace::Event>, before: u32, after: u32) -> Vec<Value>
     events
 }
 
+fn opponent_tuning(world: &SinglePlayer) -> Vec<Vec<i32>> {
+    world.vehicles.racers[2..]
+        .iter()
+        .map(|id| world.vehicles.entries[id.unwrap().0].as_ref().unwrap())
+        .map(|car| super::finish_scene_assets::opponent_tuning(world, car))
+        .collect()
+}
+
+pub fn export_start(root: &Path, out: &Path) {
+    let (mut session, _) = super::reference_world::constructed_race(root).into_session().unwrap();
+    session.begin_race().unwrap();
+    let world = session.world();
+    assert_eq!(world.frame, 0);
+    let scene = &world.objects.world;
+    let baseline: Vec<_> = (0..scene.objects.len())
+        .map(|id| scene_export::record(scene, id))
+        .collect();
+    for (name, words) in [
+        ("scene", scene_export::encode(scene).0),
+        ("live", scenery_frame::initial(world)),
+        ("identity", identity_assets::encode(&world.identity.entities)),
+        ("lifetime", scenery_frame::initial_lists(world)),
+    ] {
+        write_words(&out.join(format!("race-start-{name}.bin")), &words);
+    }
+    let model = &session.player().model;
+    let [x, y, z] = model.offsets[Part::Aerial.slot()];
+    let player_mesh_vertices = [Part::Body, Part::Turret, Part::Gun].map(|part| {
+        &model.parts[part.slot()].as_ref().unwrap().source.geometry.vertices
+    });
+    let value = json!({
+        "version": 1,
+        "opponent_tuning": opponent_tuning(world),
+        "opponent_spacing_range": world.vehicles.ai_settings.debunch_distance,
+        "opponent_shell_error": world.vehicles.ai_settings.shell_error[world.vehicles.cup],
+        "before": snapshot(&session, &baseline),
+        "projectile_parameters": player_scene_assets::projectile_parameters(world),
+        "mine_parameters": player_scene_assets::mine_parameters(world),
+        "homing_mesh": world.objects.components.projectiles.resources.unwrap().homing_mesh.index(),
+        "explosion_parameters": player_scene_assets::explosion_parameters(world),
+        "player_aerial": [x, y, z, model.aerial_height],
+        "player_mesh_vertices": player_mesh_vertices,
+    });
+    fs::write(out.join("race-start.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
 pub fn export(root: &Path, out: &Path, sequence: u64, count: u64) {
-    assert!((1..=96).contains(&count));
+    assert!((1..=1024).contains(&count));
     let end = sequence.checked_add(count).unwrap();
     let recording = std::env::var_os("TANKRACER_RECORDING").expect("TANKRACER_RECORDING");
     let mut baseline = Vec::new();
@@ -327,7 +376,8 @@ pub fn export(root: &Path, out: &Path, sequence: u64, count: u64) {
                     "elapsed":session.player().race.elapsed,
                     "before":{"frame":before["frame"],"camera":before["camera"],
                         "vehicles":before["vehicles"].as_array().unwrap().iter().map(|car| {
-                            json!({"id":car["id"],"slot":car["slot"],"visible":car["visible"],"far":car["far"]})
+                            json!({"id":car["id"],"slot":car["slot"],"visible":car["visible"],
+                                "far":car["far"],"turret_yaw":car["turret_yaw"]})
                         }).collect::<Vec<_>>()},
                     "trace":encode_trace(events, seed, session.world().shared.random),
                 }));
@@ -337,6 +387,11 @@ pub fn export(root: &Path, out: &Path, sequence: u64, count: u64) {
             let world = session.world();
             let projectile_parameters = player_scene_assets::projectile_parameters(world);
             let explosion_parameters = player_scene_assets::explosion_parameters(world);
+            let mine_parameters = player_scene_assets::mine_parameters(world);
+            let homing_mesh = world.objects.components.projectiles.resources.unwrap().homing_mesh.index();
+            let tuning = opponent_tuning(world);
+            let spacing_range = world.vehicles.ai_settings.debunch_distance;
+            let shell_error = world.vehicles.ai_settings.shell_error[world.vehicles.cup];
             write_words(
                 &out.join("recorded-frame-scene.bin"),
                 &scene_export::encode(&world.objects.world).0,
@@ -363,12 +418,22 @@ pub fn export(root: &Path, out: &Path, sequence: u64, count: u64) {
             let events = encode_trace(events, seed, session.world().shared.random);
             let after = snapshot(session, &baseline);
             let after_world: Value = serde_json::from_slice(&after_world).unwrap();
+            let model = &session.player().model;
+            let [x, y, z] = model.offsets[Part::Aerial.slot()];
+            let player_mesh_vertices = [Part::Body, Part::Turret, Part::Gun].map(|part| {
+                &model.parts[part.slot()].as_ref().unwrap().source.geometry.vertices
+            });
             selected = Some(json!({
                 "sequence":current,"raw_dt":row["dt"],"input_bits":row["inputs"],
                 "scenery_config":row["scenery"],"elapsed":session.player().race.elapsed,
                 "lap":session.player().route.completed + 1,
                 "before":before,"after_world":after_world,"after":after,"trace":events,
                 "projectile_parameters":projectile_parameters,"explosion_parameters":explosion_parameters,
+                "mine_parameters":mine_parameters,"homing_mesh":homing_mesh,
+                "opponent_tuning":tuning,"opponent_spacing_range":spacing_range,
+                "opponent_shell_error":shell_error,
+                "player_aerial":[x,y,z,model.aerial_height],
+                "player_mesh_vertices":player_mesh_vertices,
             }));
         },
     );

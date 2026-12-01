@@ -9,6 +9,11 @@ pub const APPLICATION: Definition = Definition {
     ordinary_sources: &["applications/tankracer/rcc", "applications/tankracer/tools"],
     options: &[
         BuildOption::environment("reference", "TANKRACER_REFERENCE", OptionValues::InputFile),
+        BuildOption::environment(
+            "live-opponents",
+            "TANKRACER_LIVE_OPPONENTS",
+            OptionValues::Choices(&["0", "1"]),
+        ),
         BuildOption::integer_constant("steps", "DRIVING_STEPS", 14, 1, 96),
         BuildOption::environment("recording", "TANKRACER_RECORDING", OptionValues::InputFile),
         BuildOption::environment(
@@ -230,6 +235,16 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     selection: Some("tankracer_combined"),
     options: &[
         BuildOption::environment("reference", "TANKRACER_REFERENCE", OptionValues::InputFile),
+        BuildOption::environment(
+            "live-input",
+            "TANKRACER_LIVE_INPUT",
+            OptionValues::Choices(&["0", "1"]),
+        ),
+        BuildOption::environment(
+            "live-opponents",
+            "TANKRACER_LIVE_OPPONENTS",
+            OptionValues::Choices(&["0", "1"]),
+        ),
         BuildOption::integer_constant("steps", "DRIVING_STEPS", 8, 1, 96),
         BuildOption::environment(
             "case",
@@ -253,6 +268,16 @@ pub const COMBINED_APPLICATION: Definition = Definition {
         ),
         BuildOption::environment("camera", "TANKRACER_CAMERA_INPUT", OptionValues::InputFile),
         BuildOption::environment(
+            "static-visibility",
+            "TANKRACER_STATIC_VISIBILITY",
+            OptionValues::Choices(&["precise", "pvs"]),
+        ),
+        BuildOption::environment(
+            "host-replay",
+            "TANKRACER_HOST_REPLAY",
+            OptionValues::Choices(&["0", "1"]),
+        ),
+        BuildOption::environment(
             "race-frame",
             "TANKRACER_RACE_SNAPSHOT",
             OptionValues::InputFile,
@@ -274,6 +299,20 @@ pub const COMBINED_APPLICATION: Definition = Definition {
             "ground_response",
             "deform_contact",
             "projectile_trail",
+            "dynamic",
+            "effects",
+            "race_props",
+            "render_settings",
+            "live_pose",
+            "live_renderer",
+            "live_mesh",
+            "live_fragments",
+            "live_scene",
+            "live_fx",
+            "live_flame",
+            "live_camera",
+            "pickup_mesh",
+            "mesh_break",
             "particle_sprite",
             "quad_pool",
         ] {
@@ -296,8 +335,9 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     configure: |context, application, manifest| {
         (APPLICATION.configure)(context, application, manifest);
         // The GPU uses the banked heap in DSEG2. Keep the remaining space for the race stack.
-        application.source.heap_begin = Some(0x900);
-        application.source.heap_words = Some(0x400);
+        application.source.heap_begin = Some(0x9e0);
+        // For ENGLAND the deformation tables use 924 words and two heap blocks.
+        application.source.heap_words = Some(944);
         application
             .extra_assets
             .push("tankracer-driving-assets/render/assets.json".into());

@@ -299,6 +299,16 @@ pub fn projectile_parameters(world: &SinglePlayer) -> Vec<u16> {
     out
 }
 
+pub fn mine_parameters(world: &SinglePlayer) -> Vec<u16> {
+    let m = world.objects.components.mines.resources.unwrap();
+    let mut data = Vec::with_capacity(18);
+    ints(&mut data, m.mesh.map(|v| v.index() as i32));
+    data.extend(m.radius);
+    data.extend(m.bounds.into_iter().flatten().flatten().map(|v| v as u16));
+    assert_eq!(data.len(), 18);
+    data
+}
+
 pub fn explosion_parameters(world: &SinglePlayer) -> Vec<u16> {
     let components = &world.objects.components;
     let e = components.explosion_resources;
@@ -400,13 +410,7 @@ pub fn context(world: &SinglePlayer) -> Vec<u16> {
     section(&mut out, 8, &projectile_parameters(world));
     out[40] = p.homing_mesh.index() as u16;
     out[41] = (p.homing_mesh.index() >> 16) as u16;
-    let m = c.mines.resources.unwrap();
-    data.clear();
-    ints(&mut data, m.mesh.map(|v| v.index() as i32));
-    data.extend(m.radius);
-    data.extend(m.bounds.into_iter().flatten().flatten().map(|v| v as u16));
-    assert_eq!(data.len(), 18);
-    section(&mut out, 9, &data);
+    section(&mut out, 9, &mine_parameters(world));
     data.clear();
     super::projectile_snapshot::flight(&mut data, &c.projectiles.flight);
     assert_eq!(data.len(), 54);

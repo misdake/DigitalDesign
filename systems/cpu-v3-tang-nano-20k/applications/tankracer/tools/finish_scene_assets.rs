@@ -24,7 +24,11 @@ pub fn point(point: &Point) -> Vec<i32> {
 }
 
 pub fn tuning(world: &SinglePlayer) -> Vec<i32> {
-    let config = world.vehicles.ai_config[world.vehicles.cup * 5];
+    tuning_for(world, world.vehicles.cup * 5)
+}
+
+pub fn tuning_for(world: &SinglePlayer, model: usize) -> Vec<i32> {
+    let config = world.vehicles.ai_config[model];
     let global = world.vehicles.ai_settings;
     let gain = global.damage_model[world.vehicles.cup];
     let mut out = vec![
@@ -53,6 +57,34 @@ pub fn tuning(world: &SinglePlayer) -> Vec<i32> {
     ]);
     assert_eq!(out.len(), 62);
     out
+}
+
+pub fn opponent_tuning(world: &SinglePlayer, car: &Player) -> Vec<i32> {
+    let model = usize::from(car.ai.unwrap().vehicle) - 1;
+    let speed = world.vehicles.ai_settings.speed_scaler[world.vehicles.cup][world.vehicles.difficulty];
+    let ai = world.vehicles.ai_config[model];
+    let mut tuning = tuning_for(world, model);
+    tuning.extend([
+        i32::from(speed.multiplier),
+        i32::from(speed.shift),
+        ai.on_rails_speed[world.vehicles.difficulty],
+        ai.busy_steering_threshold,
+        ai.awareness_range,
+        ai.awareness_max_mul,
+        ai.awareness_lower_mul,
+        ai.in_front_mul,
+        ai.in_front_shift as i32,
+        ai.awareness_threshold,
+        ai.warning_time,
+        ai.turret_speed,
+        ai.turret_view_angle,
+        ai.turret_error_angle,
+        ai.behind_view_time[0],
+        ai.view_time[0],
+        ai.blast_range,
+        ai.blast_max,
+    ]);
+    tuning
 }
 
 pub fn encode(world: &SinglePlayer) -> Vec<u16> {

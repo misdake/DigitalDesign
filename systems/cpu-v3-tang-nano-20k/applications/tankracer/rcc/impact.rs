@@ -444,12 +444,6 @@ fn tick_selected(state: &mut State, v: &mut Vehicle, dt: fix32, c: &mut Context)
                     base = base + vec3::load_words(off, 0);
                     fits = ordinary_coordinates(base);
                 }
-                // Ordinary lines have no gameplay consumers. Their allocation
-                // markers and colors still remain in the shared line pool.
-                if prepared && pool_is_mapped && fits && particle.has_direction {
-                    i += 1;
-                    continue;
-                }
                 let head = n(particle.distance[0u16]);
                 let tail = n(particle.distance[1u16]);
                 let handle = particle.line;

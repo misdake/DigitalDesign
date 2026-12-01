@@ -415,6 +415,11 @@ fn main() {
         recorded_frame::export(root, out, args[3].parse().unwrap(), count);
         return;
     }
+    #[cfg(feature = "recorded-frame")]
+    if args[2] == "--race-start" {
+        recorded_frame::export_start(root, out);
+        return;
+    }
     let steps: usize = args[2].parse().unwrap();
     let template_world = reference_world::two_cars(root, 1);
     let originals = [

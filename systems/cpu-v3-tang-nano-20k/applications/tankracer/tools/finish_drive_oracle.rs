@@ -88,6 +88,16 @@ fn case(
     tag: &str,
 ) -> Value {
     let mut record = capture(world, &car, op, checkpoint, dt);
+    let player_rank = if op == 8 { 2 } else { 0 };
+    record["params"].as_array_mut().unwrap().extend([
+        json!(car.prefix.boost.timer),
+        json!(car.rank),
+        json!(player_rank),
+        json!(u16::from(op >= 7)),
+    ]);
+    if op >= 7 {
+        record["config"] = json!(finish_scene_assets::opponent_tuning(world, &car));
+    }
     let routes = waypoint::View {
         routes: &world.objects.components.waypoints,
         world: &world.objects.world,
@@ -98,14 +108,14 @@ fn case(
     let rules = ai::driving::Rules {
         cup: world.vehicles.cup,
         difficulty: world.vehicles.difficulty,
-        player_rank: 0,
-        finish_owner: true,
+        player_rank,
+        finish_owner: op < 7,
     };
     let mut seed = 0x1234abcd;
     let mut frames = Vec::new();
     for &elapsed in dt {
         let status = match op {
-            0 => ai::driving::throttle(&mut car, &routes, &config, &global, rules, elapsed)
+            0 | 7..=9 => ai::driving::throttle(&mut car, &routes, &config, &global, rules, elapsed)
                 .map(|_| 0),
             1 => ai::driving::steer(&mut car, &routes, &config, &mut seed).map(|_| 0),
             2 => ai::driving::reverse(&mut car, &routes, global.reverse_time, elapsed).map(|_| 0),
@@ -243,6 +253,32 @@ fn main() {
         }
     }
     let (id, entity) = checkpoints[0];
+    car.ai = Some(ai::State {
+        vehicle: 1,
+        drive_checkpoint: Some(entity),
+        distance: 100000,
+        ..Default::default()
+    });
+    car.rank = 1;
+    car.visible = true;
+    let cap = world.vehicles.ai_config[0].max_speed[world.vehicles.difficulty];
+    let scale = world.vehicles.ai_settings.speed_scaler[world.vehicles.cup][world.vehicles.difficulty];
+    let mut catch_up = cap;
+    for _ in 0..3 {
+        catch_up = catch_up.wrapping_mul(i32::from(scale.multiplier)) >> scale.shift;
+    }
+    for (op, speed, boost, tag) in [
+        (7, cap, 0, "ordinary-speed-cap-equality"),
+        (7, cap + 1, 0, "ordinary-speed-cap"),
+        (8, catch_up, 0, "ordinary-rank-speed-equality"),
+        (8, catch_up + 1, 0, "ordinary-rank-speed-limit"),
+        (9, cap + 1, 13, "ordinary-boost-bypasses-cap"),
+    ] {
+        car.physics.powertrain.local_velocity[2] = speed;
+        car.prefix.boost.timer = boost;
+        cases.push(case(&world, car.clone(), op, entity, &[33, 34], tag));
+    }
+    car.prefix.boost.timer = 0;
     let (other, other_entity) = checkpoints[1];
     let (third, third_entity) = checkpoints[2];
     // Controlled planes make strict width/Z/range boundaries and partial

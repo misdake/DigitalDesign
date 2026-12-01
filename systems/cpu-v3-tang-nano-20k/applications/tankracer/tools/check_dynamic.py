@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,13 @@ import zipfile
 from dynamic_assets import build, phase_layout
 from prop_ring_assets import build as build_prop_ring
 from route_ring import fixed_words
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+from gpu_texture_layout import level_offset
+from bake_sprite_pages import UNKNOWN_PAGE, adjacent_quantization, read_page_directory
+from live_assets import build as build_live
+from live_fragment_assets import encode_faces
+from live_sprite_assets import pack_light_tiles
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/england'
 
@@ -21,17 +29,221 @@ def words(data):
 
 
 class Capture:
-    def __init__(self): self.rows=[]
+    def __init__(self):
+        self.rows = []
+        self.sources = set()
     def bytes(self,symbol,data): self.rows.append((symbol,bytes(data)))
-    def texture(self,symbol,data,size,pixel_format,mipmaps):
+    def texture(self,symbol,data,size,pixel_format,mipmaps=False):
         self.rows.append((symbol,bytes(data)))
         assert pixel_format in ('Rgb565','Rgba4444') and size>0
     def mesh(self,symbol,data,directory_offset,meshlets,sector_pointers):
         self.rows.append((symbol,bytes(data)))
+        self.sector_pointers = dict(sector_pointers)
         assert 0 <= directory_offset <= len(data) - meshlets * 4
         assert meshlets > 0 and len(sector_pointers) == meshlets
 
 class NativeAssets(unittest.TestCase):
+    def test_sprite_pages_bind_the_two_live_tile_sources(self):
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            sprites = json.loads(package.read('sprites.json'))
+            smoke = package.read(sprites['smoke']['file'])
+            blast = package.read(sprites['blast']['file'])
+        smoke_pages, blast_pages = read_page_directory(ASSETS / 'sprite-pages.json', smoke, blast)
+        self.assertEqual(len(smoke_pages), 512)
+        self.assertIn(UNKNOWN_PAGE, smoke_pages)
+        self.assertGreater(sum(page != UNKNOWN_PAGE for page in smoke_pages), 100)
+        self.assertEqual(blast_pages[7 * 2:7 * 2 + 2], [0, 2])
+        a = bytes(512)
+        self.assertTrue(adjacent_quantization(a, b'\x11\x11' + a[2:]))
+        self.assertFalse(adjacent_quantization(a, b'\x21\x11' + a[2:]))
+        self.assertFalse(adjacent_quantization(a, b'\x11\x11\x11\x11' + a[4:]))
+
+    def test_clipped_pickup_wave_matches_the_reference_faces(self):
+        recipe = json.loads((ASSETS / 'pickup-atlas-sources.json').read_bytes())
+        wave = recipe['inputs']['wave']
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            pickup = json.loads(package.read('sprites.json'))['pickup_lights']
+            atlas = package.read(pickup['file'])
+        self.assertEqual(hashlib.sha256(atlas).hexdigest(), recipe['atlasSha256'])
+        keys = json.dumps(pickup['keys'], separators=(',', ':')) + '\n'
+        self.assertEqual(hashlib.sha256(keys.encode()).hexdigest(), recipe['keysSha256'])
+        first = pickup['keys'].index(0x300f) * 2
+        faces = bytearray()
+        for face in range(2):
+            slot = first + face
+            at = ((slot % 16) * 16 + slot // 16) * 512
+            faces.extend(atlas[at:at + 512])
+        self.assertEqual(hashlib.sha256(faces).hexdigest(), wave['sha256'])
+
+    def test_projected_blast_atlas_retains_each_baked_variant(self):
+        captured = Capture()
+        build_live(captured, ASSETS, [])
+        native = dict(captured.rows)
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            entry = json.loads(package.read('sprites.json'))['blast_quads']
+            source = package.read(entry['file'])
+        atlas = native['LIVE_BLAST_QUAD_ATLAS']
+        self.assertEqual(len(source), 180 * 512)
+        self.assertEqual(len(atlas), 256 * 512)
+        for slot in range(256):
+            at = ((slot % 16) * 16 + slot // 16) * 512
+            expected = source[slot * 512:(slot + 1) * 512] if slot < 180 else bytes(512)
+            self.assertEqual(atlas[at:at + 512], expected)
+
+    def test_pool_quad_templates_keep_both_windings(self):
+        captured = Capture()
+        build_live(captured, ASSETS, [])
+        native = dict(captured.rows)
+        models, draws = words(native['DYN_MODELS']), words(native['DYN_DRAWS'])
+        for _, _, _, _, _, base in struct.iter_unpack('<6H', native['LIVE_QUAD_MODELS']):
+            for face in (0, 1):
+                alpha = models[(base + face * 4) * 8 + 2]
+                first, count = draws[alpha:alpha + 2]
+                self.assertEqual(count, 1)
+                address = captured.sector_pointers[first * 4]
+                corners, indices = struct.unpack_from('<HH', native['DYN_MESH'], address)
+                self.assertEqual(corners, 0x0203)
+                start = address + 128 + ((indices >> 8) & 127) * 8
+                order = struct.unpack_from('<Q', native['DYN_MESH'], start)[0]
+                self.assertEqual(order & ((1 << 36) - 1), (0x1080 << 18) | 0x2040)
+
+    def test_blast_faces_share_pickup_atlas_with_exact_texel_centers(self):
+        captured = Capture()
+        code, _ = build_live(captured, ASSETS, [])
+        native = dict(captured.rows)
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            sprites = json.loads(package.read('sprites.json'))
+            pickup = sprites['pickup_lights']
+            original = package.read(pickup['file'])
+            blast = package.read(sprites['blast']['file'])
+            blast_small = package.read(sprites['blast_small']['file'])
+            smoke = package.read(sprites['smoke']['file'])
+        atlas = native['LIVE_PICKUP_LIGHT_ATLAS']
+        self.assertEqual(len(atlas), len(original))
+        self.assertFalse(any(name.startswith('LIVE_BLAST_ATLAS_') for name in native))
+        material = int(re.search(
+            r'output\[(\d+)u16\] = UnlitMaterial::textured\(LIVE_PICKUP_LIGHT_ATLAS,', code)[1])
+        base = int(re.search(r'LIVE_BLAST:u16=(\d+)', code)[1])
+        first_tile = len(pickup['keys']) * 2
+        _, blast_pages = read_page_directory(ASSETS / 'sprite-pages.json', smoke, blast)
+        models, draws = words(native['DYN_MODELS']), words(native['DYN_DRAWS'])
+        small = list(map(int, re.search(
+            r'LIVE_SMALL_BLAST_MESHLETS:Buf<u16,16>=Buf::new\(\[([0-9,]+)\]\)', code)[1].split(',')))
+        for frame in range(16):
+            alpha = models[(base + frame) * 8 + 2]
+            first, count, texture, rg, ba = draws[alpha:alpha + 5]
+            left, right = blast_pages[frame * 2:frame * 2 + 2]
+            split = UNKNOWN_PAGE not in (left, right) and left != right
+            self.assertEqual((count, texture, rg, ba), (1 + split, material, 65535, 65535))
+            for start_tile, start_mesh in ((first_tile, first), (first_tile + 32, small[frame])):
+                for face in range(2):
+                    col = (start_tile + frame * 2 + face) % 16
+                    row = (start_tile + frame * 2 + face) // 16
+                    u, v = 4096 * col + 128, 4096 * row + 128
+                    address = captured.sector_pointers[(start_mesh + (face if split else 0)) * 4]
+                    vertex = address + 136 + (0 if split else face * 36)
+                    uv = [struct.unpack_from('<HH', native['DYN_MESH'], vertex + corner * 12)
+                          for corner in range(3)]
+                    self.assertEqual(uv, [(u, v), (u + 3840, v), (u, v + 3840)])
+        blast_tiles = blast + blast_small
+        for slot in range(256):
+            col, row = slot % 16, slot // 16
+            at = (col * 16 + row) * 512
+            index = slot - first_tile
+            expected = (blast_tiles[index * 512:(index + 1) * 512] if 0 <= index < 64
+                        else original[at:at + 512])
+            self.assertEqual(atlas[at:at + 512], expected)
+
+    def test_boost_cross_has_one_meshlet_per_sortable_face(self):
+        captured = Capture()
+        code, _ = build_live(captured, ASSETS, [])
+        base = int(re.search(r'LIVE_BOOST_CROSS:u16=(\d+)', code)[1])
+        native = dict(captured.rows)
+        models, draws = words(native['DYN_MODELS']), words(native['DYN_DRAWS'])
+        for variant in range(4):
+            alpha = models[(base + variant) * 8 + 2]
+            first, span, _, rg, ba = draws[alpha:alpha + 5]
+            self.assertEqual((span, rg, ba), (2, 65535, 120 * 256 + 255))
+            for face in range(2):
+                address = captured.sector_pointers[(first + face) * 4]
+                self.assertEqual(struct.unpack_from('<H', native['DYN_MESH'], address)[0], 0x0103)
+
+    def test_flame_atlas_keeps_tiles_and_retains_per_face_models(self):
+        captured = Capture()
+        build_live(captured, ASSETS, [])
+        native = dict(captured.rows)
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            flame = json.loads(package.read('sprites.json'))['flame']
+            source = package.read(flame['file'])
+        size = flame['faces'] * 16 * 2
+        original = pack_light_tiles(source[size:])
+        model_ids = words(native['LIVE_FLAME_FACES'][flame['faces'] * 6:][:size])
+        models, draws = words(native['DYN_MODELS']), words(native['DYN_DRAWS'])
+        for tile in range(flame['tiles']):
+            page, index = divmod(tile, 4)
+            start = ((index & 1) * 2 + (index >> 1)) * 512
+            self.assertEqual(native[f'LIVE_FLAME_ATLAS_{page}'][start:start + 512],
+                             original[tile * 512:(tile + 1) * 512])
+        for tile, entry in zip(words(source[:size]), model_ids, strict=True):
+            self.assertEqual(entry >> 10, tile // 4)
+            alpha = models[(entry & 1023) * 8 + 2]
+            self.assertEqual(draws[alpha + 1:alpha + 5], [1, 0, 65535, 65535])
+            address = captured.sector_pointers[draws[alpha] * 4]
+            uv = [struct.unpack_from('<HH', native['DYN_MESH'], address + 136 + i * 12) for i in range(3)]
+            x, y = (tile & 1) << 15, (tile & 2) << 14
+            self.assertCountEqual(uv, [(x + 1024, y + 1024), (x + 31743, y + 1024), (x + 1024, y + 31743)])
+
+    def test_smoke_tiles_have_neutral_green_fringe(self):
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            smoke = json.loads(package.read('sprites.json'))['smoke']
+            pixels = package.read(smoke['file'])
+        self.assertEqual(len(pixels), 1024 * 512)
+        self.assertEqual(hashlib.sha256(pixels).hexdigest(), smoke['sha256'])
+        low_alpha = [value for value, in struct.iter_unpack('<H', pixels) if 1 <= (value & 15) <= 3]
+        self.assertTrue(low_alpha)
+        excess_green = [value for value in low_alpha
+                        if ((value >> 8) & 15) > max(value >> 12, (value >> 4) & 15)]
+        self.assertFalse(excess_green, f'{len(excess_green)} low-alpha smoke texels have excess green')
+
+    def test_smoke_draw_templates_reuse_geometry_across_four_pages(self):
+        captured = Capture()
+        code, _ = build_live(captured, ASSETS, [])
+        native = dict(captured.rows)
+        rows = list(struct.iter_unpack('<5H', native['LIVE_SMOKE_DRAWS']))
+        self.assertEqual(len(rows), 512)
+        first_mesh, _, first_material, _, _ = rows[0]
+        material_count = int(re.search(r'LIVE_MATERIALS:u16=(\d+)', code)[1])
+        self.assertEqual(first_material + 4, material_count)
+        for pair, draw in enumerate(rows):
+            page, local = divmod(pair, 128)
+            mesh = first_mesh + local
+            self.assertEqual(draw, (mesh, 1, first_material + page, 65535, 65535))
+            if page == 0:
+                packet = captured.sector_pointers[mesh * 4]
+                for face in range(2):
+                    tile = 2 * local + face
+                    u, v = (tile >> 4) * 4096 + 128, (tile & 15) * 4096 + 128
+                    corners = [struct.unpack_from('<HH', native['DYN_MESH'],
+                               packet + 136 + (face * 3 + i) * 12) for i in range(3)]
+                    self.assertEqual(corners, [(u, v), (u + 3840, v), (u, v + 3840)])
+
+    def test_smoke_tile_banks_can_be_bound_as_native_atlases(self):
+        captured = Capture()
+        build_live(captured, ASSETS, [])
+        tiles = dict(captured.rows)['LIVE_SPRITE_TILES']
+        with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
+            smoke = json.loads(package.read('sprites.json'))['smoke']
+            source = package.read(smoke['file'])
+        for tile in range(len(source) // 512):
+            bank, local = divmod(tile, 256)
+            x, y = (local >> 4) * 16, (local & 15) * 16
+            base = bank * 256 * 512
+            start = tile * 512
+            for dy in range(16):
+                address = base + level_offset(8, x, y + dy)
+                row = start + dy * 32
+                self.assertEqual(tiles[address:address + 32], source[row:row + 32])
+
     def test_prop_ring_links_one_native_atlas_and_closed_route(self):
         route = json.loads((ASSETS / 'route.json').read_bytes())
         waypoints = {point['name']: point['position'] for point in route['points']}
@@ -47,18 +259,89 @@ class NativeAssets(unittest.TestCase):
             dict(segment_count=len(loop), camera_corridor=3), (0, 0, 0), .125,
             route['source']['scene_sha256'])
         self.assertEqual([name for name, _ in captured.rows],
-                         ['PROP_MESH', 'PROP_ATLAS', 'PROP_RING_POSES'])
+                         ['PROP_MESH', 'PROP_ATLAS', 'PROP_RING_DRAWS',
+                          'PROP_RING_ROUTE', 'PROP_RING_POSES'])
         self.assertEqual(info['atlas']['grid_log2'], 2)
         self.assertEqual(info['table_bytes'], len(loop) * 4)
         self.assertEqual(info['pose_bytes'], len(info['props']) * 52)
+        poses = words(dict(captured.rows)['PROP_RING_POSES'])
+        self.assertEqual(info['draw_counts'], list(poses[25::26]))
         self.assertTrue(any(start + count > len(info['props']) for start, count in info['spans']))
         self.assertLess(info['maximum_selected'], len(info['props']))
+
+        material_capture = Capture()
+        code, material_info = build_prop_ring(
+            material_capture, ASSETS / 'opaque-props.zip', directory,
+            dict(segment_count=len(loop), camera_corridor=3), (0, 0, 0), .125,
+            route['source']['scene_sha256'], native_materials=True)
+        native = dict(material_capture.rows)
+        self.assertIn('pub const PROP_ATLAS_GRID:u16=0;', code)
+        self.assertEqual(native['PROP_RING_ROUTE'], dict(captured.rows)['PROP_RING_ROUTE'])
+        self.assertEqual(native['PROP_RING_POSES'], dict(captured.rows)['PROP_RING_POSES'])
+        slots = words(native['PROP_RING_DRAWS'])[3::4]
+        self.assertEqual(set(value >> 8 for value in slots), set(range(len(material_info['textures']))))
+        self.assertLess(material_info['texture_bytes'], info['texture_bytes'])
+        with zipfile.ZipFile(ASSETS / 'dynamic-scene.zip') as package:
+            scene = json.loads(package.read('native.json'))
+            resources = {row['symbol']: row['file'] for row in scene['resources']}
+            for index, symbol in enumerate(material_info['textures']):
+                self.assertEqual(native[f'PROP_TEXTURE_{index}'], package.read(resources[symbol]))
+
+    def test_live_roles_and_prop_ring_use_same_object_rows(self):
+        with zipfile.ZipFile(ASSETS / 'opaque-props.zip') as package:
+            ring = json.loads(package.read('props.json'))['props']
+        prop_rows = [prop['id'] - 1 for prop in ring]
+        captured = Capture()
+        build_live(captured, ASSETS, prop_rows)
+        native = dict(captured.rows)
+        placed = words(native['LIVE_PLACED_MODELS'])
+        self.assertTrue(all(placed[row] == 65535 for row in prop_rows))
+        # The lap-two telephone booth uses the ordinary alpha publisher.
+        phone = placed[225]
+        self.assertNotEqual(phone, 65535)
+        models = words(native['DYN_MODELS'])
+        model = models[phone * 8:phone * 8 + 8]
+        self.assertEqual(list(model[3:6]), [0, 0, 1])
+        self.assertEqual(model[7], 4800)
+        for rows, counts in (((75, 76), [6, 0, 0]), ((77,), [6, 0, 0]),
+                             ((208, 212), [0, 5, 0]), ((217, 230), [0, 10, 0])):
+            placed_model = placed[rows[0]]
+            self.assertNotEqual(placed_model, 65535)
+            self.assertTrue(all(placed[row] == placed_model for row in rows))
+            self.assertEqual(list(models[placed_model * 8 + 3:placed_model * 8 + 6]), counts)
+        guns = words(native['LIVE_GUN_MAP'])
+        records = [guns[start:start + count] for start, count in zip(guns[7:27:3], guns[8:27:3])]
+        self.assertEqual(len(records), 7)
+        self.assertEqual(len({record[2] for record in records}), 7)
+        for record in records:
+            self.assertEqual(list(record[:2]), [24, 1])
+            self.assertEqual(record[3], 24)
+            self.assertEqual(set(record[4:]), set(range(0, 24, 3)))
+        with self.assertRaisesRegex(ValueError, 'assigned to both live models and the prop ring'):
+            build_live(Capture(), ASSETS, prop_rows + [80])
 
     def test_draw_table_rejects_material_outside_linked_templates(self):
         models = struct.pack('<5H', 0, 1, 1, 1, 1)
         draws = struct.pack('<8H', 0, 1, 2, 65535, 65535, 0, 0, 0)
         with self.assertRaisesRegex(ValueError, 'invalid material index'):
             phase_layout(models, draws, 1, 2)
+
+    def test_fragment_remap_keeps_distinct_corners_at_shared_positions(self):
+        points = [(0, 0, 0), (16, 0, 0), (0, 16, 0)] * 2
+        face = [0] * 19
+        face[4] = 4096
+        face[5] = 0x7bde
+        face[7:10] = [0, 255, 0xff00]
+        key, native, remap = encode_faces(points, [0, 1, 2, 3, 4, 5, 0, 1, 2], [0, 0, 64],
+                                          face * 3, [('box', [])], {'box': (6, 1)})[0]
+        self.assertEqual(key, (7, 65535, 65535, 1))
+        self.assertEqual(tuple(native[:2]), (6, 4))
+        self.assertEqual(remap, [0, 0, 3, 0, 6, 0, 9, 1, 12, 1, 15, 1])
+        # Each preserved face has both windings.
+        vertex_units = native[3] & 127
+        packed, = struct.unpack_from('<Q', native, 128 + vertex_units * 8)
+        self.assertEqual((packed & 0x3ffff, packed >> 18 & 0x3ffff),
+                         (1 << 6 | 2 << 12, 2 << 6 | 1 << 12))
 
     def test_finished_payloads_and_directories(self):
         for name in ['vehicles','dynamic-scene']:

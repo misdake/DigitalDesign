@@ -538,5 +538,15 @@ fn main() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
+    let camera = catalog.camera;
+    fs::write(
+        out.join("chase-camera.json"),
+        serde_json::to_vec(&json!({
+            "near": camera.near,
+            "pitch": camera.pitch[0],
+            "rotation_speed": camera.rotation_speed,
+            "yaw_scale": camera.yaw_scale,
+        })).unwrap(),
+    ).unwrap();
     fs::write(out.join("driving.json"),serde_json::to_vec_pretty(&json!({"cases":cases,"spring":spring,"drive":drive,"pose":pc,"attitude":[s.accel_to_rot.multiplier,s.accel_to_rot.shift as u8 as u16,s.steer_to_rot.multiplier,s.steer_to_rot.shift as u8 as u16,0],"bumps":bumps,"load":load,"auxiliary":model.auxiliary_local,"body":[15,1,3,1,14,6],"gun_binding":binding,"gun_words":original_gun.len()*3,"body_data":body_data,"collision_binding":collision_binding,"body_vertices":original_body.vertices.len(),"body_faces":original_body.triangles.len(),"steps":steps,"scope":"persistent real contact adapter, suspension/power, ground reflection/impact/damage, motion, articulation, lean, live gun/body vertices, contact hull, shared impact animation/pool and RNG; excludes scene/tank response dispatch and other rendered part poses"})).unwrap()).unwrap();
 }

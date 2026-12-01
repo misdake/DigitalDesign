@@ -186,6 +186,42 @@ impl World {
             self.terrain.rebind();
         }
     }
+    // Rendering borrows the same immutable receiver data and keeps its own cell cursor.
+    pub fn height_sampler(&self) -> Self {
+        Self {
+            terrain: self.terrain,
+            cells: self.cells,
+            directory: self.directory,
+            seed: fix32::zero(),
+            contact_geometry_proven: self.contact_geometry_proven,
+            noise: Buf::new([0; 16]),
+            shield_page: 65535,
+            shield: unsafe { Ptr::from_addr(0).as_u16_array() },
+        }
+    }
+
+    // A decal stays within one cell in the common case. Restore DSEG3 after the batch.
+    pub fn project_heights(&mut self, points: Array<u16>, count: u16) -> bool {
+        let saved = read_dseg_page(3);
+        let mut i = 0u16;
+        while i < count {
+            let at = i * 6;
+            let x = fix32::load_words(points, at);
+            let z = fix32::load_words(points, at + 4);
+            let cell = self.bind(x, z);
+            let plane = self.terrain.height_cell(cell, x, z);
+            if plane.status != 1 {
+                break;
+            }
+            fix32::store_words(points, at + 2, plane.height);
+            i += 1;
+        }
+        if read_dseg_page(3) != saved {
+            unsafe { write_dseg_page(3, saved) };
+        }
+        i == count
+    }
+
     // Single-query scenery calls borrow DSEG3, then return to the caller's
     // property/geometry stage. Four-contact sampling keeps its batched binding.
     pub fn height(&mut self, x: fix32, z: fix32) -> terrain::Plane {

@@ -209,11 +209,14 @@ fn point(
 ) {
     let sine = fix32::load_words(rotation, 0);
     let cosine = fix32::load_words(rotation, 2);
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
     let u = integer::trunc_shift(fmul_lo32(x, cosine) - fmul_lo32(y, sine), 12);
     let v = integer::trunc_shift(fmul_lo32(x, sine) + fmul_lo32(y, cosine), 12);
-    // The local Z component is zero. Keep both original rounding stages and
-    // complete the transform before publishing any output coordinates.
+    view_point(out, origin, u, v, ctx);
+}
+#[inline]
+fn view_point(out: Array<u16>, origin: Array<u16>, u: fix32, v: fix32, ctx: &Context) {
+    let delta: Buf<u16, 6> = Buf::new([0; 6]);
+    // The local Z component is zero. Complete the transform before writing out.
     let mut i = 0u16;
     while i < 3 {
         let a = fix32::load_words(ctx.camera, i * 2);
@@ -524,41 +527,62 @@ pub fn tick_ring(
     }
     result(0)
 }
-// Caller supplies space for 48 raw quads (1,536 words). Projection is read-only:
-// allocated lights retain their initial geometry and the seed is unchanged.
+// Slot order is band 0, ring 0, band 1, ring 1. Each emits at most 12 quads.
+pub fn project_slot(
+    state: &State,
+    ctx: &Context,
+    out: Array<u16>,
+    slot: u16,
+    local_band: Array<u16>,
+) -> u16 {
+    let index = slot >> 1;
+    let kind = slot & 1;
+    if index >= 2 || g(state.core, index + kind * 2) == n(0) {
+        return 0;
+    }
+    let mut i = 0u16;
+    if kind == 0 {
+        let row = at(state.bands, index * 40);
+        let points: Buf<u16, 156> = Buf::new([0; 156]);
+        if local_band.as_ptr().addr() == 0 {
+            band_points(points.as_array(), row, false, ctx);
+        } else {
+            while i < 26 {
+                view_point(
+                    at(points.as_array(), i * 6),
+                    at(row, 4),
+                    n(local_band[i * 2] as i16),
+                    n(local_band[i * 2 + 1] as i16),
+                    ctx,
+                );
+                i += 1;
+            }
+            i = 0;
+        }
+        while i < 12 {
+            band_quad(at(out, i * 32), row, i, false, ctx, points.as_array());
+            i += 1;
+        }
+    } else {
+        let row = at(state.rings, index * 138);
+        while i < 12 {
+            ring_quad(at(out, i * 32), row, at(row, 18 + i * 10), true, ctx);
+            i += 1;
+        }
+    }
+    i
+}
+
+// Caller supplies space for 48 raw quads (1,536 words). Projection is read-only.
 pub fn project(state: &State, ctx: &Context, out: Array<u16>) -> fix32 {
     if g(ctx.resources, 0) == n(0) {
         return n(-5);
     }
     let mut count = 0u16;
     let mut slot = 0u16;
-    while slot < 2 {
-        if g(state.core, slot) != n(0) {
-            let points: Buf<u16, 156> = Buf::new([0; 156]);
-            band_points(points.as_array(), at(state.bands, slot * 40), false, ctx);
-            let mut i = 0u16;
-            while i < 12 {
-                band_quad(
-                    at(out, count * 32),
-                    at(state.bands, slot * 40),
-                    i,
-                    false,
-                    ctx,
-                    points.as_array(),
-                );
-                count += 1;
-                i += 1;
-            }
-        }
-        if g(state.core, 2 + slot) != n(0) {
-            let row = at(state.rings, slot * 138);
-            let mut i = 0u16;
-            while i < 12 {
-                ring_quad(at(out, count * 32), row, at(row, 18 + i * 10), true, ctx);
-                count += 1;
-                i += 1;
-            }
-        }
+    while slot < 4 {
+        let no_band = unsafe { Ptr::from_addr(0).as_u16_array() };
+        count += project_slot(state, ctx, at(out, count * 32), slot, no_band);
         slot += 1;
     }
     fix32::from_words(count, 0)

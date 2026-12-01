@@ -41,11 +41,16 @@ pub struct Car {
     pub local_speed: fix32,
     pub laps: i16,
     pub visible: bool,
+    pub boost_timer: fix32,
+    pub rank: u16,
+    pub player_rank: u16,
+    pub finish_owner: bool,
 }
 pub struct Config {
     // Acceleration, braking power, look ahead, hidden gain multiplier/shift,
     // reverse period; then 4 steering, 4 inner and 9 speed rules (3 i32 each).
     // Columns 57..62: selected max speed, debunch accel and slow mul/shift.
+    // Opponent columns 62..65: speed scaler mul/shift and rail speed.
     pub values: Array<u16>,
     pub angle: Array<i16>,
 }
@@ -205,6 +210,17 @@ pub fn branch(
     p(seed, 0, value);
     fix32::from_words((value.lo_bits() >> 4) & 1, 0)
 }
+pub fn rank_speed(car_rank: u16, player_rank: u16, values: Array<u16>, mut speed: fix32) -> fix32 {
+    if player_rank != 0 && player_rank < 5 && car_rank == player_rank - 1 {
+        let mut rank = car_rank;
+        while rank < 4 {
+            speed = integer::sar(integer::mul(speed, g(values, 62)), g(values, 63).lo_bits());
+            rank += 1;
+        }
+    }
+    speed
+}
+
 pub fn throttle(
     car: &Car,
     r: &Routes,
@@ -228,14 +244,18 @@ pub fn throttle(
         p(car.controls, 0, n(0));
         p(car.controls, 1, g(config.values, 1));
     } else {
-        // The finish owner always accelerates in this branch. Opponent speed
-        // caps are pure computations whose result is unused for this owner.
-        let mut value = g(config.values, 0);
-        if !car.visible {
-            value = integer::sar(
-                integer::mul(value, g(config.values, 3)),
-                g(config.values, 4).lo_bits(),
-            );
+        let mut value = n(0);
+        if car.finish_owner || car.boost_timer != n(0)
+            || rank_speed(car.rank, car.player_rank, config.values, g(config.values, 57))
+                >= car.local_speed
+        {
+            value = g(config.values, 0);
+            if !car.visible {
+                value = integer::sar(
+                    integer::mul(value, g(config.values, 3)),
+                    g(config.values, 4).lo_bits(),
+                );
+            }
         }
         p(car.controls, 0, value);
         if g(car.controls, 1) != n(0) {
@@ -262,7 +282,7 @@ pub fn throttle(
     }
     n(0)
 }
-fn xz(out: Array<u16>, matrix: Array<u16>, x: fix32, z: fix32, inverse: bool) {
+pub fn xz(out: Array<u16>, matrix: Array<u16>, x: fix32, z: fix32, inverse: bool) {
     let mut a = 6u16;
     let mut b = 2u16;
     if inverse {
@@ -534,9 +554,8 @@ pub fn reverse(
     }
     n(0)
 }
-// The near finish-driver stage follows the parent Tank update. Combat is not
-// part of this owner. Caller supplies already validated cup/difficulty tuning.
-pub fn controls(
+// Steering commands are still unclamped when the combat scheduler reads them.
+pub fn steer_and_recover(
     car: &Car,
     r: &Routes,
     ids: &entities::State,
@@ -584,6 +603,10 @@ pub fn controls(
             return status;
         }
     }
+    n(0)
+}
+
+pub fn publish_controls(car: &Car, config: &Config, frame: &Frame) {
     let cap = fix32::from_words(65535, 0);
     let mut i = 0u16;
     while i < 3 {
@@ -633,5 +656,19 @@ pub fn controls(
             p(car.controls, 0, n(0));
         }
     }
-    n(0)
+}
+
+pub fn controls(
+    car: &Car,
+    routes: &Routes,
+    ids: &entities::State,
+    world: &scene_world::World,
+    config: &Config,
+    frame: &Frame,
+) -> fix32 {
+    let status = steer_and_recover(car, routes, ids, world, config, frame);
+    if status == n(0) {
+        publish_controls(car, config, frame);
+    }
+    status
 }

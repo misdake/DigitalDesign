@@ -50,6 +50,7 @@ mod falling;
 mod finish_check;
 mod finish_drive;
 mod finish_driver;
+mod opponent_combat;
 mod finish_routes;
 mod finish_world;
 mod frame_check;
@@ -98,6 +99,7 @@ mod player_input;
 mod player_route;
 mod player_tail;
 mod player_world;
+mod play_input;
 mod powerup;
 mod prefix;
 mod projectile;
@@ -504,10 +506,18 @@ fn main() {
     }
     let mut case = 0u16;
     let mut serial = 0u16;
+    let mut output = frame_output::Renderer::new(1536);
     while case < DRIVING_CASES {
-        serial = level_run::run(&c, &mut scenery, case, serial);
-        case += 1;
+        let result = level_run::run(&c, &mut scenery, &mut output, case, serial);
+        if result.restart {
+            output.reset();
+            serial = 0;
+        } else {
+            serial = result.serial;
+            case += 1;
+        }
     }
+    output.close();
     if DRIVING_VERIFY != 0 {
         check_world_guards();
     }

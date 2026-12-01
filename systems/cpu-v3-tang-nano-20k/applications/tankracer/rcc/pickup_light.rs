@@ -51,6 +51,13 @@ fn above(a: fix32, b: fix32) -> bool {
 fn ray(b: Array<u16>, i: u16) -> Array<u16> {
     at(b, 36 + i * 44)
 }
+// Angular span between the two inner corners of a projected ray.
+#[inline]
+pub fn ray_span(b: Array<u16>, i: u16) -> u16 {
+    let r = ray(b, i);
+    let span = (r[0u16] & 65532) - (r[2u16] & 65532);
+    if span > 32768 { 0u16 - span } else { span }
+}
 fn ring(b: Array<u16>, i: u16) -> Array<u16> {
     at(b, 476 + i * 34)
 }
@@ -110,27 +117,20 @@ fn color(mut quad: Array<u16>, tuning: Array<u16>, index: u16, life: fix32, scal
     quad[26u16] = (quad[26u16] & 255) | ((r.lo_bits() & 255) << 8);
     quad[27u16] = (g.lo_bits() & 255) | ((b.lo_bits() & 255) << 8);
 }
-fn point(out: Array<u16>, origin: Array<u16>, radius: fix32, angle: u16, ctx: &Context) {
-    let index = (angle & 65532) >> 2;
-    let local: Buf<u16, 6> = Buf::new([0; 6]);
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
-    p(
-        local.as_array(),
-        0,
-        integer::trunc_shift(
-            fmul_lo32(radius, trig_lookup::index(ctx.sine, 4096 + index)),
-            12,
-        ),
-    );
-    p(
-        local.as_array(),
-        1,
-        integer::trunc_shift(fmul_lo32(radius, trig_lookup::index(ctx.sine, index)), 12),
-    );
-    collision::transform(delta.as_array(), at(ctx.camera, 6), local.as_array(), false);
+fn direction(angle: u16, ctx: &Context) -> fix32 {
+    let index = angle >> 2;
+    trig_lookup::pair(ctx.sine, 4096 + index, index)
+}
+fn point(out: Array<u16>, origin: Array<u16>, radius: fix32, angles: fix32, ctx: &Context) {
+    let x = integer::trunc_shift(fmul_lo32(radius, n(angles.lo_bits() as i16)), 12);
+    let y = integer::trunc_shift(fmul_lo32(radius, n(angles.hi_bits() as i16)), 12);
+    let basis = at(ctx.camera, 6);
+    // Local Z is zero. Keep truncation in the radial plane and the
+    // arithmetic shift after each wrapped camera dot product.
     let mut i = 0u16;
     while i < 3 {
-        p(out, i, g(origin, i) + g(delta.as_array(), i));
+        let delta = fmul_lo32(g(basis, i), x) + fmul_lo32(g(basis, i + 3), y);
+        p(out, i, g(origin, i) + integer::sar(delta, 12));
         i += 1;
     }
 }
@@ -156,13 +156,12 @@ fn far(angle: fix32, view: Array<u16>, previous: fix32, second: bool) -> fix32 {
     }
     radius
 }
-fn geometry(b: Array<u16>, ctx: &Context) {
+pub fn projection_origin(b: Array<u16>, ctx: &Context, view: Array<u16>) -> Array<u16> {
     let mut origin = at(b, 16);
     if g(b, 2) != n(0) {
         origin = at(b, 22);
     }
     let local: Buf<u16, 6> = Buf::new([0; 6]);
-    let view: Buf<u16, 6> = Buf::new([0; 6]);
     let mut i = 0u16;
     while i < 3 {
         p(
@@ -172,40 +171,63 @@ fn geometry(b: Array<u16>, ctx: &Context) {
         );
         i += 1;
     }
-    collision::transform(view.as_array(), at(ctx.camera, 6), local.as_array(), true);
-    i = 0;
-    while i < 10 {
+    collision::transform(view, at(ctx.camera, 6), local.as_array(), true);
+    origin
+}
+
+// Writes the same world-space corners for the game pool and the render view.
+// The ray and ring keep their original material, UVs, and packed style.
+pub fn project_quad(
+    b: Array<u16>, origin: Array<u16>, view: Array<u16>,
+    ctx: &Context, i: u16, mut q: Array<u16>,
+) -> bool {
+    let source = if i < 10 {
         let r = ray(b, i);
-        let q = at(r, 12);
         let a = g(r, 0).lo_bits();
         let c = g(r, 1).lo_bits();
-        point(q, origin, g(b, 17), a, ctx);
-        point(at(q, 18), origin, g(b, 17), c, ctx);
-        let radius = far(integer::from_i16(a as i16), view.as_array(), g(q, 9), false);
-        point(at(q, 6), origin, radius, a, ctx);
-        let radius = far(integer::from_i16(c as i16), view.as_array(), g(q, 3), true);
-        point(at(q, 12), origin, radius, c, ctx);
-        i += 1;
-    }
-    let angles: Buf<u16, 10> = Buf::new([
-        1820, 8372, 14924, 21476, 28028, 34580, 41132, 47684, 54236, 60788,
-    ]);
-    i = 0;
-    while i < 10 {
+        let dir_a = direction(a, ctx);
+        let dir_c = direction(c, ctx);
+        point(q, origin, g(b, 17), dir_a, ctx);
+        point(at(q, 18), origin, g(b, 17), dir_c, ctx);
+        let radius = far(integer::from_i16(a as i16), view, g(q, 9), false);
+        point(at(q, 6), origin, radius, dir_a, ctx);
+        let radius = far(integer::from_i16(c as i16), view, g(q, 3), true);
+        point(at(q, 12), origin, radius, dir_c, ctx);
+        at(r, 12)
+    } else {
+        let i = i - 10;
         let r = ring(b, i);
-        if g(r, 0) != quad_pool::released() {
-            let q = at(r, 2);
-            let a = angles[i];
-            let mut j = i + 1;
-            if j == 10 {
-                j = 0;
-            }
-            let c = angles[j];
-            point(q, origin, g(b, 15), c, ctx);
-            point(at(q, 6), origin, g(b, 16), c, ctx);
-            point(at(q, 12), origin, g(b, 16), a, ctx);
-            point(at(q, 18), origin, g(b, 15), a, ctx);
+        if g(r, 0) == quad_pool::released() {
+            return false;
         }
+        let a = 1820 + i * 6552;
+        let c = if i == 9 { 1820 } else { a + 6552 };
+        let dir_a = direction(a, ctx);
+        let dir_c = direction(c, ctx);
+        point(q, origin, g(b, 15), dir_c, ctx);
+        point(at(q, 6), origin, g(b, 16), dir_c, ctx);
+        point(at(q, 12), origin, g(b, 16), dir_a, ctx);
+        point(at(q, 18), origin, g(b, 15), dir_a, ctx);
+        at(r, 2)
+    };
+    if q.as_ptr().addr() != source.as_ptr().addr() {
+        let mut word = 24u16;
+        while word < 32 {
+            q[word] = source[word];
+            word += 1;
+        }
+    }
+    true
+}
+
+fn geometry(b: Array<u16>, ctx: &Context) {
+    let scratch: Buf<u16, 6> = Buf::new([0; 6]);
+    let view = scratch.as_array();
+    let origin = projection_origin(b, ctx, view);
+    let mut i = 0u16;
+    while i < 20 {
+        let q = if i < 10 { at(ray(b, i), 12) } else { at(ring(b, i - 10), 2) };
+        project_quad(b, origin, view, ctx, i, q);
         i += 1;
     }
 }
@@ -323,6 +345,7 @@ pub fn start(
         -3820, -5870, -18216, -15304, -2888, -4938, -14030, -11482, 4938, 2143, -12210, -4930,
         10017, 4426,
     ]);
+    let mut cursor = 0u16;
     i = 0;
     while i < 10 {
         let r = ray(b, i);
@@ -341,7 +364,9 @@ pub fn start(
         uv[30u16] = 2570;
         uv[31u16] = 13578;
         p(q, 12, g(ctx.materials, 0));
-        p(r, 5, quad_pool::allocate(quads, lines, q));
+        let handle = quad_pool::allocate_from(quads, lines, q, cursor);
+        cursor = handle.lo_bits();
+        p(r, 5, handle);
         i += 1;
     }
     i = 0;
@@ -356,7 +381,9 @@ pub fn start(
         style[30u16] = 2570;
         style[31u16] = 13578;
         p(q, 12, g(ctx.materials, 1));
-        p(r, 0, quad_pool::allocate(quads, lines, q));
+        let handle = quad_pool::allocate_from(quads, lines, q, cursor);
+        cursor = handle.lo_bits();
+        p(r, 0, handle);
         i += 1;
     }
     project(state, input.target, input.frame, ctx, quads, lines)
