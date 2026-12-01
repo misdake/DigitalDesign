@@ -6,6 +6,8 @@ mod gpu_window;
 use boot_resources::*;
 use gpu_api::*;
 use gpu_window::gpu_window_asset_read;
+mod live_pose;
+mod render_settings;
 
 const POSE_ROW: u16 = 26;
 
@@ -55,17 +57,22 @@ impl RaceProps {
         material.set_unlit(true);
         let world_ptr = world.ptr();
         let material_ptr = material.ptr();
-        let state = RenderState::new(
+        let mut state = RenderState::new(
             RenderStateDesc::opaque(Lighting::ambient(fix32::one()))
                 .with_depth(DepthFunc::LessEqual, true)
                 .with_filter(TextureFilter::Trilinear),
         );
+        state.set_lod_bias(render_settings::SCENE_LOD_BIAS);
         let mut recorder = part.record();
-        recorder.share_state();
+        if PROP_ATLAS_GRID != 0 {
+            recorder.share_state();
+        }
         recorder.set_state(state.ptr());
-        let mut view = TextureView::from_native(race_prop_atlas(), TextureAddressMode::ClampToEdge);
+        let mut texture = 0u16;
+        let mut view = TextureView::from_native(race_prop_texture(texture), TextureAddressMode::ClampToEdge);
         view.set_atlas_grid(PROP_ATLAS_GRID);
-        let draws = PROP_RING_DRAWS.as_array();
+        let entry: Buf<u16, 4> = Buf::new([0; 4]);
+        let draw = entry.as_array();
         let mut prop = 0u16;
         while prop < RACE_PROP_COUNT {
             if !gpu_window_asset_read(
@@ -81,9 +88,17 @@ impl RaceProps {
             let mut at = pose[24u16];
             let end = at + pose[25u16] * 4;
             while at < end {
-                let mesh = Mesh::from_native(PROP_MESH.subset(draws[at], draws[at + 1]));
-                let rg = draws[at + 2];
-                let b = draws[at + 3];
+                if !gpu_window_asset_read(draw, PROP_RING_DRAWS.first_sector, at, 4) {
+                    halt(0x7e26);
+                }
+                let mesh = Mesh::from_native(PROP_MESH.subset(draw[0u16], draw[1u16]));
+                let rg = draw[2u16];
+                let b = draw[3u16];
+                let next = b >> 8;
+                if next != texture {
+                    texture = next;
+                    view = TextureView::from_native(race_prop_texture(texture), TextureAddressMode::ClampToEdge);
+                }
                 material_ptr.set_uniform_color(Rgba8 {
                     r: rg as u8,
                     g: (rg >> 8) as u8,
@@ -96,7 +111,11 @@ impl RaceProps {
             prop += 1;
         }
         offsets[RACE_PROP_COUNT] = recorder.mark_slice();
-        recorder.finish_with_shared_setup();
+        if PROP_ATLAS_GRID != 0 {
+            recorder.finish_with_shared_setup();
+        } else {
+            recorder.finish();
+        }
         if offsets[RACE_PROP_COUNT] > PROP_COMMAND_SECTORS * 32 {
             halt(0x7e21);
         }
@@ -112,8 +131,17 @@ impl RaceProps {
         let mut first = 0u16;
         let mut count = RACE_PROP_COUNT;
         if segment < RING_SEGMENT_COUNT {
-            first = PROP_RING_SPANS[segment * 2];
-            count = PROP_RING_SPANS[segment * 2 + 1];
+            let span: Buf<u16, 2> = Buf::new([0; 2]);
+            if !gpu_window_asset_read(
+                span.as_array(),
+                PROP_RING_ROUTE.first_sector,
+                segment * 2,
+                2,
+            ) {
+                halt(0x7e25);
+            }
+            first = span[0u16];
+            count = span[1u16];
         }
         if first == self.first && count == self.count {
             return;
@@ -139,15 +167,6 @@ impl RaceProps {
 
     pub fn segment_count(&self) -> u16 {
         self.segments
-    }
-
-    pub fn link(&self, cb: &mut CommandBuffer) {
-        if self.segments != 0 {
-            cb.link_prepared_range_with_state(self.part, self.commands[0u16], self.commands[1u16]);
-        }
-        if self.segments == 2 {
-            cb.link_prepared_range(self.part, 0, self.commands[2u16]);
-        }
     }
 
     pub fn pending(&self, frame: u16) -> bool {
@@ -179,6 +198,84 @@ impl RaceProps {
             i += 1;
         }
     }
+}
+
+pub fn link(props: &RaceProps, cb: &mut CommandBuffer) {
+    if props.segments != 0 {
+        if PROP_ATLAS_GRID != 0 {
+            cb.link_prepared_range_with_state(props.part, props.commands[0u16], props.commands[1u16]);
+        } else {
+            cb.link_prepared_range(props.part, props.commands[0u16], props.commands[1u16]);
+        }
+    }
+    if props.segments == 2 {
+        cb.link_prepared_range(props.part, 0, props.commands[2u16]);
+    }
+}
+
+// Dirty bits are keyed by the world object ID, independent of ring order.
+// The caller has retired its previous submission before editing this CB.
+pub fn apply_live(
+    props: &RaceProps,
+    gpu: &mut Gpu,
+    world_page: u16,
+    mut dirty: Array<u16>,
+    lifetimes: Array<u16>,
+    initial: bool,
+) -> u16 {
+    let colliders = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+    let packed: Buf<u16, 24> = Buf::new([0; 24]);
+    let mut words = packed.as_array();
+    let pose: Buf<u16, 24> = Buf::new([0; 24]);
+    let resident: Buf<u16, 24> = Buf::new([0; 24]);
+    let worlds: Buf<u16, 8> = Buf::new([0; 8]);
+    let offsets = unsafe { props.offsets.as_u16_array() };
+    let mut updates = 0u16;
+    let mut slot = 0u16;
+    while slot < RACE_PROP_COUNT {
+        let object = PROP_OBJECT_IDS[slot];
+        let bit = 1u16 << (object & 15);
+        if initial || dirty[object >> 4] & bit != 0 {
+            let saved = read_dseg_page(3);
+            unsafe { write_dseg_page(3, world_page) };
+            let first = object * 60;
+            let mut i = 0u16;
+            while i < 6 {
+                words[i] = colliders[first + 2 + i];
+                i += 1;
+            }
+            let basis = if colliders[first + 58] != 0 { 26 } else { 8 };
+            let visible = lifetimes[object * 8 + 7] & 129 == 1;
+            while i < 24 {
+                words[i] = if visible { colliders[first + basis + i - 6] } else { 0 };
+                i += 1;
+            }
+            unsafe { write_dseg_page(3, saved) };
+            live_pose::world_words(pose.as_array(), words, 6, 0);
+            let count = find_worlds(offsets[slot], offsets[slot + 1], worlds.as_array());
+            let old = resident.as_array();
+            let next = pose.as_array();
+            let mut changed = false;
+            i = 0;
+            while i < count {
+                let memory = unsafe { GpuMemory::from_sectors(worlds[i], 1) };
+                unsafe { memory.read_words(0, old, 24) };
+                let mut word = 0u16;
+                while word < 24 && old[word] == next[word] {
+                    word += 1;
+                }
+                if word != 24 {
+                    unsafe { gpu.write_resident_world_position(memory, next) };
+                    changed = true;
+                }
+                i += 1;
+            }
+            updates += changed as u16;
+            dirty[object >> 4] &= !bit;
+        }
+        slot += 1;
+    }
+    updates
 }
 
 fn find_worlds(first: u16, end: u16, mut worlds: Array<u16>) -> u16 {

@@ -35,18 +35,21 @@ def replay(value):
                        for v in position + basis)):
             raise ValueError('invalid reference camera sample')
         sequence, timestamp = seq, time
-        # ChaseCamera publishes integer /8 positions before converting BSM units.
-        eye = [(component >> 3)/128 for component in position]
-        forward = [component/4096 for component in basis[6:9]]
-        up = [component/4096 for component in basis[3:6]]
-        unit(forward)
-        if math.hypot(up[1]*forward[2] - up[2]*forward[1],
-                      up[2]*forward[0] - up[0]*forward[2],
-                      up[0]*forward[1] - up[1]*forward[0]) < 1e-8:
-            raise ValueError('degenerate reference camera basis')
-        views.append(dict(eye=eye, target=[p+d for p, d in zip(eye, forward)],
-                          up=up, label=f'replay-{seq}'))
+        views.append(recording_view(position, basis, f'replay-{seq}'))
     return views, fps, duration
+
+
+def recording_view(position, basis, label):
+    # ChaseCamera publishes integer /8 positions before converting BSM units.
+    eye = [(component >> 3)/128 for component in position]
+    forward = [component/4096 for component in basis[6:9]]
+    up = [component/4096 for component in basis[3:6]]
+    unit(forward)
+    if math.hypot(up[1]*forward[2] - up[2]*forward[1],
+                  up[2]*forward[0] - up[0]*forward[2],
+                  up[0]*forward[1] - up[1]*forward[0]) < 1e-8:
+        raise ValueError('degenerate reference camera basis')
+    return dict(eye=eye, target=[p+d for p, d in zip(eye, forward)], up=up, label=label)
 
 
 def vector(value):

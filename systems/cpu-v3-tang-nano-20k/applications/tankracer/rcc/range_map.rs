@@ -1,6 +1,5 @@
 //! Bounded offline visibility plans over immutable opaque and cutout commands.
 use crate::dsl_rt::*;
-use crate::rcc_std::heap::{init_heap, swap_heap};
 mod boot_resources;
 mod gpu_api;
 mod gpu_board;
@@ -16,17 +15,25 @@ use gpu_window::gpu_window_asset_read;
 use playback::Playback;
 use world::{DrawSpan, World};
 
+// The page takes three bits. Units can also store the command boundary
+// before their third draw in the same word.
+const PAGE_MASK: u16 = 7;
+const FIRST_DRAW_END_MASK: u16 = 4095;
+const DEPTH_MASK_SHIFT: u16 = 12;
+
 pub struct RangeMap {
     pool: PreparedPool,
     parts: Buf<PreparedDrawsPtr, 8>,
     offsets: Ptr,
-    headings: Buf<u16, 32>,
-    plan: Buf<u16, 64>,
+    headings: Array<u16>,
+    plan: Array<u16>,
     scratch: Ptr,
+    prior_mask: Ptr,
     selection_valid: bool,
     seed: Buf<u16, 4>,
     cell: u16,
     root: u16,
+    root_draw: u16,
 }
 
 impl RangeMap {
@@ -37,32 +44,37 @@ impl RangeMap {
             offsets = malloc(RANGE_UNITS * 5);
         }
         let mut pool = PreparedPool::new(GpuMemory::from_buffer(prepared_map::OPAQUE_STORAGE));
-        let first = pool.allocate(8192, 65408);
+        let first = pool.allocate(8192, map_range_push_bytes(0));
         let mut result = Self {
             pool,
             parts: Buf::new([first; 8]),
             offsets,
             scratch: Ptr::from_addr(0),
+            prior_mask: Ptr::from_addr(0),
             selection_valid: false,
-            headings: Buf::new([0; 32]),
-            plan: Buf::new([0; 64]),
+            headings: unsafe { malloc(32).as_u16_array() },
+            plan: unsafe { malloc(64).as_u16_array() },
             seed: Buf::new([0; 4]),
             cell: 65535,
             root: 65535,
+            root_draw: 65535,
         };
         if RANGE_HYBRID != 0 {
-            let mut words = RANGE_UNITS * 2;
-            if MAP_PVS_UNITS != 0 {
-                words += OPAQUE_MASK_WORDS;
-            }
-            result.scratch = map_stage::ranges_scratch();
+            // World has finished reading groups when RangeMap starts planning.
+            result.scratch = map_stage::groups_scratch();
             if result.scratch.addr() == 0 {
-                result.scratch = malloc(words);
+                result.scratch = malloc(RANGE_RUN_WORDS);
+            }
+            if MAP_PVS_UNITS != 0 {
+                result.prior_mask = map_stage::ranges_scratch();
+                if result.prior_mask.addr() == 0 {
+                    result.prior_mask = malloc(OPAQUE_MASK_WORDS);
+                }
             }
         }
         let mut page: u16 = 1;
         while page < RANGE_PAGES as u16 {
-            result.parts[page] = result.pool.allocate(8192, 65408);
+            result.parts[page] = result.pool.allocate(8192, map_range_push_bytes(page));
             page += 1;
         }
         let mut offsets = unsafe { result.offsets.as_u16_array() };
@@ -119,6 +131,8 @@ impl RangeMap {
                     drop(mesh);
                     if i == 0 {
                         offsets[unit * 5 + 2] = part.mark_slice();
+                    } else if MAP_TRIM_RANGE_DEPTHS != 0 && i == 1 && count == 3 {
+                        offsets[unit * 5 + 3] |= part.mark_slice() << 3;
                     }
                     draw += 1;
                     i += 1;
@@ -145,7 +159,7 @@ impl RangeMap {
             }
             let row = entry[0u16];
             if !gpu_window_asset_read(
-                self.headings.as_array(),
+                self.headings,
                 MAP_RANGE_PLANS.first_sector + RANGE_HEADING_FIRST + (row >> 1),
                 (row & 1) << 5,
                 32,
@@ -172,7 +186,7 @@ impl RangeMap {
             offset = (root & 1) << 5;
         }
         if !gpu_window_asset_read(
-            self.plan.as_array(),
+            self.plan,
             MAP_RANGE_PLANS.first_sector + RANGE_PLAN_FIRST + sector,
             offset,
             RANGE_PLAN_WORDS,
@@ -203,11 +217,15 @@ impl RangeMap {
 
     // Selection rounds up to marked units. Only overflow merges holes; page
     // boundaries are mandatory cuts, and the CPU never records a cutout tail.
-    pub fn select(&mut self, mut mask: Array<u16>) -> bool {
+    pub fn select(&mut self, mut mask: Array<u16>, world: &World) -> bool {
+        if world.refine_range_depths {
+            let camera = world.camera();
+            let view = camera.view();
+            self.refine_depths(mask, view.row2);
+        }
         if MAP_PVS_UNITS != 0 {
             // Compare the input before split expansion and seed extraction.
-            let prior = self.scratch.add((RANGE_UNITS * 2) as i16);
-            let mut prior = unsafe { prior.as_u16_array() };
+            let mut prior = unsafe { self.prior_mask.as_u16_array() };
             let mut word: u16 = 0;
             if self.selection_valid {
                 while word < OPAQUE_MASK_WORDS && prior[word] == mask[word] {
@@ -264,18 +282,14 @@ impl RangeMap {
                 self.seed[1u16] = 0;
                 self.seed[2u16] = 0;
                 self.seed[3u16] = 0;
-            } else if !gpu_window_asset_read(
-                self.seed.as_array(),
-                MAP_RANGE_DRAWS.first_sector,
-                offsets[seed * 5 + 4] * 4,
-                4,
-            ) {
-                halt(0x7b57);
+                self.root_draw = 65535;
+            } else {
+                self.load_seed(offsets[seed * 5 + 4]);
             }
             self.root = seed;
         }
         self.plan[1u16] = seed;
-        if seed != 65535 && offsets[seed * 5 + 2] == offsets[seed * 5 + 1] {
+        if seed != 65535 && draw_boundary(offsets, seed, 1) == offsets[seed * 5 + 1] {
             mask[seed >> 4] &= !(1u16 << (seed & 15));
         }
         let mut count: u16 = 0;
@@ -287,10 +301,10 @@ impl RangeMap {
                 unit += 1;
             } else {
                 let first = unit;
-                let page = offsets[unit * 5 + 3];
+                let page = offsets[unit * 5 + 3] & PAGE_MASK;
                 unit += 1;
                 while unit < RANGE_UNITS
-                    && offsets[unit * 5 + 3] == page
+                    && (offsets[unit * 5 + 3] & PAGE_MASK) == page
                     && mask[unit >> 4] & (1u16 << (unit & 15)) != 0
                 {
                     unit += 1;
@@ -318,7 +332,7 @@ impl RangeMap {
             let before = raw[i * 2 - 1] - 1;
             let after = raw[i * 2];
             let mut cost: u16 = 65535;
-            if offsets[before * 5 + 3] == offsets[after * 5 + 3] {
+            if (offsets[before * 5 + 3] & PAGE_MASK) == (offsets[after * 5 + 3] & PAGE_MASK) {
                 cost = offsets[after * 5] - offsets[before * 5 + 1];
             }
             let mut at: u16 = 0;
@@ -362,6 +376,38 @@ impl RangeMap {
         true
     }
 
+    fn refine_depths(&mut self, mut mask: Array<u16>, row: Vec4) {
+        let mut offsets = unsafe { self.offsets.as_u16_array() };
+        let saved = read_dseg_page(3);
+        let mut mapped = saved;
+        let mut word = 0u16;
+        while word < OPAQUE_MASK_WORDS {
+            let mut candidates = mask[word];
+            let mut admitted = 0u16;
+            let mut lane = 0u16;
+            while candidates != 0 {
+                if candidates & 1 != 0 {
+                    let unit = word * 16 + lane;
+                    let visible = world::range_depth_mask(unit, &row, &mut mapped);
+                    let at = unit * 5 + 2;
+                    // The first draw's end fits in 12 bits. Save the three
+                    // distinct draw decisions for link resolution in this View.
+                    offsets[at] = (offsets[at] & FIRST_DRAW_END_MASK) | (visible << DEPTH_MASK_SHIFT);
+                    if visible != 0 {
+                        admitted |= 1u16 << lane;
+                    }
+                }
+                candidates >>= 1;
+                lane += 1;
+            }
+            mask[word] = admitted;
+            word += 1;
+        }
+        if mapped != saved {
+            unsafe { write_dseg_page(3, saved) };
+        }
+    }
+
     fn store_range(&mut self, index: u16, first: u16, end: u16) {
         if RANGE_PACKED != 0 {
             self.plan[2 + index] = first | (end << 8);
@@ -381,31 +427,120 @@ impl RangeMap {
         }
     }
 
-    // Two header words followed by up to 29 ranges. A Prepared page owns
-    // at most 2048 commands, so the start and page fit in one word.
-    pub fn resolve_links(&self, mut links: Array<u16>) {
-        let offsets = unsafe { self.offsets.as_u16_array() };
-        let mut count = 0u16;
-        let mut opaque = 0u16;
-        let mut index = 0u16;
-        while index < self.plan[0u16] {
-            let first = self.range_first(index);
-            let last = self.range_end(index) - 1;
-            let page = offsets[first * 5 + 3];
-            let mut start = offsets[first * 5];
-            if first == self.plan[1u16] {
-                start = offsets[first * 5 + 2];
+    fn load_seed(&mut self, draw: u16) {
+        if draw != self.root_draw {
+            if !gpu_window_asset_read(self.seed.as_array(), MAP_RANGE_DRAWS.first_sector, draw * 4, 4) {
+                halt(0x7b57);
             }
-            let stop = offsets[last * 5 + 1];
-            if start < stop {
-                links[2 + count * 2] = (page << 12) | start;
-                links[3 + count * 2] = stop;
-                count += 1;
-                if MAP_RANGE_PAGE_KIND[page] == 0 {
-                    opaque += 1;
+            self.root_draw = draw;
+        }
+    }
+
+    // Two header words followed by the selected ranges. A Prepared page owns
+    // at most 2048 commands, so the start and page fit in one word.
+    pub fn resolve_links(&mut self, mut links: Array<u16>, world: &World, limit: u16) {
+        let offsets = unsafe { self.offsets.as_u16_array() };
+        let camera = world.camera();
+        let view = camera.view();
+        let row = view.row2;
+        let saved = read_dseg_page(3);
+        let mut mapped = saved;
+        let seed = self.plan[1u16];
+        let mut seed_slot = 0u16;
+        if seed != 65535 {
+            if world.refine_range_depths {
+                let mask = range_depth_mask(offsets, seed, world, &row, &mut mapped);
+                if mask & 1 == 0 {
+                    seed_slot = if mask & 2 != 0 { 1 } else if mask & 4 != 0 { 2 } else { 0 };
                 }
             }
+            self.load_seed(offsets[seed * 5 + 4] + seed_slot);
+        }
+        let mut count = 0u16;
+        let mut opaque = 0u16;
+        let mut cutout_count = 0u16;
+        let mut spare = limit - self.plan[0u16];
+        // Cutouts receive available splits first. Their resolved ranges occupy
+        // selection scratch until the opaque ranges have been written.
+        let mut output = links;
+        let mut cutouts_first = world.refine_range_depths;
+        let mut index = 0u16;
+        if cutouts_first {
+            output = unsafe { self.scratch.as_u16_array() };
+        }
+        while index < self.plan[0u16] || cutouts_first {
+            if index == self.plan[0u16] {
+                cutout_count = count;
+                count = 0;
+                index = 0;
+                output = links;
+                cutouts_first = false;
+                continue;
+            }
+            let first = self.range_first(index);
+            let last = self.range_end(index) - 1;
+            let page = offsets[first * 5 + 3] & PAGE_MASK;
+            let cutout = MAP_RANGE_PAGE_KIND[page] != 0;
             index += 1;
+            if world.refine_range_depths
+                && ((cutout && !cutouts_first) || (!cutout && cutouts_first))
+            {
+                continue;
+            }
+            let start_slot = if first == seed { seed_slot + 1 } else { 0 };
+            let mut start = draw_boundary(offsets, first, start_slot);
+            let mut stop = draw_boundary(offsets, last, 3);
+            if world.refine_range_depths {
+                start = 0;
+                stop = 0;
+                let mut unit = first;
+                while unit <= last {
+                    let mut slot = if unit == first { start_slot } else { 0 };
+                    let mut mask = range_depth_mask(offsets, unit, world, &row, &mut mapped) >> slot;
+                    while mask != 0 {
+                        if mask & 1 != 0 {
+                            let next = draw_boundary(offsets, unit, slot);
+                            if start == stop {
+                                start = next;
+                            } else if next != stop && spare != 0 {
+                                // Use the remaining list entries to omit gaps inside the range.
+                                output[2 + count * 2] = (page << 12) | start;
+                                output[3 + count * 2] = stop;
+                                count += 1;
+                                spare -= 1;
+                                start = next;
+                            }
+                            stop = draw_boundary(offsets, unit, slot + 1);
+                        }
+                        mask >>= 1;
+                        slot += 1;
+                    }
+                    unit += 1;
+                }
+            }
+            if start < stop {
+                output[2 + count * 2] = (page << 12) | start;
+                output[3 + count * 2] = stop;
+                count += 1;
+                if !cutout {
+                    opaque += 1;
+                }
+            } else {
+                spare += 1;
+            }
+        }
+        if world.refine_range_depths {
+            opaque = count;
+            let cutouts = unsafe { self.scratch.as_u16_array() };
+            let mut i = 0u16;
+            while i < cutout_count * 2 {
+                links[2 + opaque * 2 + i] = cutouts[2 + i];
+                i += 1;
+            }
+            count += cutout_count;
+        }
+        if mapped != saved {
+            unsafe { write_dseg_page(3, saved) };
         }
         links[0u16] = count;
         links[1u16] = opaque;
@@ -447,15 +582,15 @@ impl RangeMap {
         while i < count {
             let first = self.range_first(i);
             let end = self.range_end(i);
-            let page = offsets[first * 5 + 3];
+            let page = offsets[first * 5 + 3] & PAGE_MASK;
             let mut start = offsets[first * 5];
             if first == self.plan[1u16] {
-                start = offsets[first * 5 + 2];
+                start = draw_boundary(offsets, first, 1);
             }
             if RANGE_SHARED_CUTOUT != 0 && MAP_RANGE_PAGE_GROUP[page] != group {
                 self.record_group_seed(world, commands, offsets[first * 5 + 4]);
                 group = MAP_RANGE_PAGE_GROUP[page];
-                start = offsets[first * 5 + 2];
+                start = draw_boundary(offsets, first, 1);
             }
             let stop = offsets[(end - 1) * 5 + 1];
             if start < stop {
@@ -485,7 +620,7 @@ impl RangeMap {
         if seed == 65535 || RANGE_SHARED_CUTOUT == 0 {
             return 65535;
         }
-        MAP_RANGE_PAGE_GROUP[offsets[seed * 5 + 3]]
+        MAP_RANGE_PAGE_GROUP[offsets[seed * 5 + 3] & PAGE_MASK]
     }
 
     fn shared_segment_count(&self, count: u16) -> u16 {
@@ -497,10 +632,10 @@ impl RangeMap {
         while i < count {
             let first = self.range_first(i);
             let end = self.range_end(i);
-            let next_group = MAP_RANGE_PAGE_GROUP[offsets[first * 5 + 3]];
+            let next_group = MAP_RANGE_PAGE_GROUP[offsets[first * 5 + 3] & PAGE_MASK];
             let mut start = offsets[first * 5];
             if first == self.plan[1u16] || group != next_group {
-                start = offsets[first * 5 + 2];
+                start = draw_boundary(offsets, first, 1);
             }
             if group != next_group {
                 pending_draw = true;
@@ -535,142 +670,30 @@ impl RangeMap {
     }
 }
 
-pub struct Renderer {
-    gpu: Gpu,
-    color_a: ColorBuffer,
-    color_b: ColorBuffer,
-    depth: DepthBuffer,
-    display: Display,
-    previous: u16,
-    world: World,
-    atlas: RangeMap,
-    active: bool,
-    odd: bool,
-    completed: ColorBufferPtr,
-    body_mesh: Mesh,
-    body_material: Material,
-    body_transform: Transform,
+#[inline]
+fn range_depth_mask(offsets: Array<u16>, unit: u16, world: &World, row: &Vec4, mapped: &mut u16) -> u16 {
+    if world.prepared_unit_candidate(unit) {
+        return offsets[unit * 5 + 2] >> DEPTH_MASK_SHIFT;
+    }
+    // A merged range can cover units outside the original PVS candidates.
+    world::range_depth_mask(unit, row, mapped)
 }
 
-static RENDER_HEAP: Buf<u16, 6> = Buf::new([0; 6]);
-
-fn enter_render_heap() -> u16 {
-    let saved = map_stage::borrow_scratch();
-    swap_heap(RENDER_HEAP.as_array());
-    saved
-}
-
-fn leave_render_heap(saved: u16) {
-    swap_heap(RENDER_HEAP.as_array());
-    map_stage::release_scratch(saved);
-}
-
-impl Renderer {
-    pub fn new(arena_bytes: u16) -> Self {
-        let first = RENDER_HEAP[1u16] == 0;
-        let saved = enter_render_heap();
-        if first {
-            init_heap(map_stage::HEAP_BASE, map_stage::HEAP_WORDS);
-        }
-        let mut config = board_gpu_config();
-        config.object_arena_bytes = arena_bytes;
-        let gpu = Gpu::init(config);
-        let color_a = board_color_a();
-        let color_b = board_color_b();
-        let depth = board_depth();
-        let display = Display::open();
-        let previous = display.frame_index();
-        let mut world = World::new();
-        let atlas = RangeMap::new(&mut world);
-        let completed = color_b.ptr();
-        let renderer = Self {
-            gpu,
-            color_a,
-            color_b,
-            depth,
-            display,
-            previous,
-            world,
-            atlas,
-            active: false,
-            odd: false,
-            completed,
-            body_mesh: Mesh::from_native(MAP_LIVE_BODY),
-            body_material: Material::new(MaterialDesc::diffuse(Rgba8::white()).with_unlit(true)),
-            body_transform: Transform::new(Pose::identity()),
-        };
-        leave_render_heap(saved);
-        renderer
+fn draw_boundary(offsets: Array<u16>, unit: u16, slot: u16) -> u16 {
+    let at = unit * 5;
+    if slot == 0 {
+        return offsets[at];
     }
-
-    pub fn draw(&mut self, frame: u16, basis: Array<u16>, motion: Array<u16>) {
-        let saved = enter_render_heap();
-        self.present_pending();
-        if RANGE_HYBRID != 0 {
-            self.atlas.select(self.world.select_prepared_frame(frame));
-        } else {
-            self.atlas.load(self.world.range_key(frame));
-        }
-        let mut back = self.color_b.ptr();
-        if self.odd {
-            back = self.color_a.ptr();
-        }
-        let mut commands = self.gpu.command_buffer();
-        self.atlas
-            .record(&mut self.world, &mut commands, back, self.depth.ptr());
-        if MAP_LIVE_BODY_ENABLED {
-            let mut body =
-                commands.pass(back, self.depth.ptr(), ColorLoad::load(), DepthLoad::load());
-            body.set_camera(self.world.camera());
-            body.set_state(self.world.body_state());
-            let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-            let matrix = Mat3x4 {
-                row0: body_row(basis, motion, scale, 0),
-                row1: body_row(basis, motion, scale, 2),
-                row2: body_row(basis, motion, scale, 4),
-            };
-            let normal = self.body_transform.normal();
-            self.body_transform.set_matrices(matrix, normal);
-            body.draw_colored(
-                self.body_transform.ptr(),
-                self.body_mesh.ptr(),
-                self.body_material.ptr(),
-            );
-        }
-        let list = commands.finish_list();
-        self.gpu.submit_list(list);
-        self.active = true;
-        self.odd = !self.odd;
-        self.completed = back;
-        leave_render_heap(saved);
+    if slot == 1 {
+        return offsets[at + 2] & FIRST_DRAW_END_MASK;
     }
-
-    fn present_pending(&mut self) {
-        if self.active {
-            self.gpu.wait_list();
-            self.previous =
-                prepared_map::present_frame(&mut self.display, self.previous, self.completed);
-            self.active = false;
+    if slot == 2 {
+        let third = offsets[at + 3] >> 3;
+        if third != 0 {
+            return third;
         }
     }
-
-    pub fn close(mut self) {
-        let saved = enter_render_heap();
-        self.present_pending();
-        drop(self);
-        leave_render_heap(saved);
-    }
-}
-
-fn body_row(basis: Array<u16>, motion: Array<u16>, scale: fix32, at: u16) -> Vec4 {
-    let q12 = fix32::from_words(16, 0);
-    let origin = fix32::from_words(MAP_LIVE_ORIGIN[at], MAP_LIVE_ORIGIN[at + 1]);
-    Vec4 {
-        x: fmul_lo32(fix32::load_words(basis, at), q12),
-        y: fmul_lo32(fix32::load_words(basis, at + 6), q12),
-        z: fmul_lo32(fix32::load_words(basis, at + 12), q12),
-        w: fmul_lo32(fix32::load_words(motion, at + 18), fix32::from_words(64, 0)) * scale - origin,
-    }
+    offsets[at + 1]
 }
 
 pub fn run() {
@@ -689,7 +712,8 @@ pub fn run() {
     loop {
         let frame = playback.next();
         if RANGE_HYBRID != 0 {
-            atlas.select(world.select_prepared_frame(frame));
+            let mask = world.select_prepared_frame(frame);
+            atlas.select(mask, &world);
         } else {
             atlas.load(world.range_key(frame));
         }

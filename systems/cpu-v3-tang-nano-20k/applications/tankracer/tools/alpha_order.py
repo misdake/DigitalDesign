@@ -6,6 +6,29 @@ YAW_SECTORS = 16
 PITCH_DEGREES = (-60, -30, -10, -1, 0, 1, 10, 30, 60)
 
 
+def pack_bounds(points, billboard=0):
+    center = tuple(sum(axis) / 3 for axis in zip(*points, strict=True))
+    radius = max(math.dist(point, center) for point in points)
+    return struct.pack('<3i2H', *(round(v * 65536) for v in center),
+                       math.ceil(radius * 256), math.ceil(billboard * 256))
+
+
+def triangle_bounds(scene, origin, scale):
+    """Keep the original alpha faces even when the Prepared mesh is retiled."""
+    packed = bytearray()
+    for group in scene['groups']:
+        if not scene['materials'][group['material']].get('blend'):
+            continue
+        vertices = group['vertices']
+        for face in group['triangles']:
+            points = [tuple((v - o) * scale for v, o in zip(vertices[i][:3], origin, strict=True))
+                      for i in face]
+            # Source billboard vertices are x, y, z, offset, u, v.
+            billboard = max(abs(vertices[i][3]) * scale for i in face) if group.get('billboard') else 0
+            packed.extend(pack_bounds(points, billboard))
+    return packed
+
+
 def build(packed, opaque_count):
     total = len(packed)//11
     count = total-opaque_count

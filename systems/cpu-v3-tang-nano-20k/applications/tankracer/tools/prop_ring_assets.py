@@ -5,6 +5,7 @@ import math
 import struct
 import zipfile
 
+from dynamic_assets import native_directory, native_payload
 from route_ring import SEGMENT_WORDS, covering_span, distance_squared, native_fixed, split_span
 
 
@@ -54,7 +55,73 @@ def selection(props, directory, origin, scale, corridor):
     return props, spans
 
 
-def build(assets, path, directory, route, origin, scale, scene_sha256):
+def restore_uvs(mesh, at, source, original):
+    if (mesh[at:at + 2] != source[original:original + 2]
+            or mesh[at + 3:at + 32] != source[original + 3:original + 32]):
+        raise ValueError('prop meshlet layout differs from the authored batch')
+    count, triangles, _, index = struct.unpack_from('<4B', mesh, at)
+    at += 128
+    original += 128
+    indices = (index & 127) * 8
+    end = indices + (triangles + 2) // 3 * 8
+    if mesh[at + indices:at + end] != source[original + indices:original + end]:
+        raise ValueError('prop triangle order differs from the authored batch')
+    for vertex in range(count & 127):
+        dst, src = at + vertex * 12, original + vertex * 12
+        if mesh[dst:dst + 8] != source[src:src + 8]:
+            raise ValueError('prop vertex geometry or color differs from the authored batch')
+        mesh[dst + 8:dst + 12] = source[src + 8:src + 12]
+
+
+def link_native_materials(assets, path, props, mesh):
+    scene_path = path.with_name('dynamic-scene.zip')
+    roles_path = path.with_name('live-models.json')
+    assets.sources.update((scene_path, roles_path))
+    roles = json.loads(roles_path.read_bytes())
+    mesh_offsets = dict(props['mesh_relocations'])
+    slots = {}
+    bindings = []
+    texture_bytes = 0
+    with zipfile.ZipFile(scene_path) as package:
+        scene = json.loads(package.read('native.json'))
+        if (scene['format'], scene['scope'], scene['info']['source_sha256'], scene['render_scale']) != (
+                'tankracer.native-scene.v1', 'scene', roles['source_sha256'], props['scale']):
+            raise ValueError('prop material source does not match the native scene')
+        resources = native_directory(scene)
+        models = list(struct.iter_unpack('<5H', native_payload(package, resources['DYN_MODELS'])))
+        draws = list(struct.iter_unpack('<8H', native_payload(package, resources['DYN_DRAWS'])))
+        geometry = resources['DYN_MESH']
+        source = native_payload(package, geometry)
+        offsets = dict(geometry['sector_pointers'])
+        for model, batches in enumerate(props['models']):
+            shape, = {prop['shape'] for prop in props['props'] if prop['model'] == model}
+            model_id = roles['prop_models'][shape]
+            first, count, mask, _, _ = models[model_id]
+            if (count, mask) != (len(batches), 1):
+                raise ValueError(f'{shape} does not have the authored opaque draw ranges')
+            for (meshlet, span, material), draw in zip(batches, draws[first:first + count], strict=True):
+                original, size, texture, rg, ba, phase, _, _ = draw
+                _, r, g, b, a = props['materials'][material]
+                if (span, r | g << 8, b | a << 8, 0) != (size, rg, ba, phase) or not texture:
+                    raise ValueError(f'{shape} does not have the authored opaque material')
+                for i in range(span):
+                    dst = mesh_offsets[(meshlet + i) * 4]
+                    src = offsets[geometry['directory_offset'] + (original + i) * 4]
+                    restore_uvs(mesh, dst, source, src)
+                symbol = scene['textures'][texture - 1]
+                if symbol not in slots:
+                    desc = resources[symbol]
+                    if desc['pixel_format'] != 'Rgb565' or not desc['mipmaps']:
+                        raise ValueError(f'{shape} requires the authored RGB565 mip chain')
+                    index = slots[symbol] = len(slots)
+                    data = native_payload(package, desc)
+                    assets.texture(f'PROP_TEXTURE_{index}', data, desc['size'], 'Rgb565', mipmaps=True)
+                    texture_bytes += len(data)
+                bindings.append(slots[symbol])
+    return list(slots), bindings, texture_bytes
+
+
+def build(assets, path, directory, route, origin, scale, scene_sha256, native_materials=False):
     with zipfile.ZipFile(path) as archive:
         source = json.loads(archive.read('props.json'))
         if (source['format'], source['scene'], source['scale']) != (
@@ -68,12 +135,27 @@ def build(assets, path, directory, route, origin, scale, scene_sha256):
         if not 0 < len(props) < 256 or len({p['id'] for p in props}) != len(props):
             raise ValueError('invalid prop identities or ring size')
         meshlets = source['meshlets']
-        assets.mesh('PROP_MESH', archive.read('mesh.bin'), 0, meshlets, source['mesh_relocations'])
+        mesh = bytearray(archive.read('mesh.bin'))
         atlas, = source['textures']
         grid = atlas['grid_log2']
         if not 1 <= grid <= 3 or len(atlas['regions']) < 2:
             raise ValueError('prop ring requires a single clamped RGB565 atlas')
-        assets.texture('PROP_ATLAS', archive.read(atlas['file']), atlas['size'], 'Rgb565', mipmaps=True)
+        atlas_info = dict(size=atlas['size'], grid_log2=grid, sources=len(atlas['regions']))
+        if native_materials:
+            textures, bindings, texture_bytes = link_native_materials(assets, path, source, mesh)
+            names = [f'PROP_TEXTURE_{index}' for index in range(len(textures))]
+            atlas_info = None
+            grid = 0
+        else:
+            atlas_bytes = archive.read(atlas['file'])
+            textures, names = ['PROP_ATLAS'], ['PROP_ATLAS']
+            bindings = [0] * sum(map(len, source['models']))
+            texture_bytes = len(atlas_bytes)
+        assets.mesh('PROP_MESH', bytes(mesh), 0, meshlets, source['mesh_relocations'])
+        if not native_materials:
+            assets.texture('PROP_ATLAS', atlas_bytes, atlas['size'], 'Rgb565', mipmaps=True)
+    if not 0 < len(names) <= 256:
+        raise ValueError('prop texture slots must fit the draw record')
     draws = []
     model_ranges = []
     materials = source['materials']
@@ -85,7 +167,8 @@ def build(assets, path, directory, route, origin, scale, scene_sha256):
             texture, r, g, b, a = materials[material]
             if texture != 1 or a != 255 or any(not 0 <= c <= 255 for c in (r, g, b)):
                 raise ValueError('every prop draw must use the same opaque atlas')
-            draws.extend((meshlet, count, r | g << 8, b))
+            slot = bindings[len(draws) // 4]
+            draws.extend((meshlet, count, r | g << 8, b | slot << 8))
         if not model:
             raise ValueError('empty prop model')
         model_ranges.append((first, len(model)))
@@ -112,6 +195,9 @@ def build(assets, path, directory, route, origin, scale, scene_sha256):
     # aligned sectors per draw, then verify the actual recorded CB bound.
     push_sectors = world_sectors * 2
     storage = (COMMAND_SECTORS + push_sectors) * 128
+    assets.bytes('PROP_RING_DRAWS', struct.pack(f'<{len(draws)}H', *draws))
+    assets.bytes('PROP_RING_ROUTE', struct.pack(f'<{len(spans) * 2}H',
+                                              *(v for span in spans for v in span)))
     assets.bytes('PROP_RING_POSES', struct.pack(f'<{len(rows)}H', *rows))
     code = f'''mod static_buffer; use static_buffer::StaticBuffer;
 pub const RACE_PROP_COUNT:u16={len(props)};
@@ -124,15 +210,17 @@ pub const PROP_ATLAS_GRID:u16={grid};
 pub const RACE_PROP_STORAGE:StaticBuffer=StaticBuffer::new({storage},128);
 pub fn race_prop_sector()->u16 {{ RACE_PROP_STORAGE.first_sector() }}
 '''
-    for name, words in (('PROP_RING_SPANS', [v for span in spans for v in span]),
-                        ('PROP_RING_DRAWS', draws)):
-        code += f'pub static {name}:Buf<u16,{len(words)}>=Buf::new([{",".join(map(str, words))}]);\n'
-    code += 'pub fn race_prop_atlas()->TextureDesc { PROP_ATLAS }\n'
+    # The archive stores authored entity IDs. World collider rows are zero-based.
+    object_ids = [prop['id'] - 1 for prop in props]
+    code += f'pub static PROP_OBJECT_IDS:Buf<u16,{len(object_ids)}>=Buf::new([{",".join(map(str, object_ids))}]);\n'
+    code += f'static PROP_TEXTURES:Buf<TextureDesc,{len(names)}>=Buf::new([{",".join(names)}]);\n'
+    code += 'pub fn race_prop_texture(slot:u16)->TextureDesc { PROP_TEXTURES[slot] }\n'
     info = dict(source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                origin=origin, scale=scale, props=[p['id'] for p in props], excluded=source['excluded'],
-                spans=spans, maximum_selected=max(count for _, count in spans),
+                origin=origin, scale=scale, props=[p['id'] for p in props], object_rows=object_ids,
+                draw_counts=[model_ranges[p['model']][1] for p in props], excluded=source['excluded'],
+                command_sectors=COMMAND_SECTORS, spans=spans, maximum_selected=max(count for _, count in spans),
                 table_bytes=len(spans) * 4, pose_bytes=len(rows) * 2, prepared_bytes=storage,
-                atlas=dict(size=atlas['size'], grid_log2=grid, sources=len(atlas['regions'])),
+                atlas=atlas_info, textures=textures, texture_bytes=texture_bytes,
                 mock_id=MOCK_PROP_ID, mock_frame=MOCK_FRAME)
     return code, info
 
@@ -146,8 +234,9 @@ pub const PROP_MOCK_FRAME:u16=0;
 pub const PROP_ATLAS_GRID:u16=0;
 pub const PROP_RING_POSES:AssetBytes=MAP_GROUP_DATA;
 pub const PROP_MESH:MeshDesc=TRACK_MESH;
-pub static PROP_RING_SPANS:Buf<u16,1>=Buf::new([0]);
-pub static PROP_RING_DRAWS:Buf<u16,1>=Buf::new([0]);
-pub fn race_prop_atlas()->TextureDesc { halt(0x7e10); }
+pub const PROP_RING_ROUTE:AssetBytes=MAP_GROUP_DATA;
+pub static PROP_OBJECT_IDS:Buf<u16,1>=Buf::new([0]);
+pub const PROP_RING_DRAWS:AssetBytes=MAP_GROUP_DATA;
+pub fn race_prop_texture(slot:u16)->TextureDesc { halt(0x7e10); }
 pub fn race_prop_sector()->u16 { halt(0x7e10); }
 '''

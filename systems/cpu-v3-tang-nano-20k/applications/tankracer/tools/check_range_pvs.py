@@ -8,11 +8,19 @@ import re
 import struct
 import unittest
 
-from range_pvs import cover, order_groups, plan_ranges
+from range_pvs import cover, order_groups, plan_ranges, unit_depth_bounds
 from check_view_pvs import camera, dot, heading, visible
 
 
 class CoverTests(unittest.TestCase):
+    def test_unit_depth_rows_follow_draw_order_and_reuse_authored_spheres(self):
+        first = (65535, 512, 256, 12, 34, 56, 99, 0, 1, 0, 42)
+        second = (8, 6, 4, 51, 50, 49, 9, 1, 1, 0, 17)
+        data = unit_depth_bounds(first + second, [{'ids': [17, 42]}, {'ids': [42]}])
+        rows = list(struct.iter_unpack('<16H', data))
+        self.assertEqual(rows[0], (2, 8, 6, 4, 9, 65535, 512, 256, 99) + (0,) * 7)
+        self.assertEqual(rows[1], (1, 65535, 512, 256, 99) + (0,) * 11)
+
     def test_every_subset_matches_brute_force_weighted_gap_cover(self):
         pages = [0]*4+[1]*4
         weights = [3,11,2,7,5,1,13,4]

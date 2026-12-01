@@ -13,6 +13,23 @@ WORLD_PALETTE_MIN_GROUPS = 8
 WORLD_PALETTE_MAX_KEYS = 64
 
 
+def native_directory(scene):
+    directory = {}
+    for row in scene['resources']:
+        symbol = row['symbol']
+        if not re.fullmatch(r'[A-Z][A-Z0-9_]*', symbol) or symbol in directory:
+            raise ValueError('invalid or duplicate native resource symbol')
+        directory[symbol] = row
+    return directory
+
+
+def native_payload(package, row):
+    data = package.read(row['file'])
+    if len(data) != row['bytes'] or hashlib.sha256(data).hexdigest() != row['sha256']:
+        raise ValueError(f'native payload differs from its manifest for {row["symbol"]}')
+    return data
+
+
 def material_table(name, textures, colored=False):
     entries = ['UnlitMaterial::colored()'] if colored else []
     entries.extend(
@@ -122,17 +139,9 @@ def build(assets, path, camera_data, frame_count, scale):
             raise ValueError('native resources must match the selected camera and scene scale')
         if not 0 < scene['model_count'] < 16384 or not 0 < scene['maximum_frame_instances'] <= 512:
             raise ValueError('native resource directory exceeds runtime capacity')
-        symbols = {}
-        payloads = {}
-        for row in scene['resources']:
-            symbol = row['symbol']
-            if not re.fullmatch(r'[A-Z][A-Z0-9_]*', symbol) or symbol in symbols:
-                raise ValueError('invalid or duplicate native resource symbol')
-            symbols[symbol] = row['kind']
-            data = package.read(row['file'])
-            if len(data) != row['bytes'] or hashlib.sha256(data).hexdigest() != row['sha256']:
-                raise ValueError('native resource payload differs from its manifest')
-            payloads[symbol] = data
+        layouts = native_directory(scene)
+        symbols = {symbol: row['kind'] for symbol, row in layouts.items()}
+        payloads = {symbol: native_payload(package, row) for symbol, row in layouts.items()}
         if symbols.get('DYN_MODELS') != 'bytes' or symbols.get('DYN_DRAWS') != 'bytes':
             raise ValueError('missing native model or draw table')
         blocks, textures = scene['frame_blocks'], scene['textures']
@@ -157,6 +166,7 @@ def build(assets, path, camera_data, frame_count, scale):
                  f'pub const DYN_INSTANCES:u16={instances};\n'
                  f'pub const DYN_MODEL_COUNT:u16={scene["model_count"]};\n')
         extra += f'pub static DYN_FRAME_BLOCKS:Buf<AssetBytes,{len(blocks)}>=Buf::new([' + ','.join(blocks) + ']);\n'
+        extra += LIVE_MATERIALS_DISABLED
         extra += material_table('DYN_MATERIALS', textures, colored=True)
         extra += 'pub fn dynamic_materials()->Array<UnlitMaterial> { DYN_MATERIALS.as_array() }\n'
         if effects:
@@ -176,7 +186,6 @@ def build(assets, path, camera_data, frame_count, scale):
             if (symbols.get('FX_INDEX') != 'bytes' or symbols.get('FX_GROUPS') != 'bytes'
                     or symbols.get('FX_MESH') != 'mesh' or len(payloads['FX_INDEX']) != samples * 4):
                 raise ValueError('invalid native light frame directory')
-            layouts = {r['symbol']: r for r in scene['resources']}
             if len(payloads['FX_GROUPS']) != layouts['FX_MESH']['meshlets'] * 8:
                 raise ValueError('native light groups must correspond to the mesh directory')
             source = tuple(struct.iter_unpack('<4H', payloads['FX_GROUPS']))
@@ -252,6 +261,35 @@ def build(assets, path, camera_data, frame_count, scale):
         return extra, info
 
 
+LIVE_MATERIALS_DISABLED = (
+    'pub const LIVE_MATERIALS:u16=0;\n'
+    'pub const LIVE_PROFILE_MODEL:u16=65535;\n'
+    'pub const LIVE_PROFILE_FACES:u16=0;\n'
+    'pub const LIVE_PROFILE_ROLLS0:u16=65535;\n'
+    'pub const LIVE_PROFILE_ROLLS1:u16=65535;\n'
+    'pub const LIVE_PROFILE_ROLLS_FACES:u16=0;\n'
+    'pub const LIVE_PROFILE_ROLLS_VERTEX_WORDS:u16=0;\n'
+    'pub const LIVE_FIREBALL_TILE_PAIR:u16=65535;\n'
+    'pub const LIVE_SHIELD_SOURCE_FACES:u16=0;\n'
+    'pub const LIVE_PICKUP_STYLE_COUNT:u16=0;\n'
+    'pub const LIVE_PICKUP_LIGHT:u16=0;\n'
+    'pub const LIVE_PROJECTED_LIGHT_FACES:u16=0;\n'
+    'pub const LIVE_ALPHA_WORDS:u16=0;\n'
+    'pub fn live_alpha_parts()->Array<u16> { halt(0x7c1b); }\n'
+    'pub fn live_shield_folded_sector()->u16 {0}\n'
+    'pub fn live_shield_folded_material()->UnlitMaterial {UnlitMaterial::colored()}\n'
+    'pub fn init_live_materials(output:Array<UnlitMaterial>) {}\n'
+    'pub fn live_pickup_light_base()->u16 {0}\n'
+    'pub fn live_blast_quad_base()->u16 {0}\n'
+    'pub const LIVE_SMOKE_DRAWS:AssetBytes=MAP_GROUP_DATA;\n'
+    'pub fn live_sprite_tile_base()->u16 {0}\n'
+    'pub fn live_sprite_page(_index:u16)->u16 {0}\n'
+    'pub fn live_blast_pages(_frame:u16)->u16 {0}\n'
+    'pub fn live_small_blast_meshlet(_frame:u16)->u16 {0}\n'
+    'pub fn live_small_blast_material()->UnlitMaterial {UnlitMaterial::colored()}\n'
+)
+
+
 def disabled(frame_count):
     # Compile-time constants keep the static benchmark's runtime path intact.
     return ('pub const DYNAMIC_ENABLED:u16=0;\npub const DYN_INSTANCES:u16=0;\n'
@@ -262,7 +300,7 @@ def disabled(frame_count):
             'pub const DYN_FRAME_INDEX:AssetBytes=MAP_GROUP_DATA;\n'
             'pub static DYN_FRAME_BLOCKS:Buf<AssetBytes,1>=Buf::new([MAP_CAMERA_DATA]);\n'
             'pub fn dynamic_materials()->Array<UnlitMaterial> { halt(0x7c02); }\n'
-            ) + effects_disabled()
+            ) + LIVE_MATERIALS_DISABLED + effects_disabled()
 
 
 def effects_disabled():

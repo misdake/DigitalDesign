@@ -6,10 +6,15 @@ use crate::dsl_rt::*;
 mod gpu_api;
 use gpu_api::*;
 
+// Compensate for the texture derivative footprint on mipmapped scene materials.
+pub const SCENE_LOD_BIAS: fix32 = fix!(-0.5);
+
 pub const EFFECT_BLEND: BlendMode = BlendMode::SrcOver;
 pub const EFFECT_DEPTH: DepthFunc = DepthFunc::LessEqual;
 pub const EFFECT_DEPTH_WRITE: bool = false;
+pub const EFFECT_NEAR_DEPTH: fix32 = fix!(0.03125);
 pub const SCREEN_FLASH: bool = false;
+pub const VEHICLE_OPACITY: fix32 = fix!(0.6);
 
 // RGB is supplied by the original animated shield state.
 pub const SHIELD_GAIN: fix32 = fix!(2.8);
@@ -28,7 +33,6 @@ pub const PICKUP_TINT_G: fix32 = fix!(1);
 pub const PICKUP_TINT_B: fix32 = fix!(1);
 pub const PICKUP_ALPHA: fix32 = fix!(0.73);
 pub const PICKUP_CAP_OPACITY: bool = false;
-pub const PICKUP_REPEAT: bool = false;
 
 pub const RING_GAIN: fix32 = fix!(1.1);
 pub const RING_WHITE_CORE: fix32 = fix!(0);
@@ -38,7 +42,6 @@ pub const RING_TINT_G: fix32 = fix!(1);
 pub const RING_TINT_B: fix32 = fix!(1);
 pub const RING_ALPHA: fix32 = fix!(1);
 pub const RING_CAP_OPACITY: bool = false;
-pub const RING_REPEAT: bool = false;
 
 // Blue-white outer glow and white core are folded into one RGBA4444 texture.
 // Its low optical strength is carried in material/vertex alpha.
@@ -50,27 +53,21 @@ pub const BOOST_CROSS_OUTER_ALPHA: fix32 = fix!(0.12);
 pub const BOOST_CROSS_CORE_ALPHA: fix32 = fix!(0.4);
 pub const BOOST_CROSS_OUTER_POWER: fix32 = fix!(0.5);
 pub const BOOST_CROSS_CORE_POWER: fix32 = fix!(1.2);
-pub const BOOST_CROSS_REPEAT: bool = false;
 
 pub const FLAME_GAIN: fix32 = fix!(1.8);
 pub const FLAME_NEUTRAL_RGB: fix32 = fix!(1);
 pub const FLAME_EDGE_R: fix32 = fix!(0.65);
 pub const FLAME_EDGE_G: fix32 = fix!(0.85);
 pub const FLAME_EDGE_B: fix32 = fix!(1);
-pub const FLAME_REPEAT: bool = false;
 
 pub const SMALL_SMOKE_MAX_GAIN: fix32 = fix!(1.5);
 pub const SMALL_SMOKE_WHITE_CORE: fix32 = fix!(0);
 pub const SMALL_SMOKE_TINT_R: fix32 = fix!(1);
 pub const SMALL_SMOKE_TINT_G: fix32 = fix!(1);
 pub const SMALL_SMOKE_TINT_B: fix32 = fix!(1);
-pub const SMALL_SMOKE_REPEAT: bool = false;
 
 // Shared light settings used where a material has no explicit override.
 pub const LIGHT_GAIN: fix32 = fix!(1.1);
 pub const SMALL_LIGHT_GAIN: fix32 = fix!(1.8);
 pub const SMALL_LIGHT_WHITE_CORE: fix32 = fix!(0.85);
 pub const SMALL_LIGHT_AREA: u16 = 4096;
-pub const LIGHT_MAX_PASSES: u16 = 2;
-pub const LIGHT_REPEAT_AREA: u16 = 900;
-pub const LIGHT_REPEAT_COVERAGE: u16 = 3600;

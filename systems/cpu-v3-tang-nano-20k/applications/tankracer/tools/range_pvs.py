@@ -15,8 +15,28 @@ MAX_GROUPS_PER_PREPARED_UNIT = 3
 # 8 KiB for 2048 32-bit commands, the maximum span of a CP list segment.
 # Leave 168 commands of headroom for the real encoding and alignment.
 PREPARED_PAGE_COMMAND_BUDGET = 1880
+MARKED_COMMAND_BUDGET = 1920
 # The recorder reserves 511 128-byte push slots per page.
 PREPARED_PAGE_PUSH_BUDGET = 500
+
+
+def unit_depth_bounds(packed, units):
+    """Store the reference far-plane sphere of each group's Prepared unit."""
+    if len(units) > 3072:
+        raise ValueError('Prepared depth rows exceed the banked word offset')
+    groups = {row[10]: (*row[:3], row[6])
+              for row in (packed[at:at + 11] for at in range(0, len(packed), 11))}
+    words = []
+    for unit in units:
+        ids = unit['ids']
+        if not 1 <= len(ids) <= 3:
+            raise ValueError('a Prepared depth row holds one to three groups')
+        row = [len(ids)]
+        for ident in ids:
+            row.extend(groups[ident])
+        # Sixteen words divide both an asset sector and a DSEG page.
+        words.extend(row + [0] * (16 - len(row)))
+    return struct.pack(f'<{len(words)}H', *words)
 
 
 def cover(required, pages, weights, limit):
@@ -92,7 +112,8 @@ def order_groups(rows, identities, priority, shift):
 
 def build(rows, packed, inventory, opaque_count, materials, ring, location,
           eligible, scale, shift, display, limit, layout='route', cell_world=16,
-          layout_only=False, shared_cutouts=False, separate_cutouts=False):
+          layout_only=False, shared_cutouts=False, separate_cutouts=False,
+          mark_group_slices=False):
     if (limit not in ((30,) if layout_only else (4,6,8))
             or layout not in ('route','lanes','stable')):
         raise ValueError('unsupported bounded range configuration')
@@ -160,9 +181,17 @@ def build(rows, packed, inventory, opaque_count, materials, ring, location,
             mode_changes = sum(signature(a)[-1]!=signature(b)[-1] for a,b in zip(chunk,chunk[1:]))
             cost = (4 if shared_opaque and not kind else 8)+3*meshlets+2*changes+6*render_changes+2*mode_changes
             push = 2+changes
-            if cost > PREPARED_PAGE_COMMAND_BUDGET or push > PREPARED_PAGE_PUSH_BUDGET:
+            budget = PREPARED_PAGE_COMMAND_BUDGET
+            if mark_group_slices:
+                # Every eligible group can begin a slice with its own World.
+                # Non-shared opaque material also needs its render binding.
+                setup = 4 if kind or shared_opaque else 8
+                cost = setup * len(chunk) + 3 * meshlets
+                push = len(chunk)
+                budget = MARKED_COMMAND_BUDGET
+            if cost > budget or push > PREPARED_PAGE_PUSH_BUDGET:
                 raise ValueError('one marked unit exceeds page capacity; reduce MAX_GROUPS_PER_PREPARED_UNIT or partition its groups')
-            if (used + cost > PREPARED_PAGE_COMMAND_BUDGET
+            if (used + cost > budget
                     or uploads + push > PREPARED_PAGE_PUSH_BUDGET):
                 current_page += 1
                 used = uploads = 0

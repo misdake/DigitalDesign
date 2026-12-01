@@ -5,6 +5,7 @@ mod gpu_api;
 mod gpu_window;
 mod map_stage;
 mod pvs;
+mod render_settings;
 use boot_resources::*;
 use gpu_api::*;
 use gpu_window::{gpu_memory_faulted, gpu_window_asset_read};
@@ -87,6 +88,7 @@ pub struct World {
     alpha_rank_key: u16,
     pvs_mask: Ptr,
     pvs_key: u16,
+    pub refine_range_depths: bool,
     pvs_selection: PvsSelection,
     range_visibility: RangeVisibility,
 }
@@ -181,6 +183,7 @@ impl World {
             alpha_rank_key: 65535,
             pvs_mask: pvs::new(map_stage::pvs_scratch()),
             pvs_key: 65535,
+            refine_range_depths: false,
             pvs_selection: PvsSelection {
                 first: 65535,
                 count: 0,
@@ -191,7 +194,9 @@ impl World {
         };
         // The derivative estimator has a conservative half-level footprint.
         // This scene uses the one-pixel footprint while retaining full mips.
-        world.opaque.set_lod_bias(fix!(-0.5));
+        world.opaque.set_lod_bias(render_settings::SCENE_LOD_BIAS);
+        world.cutout.set_lod_bias(render_settings::SCENE_LOD_BIAS);
+        world.blended.set_lod_bias(render_settings::SCENE_LOD_BIAS);
         if MAP_PVS_UNITS == 0 {
             world.prepare_bindings();
         }
@@ -296,7 +301,12 @@ impl World {
     }
 
     pub fn select_prepared_frame(&mut self, frame: u16) -> Array<u16> {
-        let selected = self.select_frame(frame);
+        let matrix = read_view(frame);
+        self.select_prepared_view(matrix)
+    }
+
+    pub fn select_prepared_view(&mut self, matrix: Mat3x4) -> Array<u16> {
+        let selected = self.select_view(matrix);
         unsafe { self.opaque_mask.as_u16_array() }
     }
 
@@ -306,6 +316,12 @@ impl World {
 
     pub fn route_segment(&self) -> u16 {
         RENDER_ROUTE_POSITION[1u16]
+    }
+
+    #[inline]
+    pub fn prepared_unit_candidate(&self, unit: u16) -> bool {
+        let mask = unsafe { self.pvs_mask.as_u16_array() };
+        mask[unit >> 4] & (1u16 << (unit & 15)) != 0
     }
 
     pub fn camera(&self) -> CameraPtr {
@@ -728,11 +744,16 @@ impl World {
                 self.pvs_key = key;
             }
         }
+        self.refine_range_depths = MAP_TRIM_RANGE_DEPTHS != 0 && use_pvs;
         if MAP_PVS_UNITS != 0 && use_pvs {
-            let mut word: u16 = 0;
-            while word < OPAQUE_MASK_WORDS {
-                mask[word] = pvs[word];
-                word += 1;
+            if pvs_only || self.refine_range_depths {
+                let mut word = 0u16;
+                while word < OPAQUE_MASK_WORDS {
+                    mask[word] = pvs[word];
+                    word += 1;
+                }
+            } else {
+                refine_unit_depths(mask, pvs, matrix.row2);
             }
             return result;
         }
@@ -867,7 +888,7 @@ impl World {
                             let draw_count = words[record + 8];
                             let draw_material = words[record + 9];
                             if RANGE_HYBRID != 0 {
-                                let unit = map_range_select_index()[words[record + 10]];
+                                let unit = group_unit(words[record + 10]);
                                 mask[unit >> 4] |= 1u16 << (unit & 15);
                             } else if words[record + 10] >= OPAQUE_COUNT {
                                 let mut output = blended;
@@ -1179,6 +1200,10 @@ fn read_view(frame: u16) -> Mat3x4 {
     if !gpu_window_asset_read(rows, MAP_CAMERA_DATA.first_sector, frame * 24, 24) {
         halt(0x7a12);
     }
+    view_matrix(rows)
+}
+
+pub fn view_matrix(rows: Array<u16>) -> Mat3x4 {
     Mat3x4 {
         row0: row(rows, 0),
         row1: row(rows, 8),
@@ -1444,7 +1469,7 @@ impl RangeVisibility {
             let mut pending = base * 5;
             while i < count {
                 let at = i * RING_GROUP_WORDS;
-                let unit = map_range_select_index()[words[at + 10]];
+                let unit = group_unit(words[at + 10]);
                 all[base + i] = unit;
                 if classification == 2 {
                     select_unit(mask, unit);
@@ -1595,6 +1620,91 @@ fn visible_sphere(axes: Ptr, bound: &Vec4) -> bool {
     fdot(vec4::import(axes.add(8)), center).abs() <= depth * Y_PER_DEPTH + radius * fix!(1.107)
 }
 
+fn refine_unit_depths(mut mask: Array<u16>, pvs: Array<u16>, row: Vec4) {
+    let saved = read_dseg_page(3);
+    let mut mapped = saved;
+    let mut bucket = 0u16;
+    while bucket < OPAQUE_MASK_WORDS {
+        let mut bits = pvs[bucket];
+        let mut admitted = 0u16;
+        let mut lane = 0u16;
+        while bits != 0 {
+            if bits & 1 != 0 {
+                let unit = bucket * 16 + lane;
+                let bounds = unit_depth_words(unit, &mut mapped);
+                // A Prepared unit stays if any group reaches the visible depth band.
+                let end = 1 + bounds[0u16] * 4;
+                let mut at = 1u16;
+                while at < end {
+                    if unit_group_in_depth(&row, bounds, at) {
+                        admitted |= 1u16 << lane;
+                        break;
+                    }
+                    at += 4;
+                }
+            }
+            bits >>= 1;
+            lane += 1;
+        }
+        mask[bucket] = admitted;
+        bucket += 1;
+    }
+    if mapped != saved {
+        unsafe { write_dseg_page(3, saved) };
+    }
+}
+
+#[inline]
+fn unit_depth_words(unit: u16, mapped: &mut u16) -> Array<u16> {
+    let sector = MAP_UNIT_DEPTH_BOUNDS.first_sector;
+    let word = ((sector & 255) << 6) + unit * 16;
+    let page = (sector >> 8) + (word >> 14);
+    if page != *mapped {
+        unsafe { write_dseg_page(3, page) };
+        *mapped = page;
+    }
+    unsafe { Ptr::from_addr(0xc000 | (word & 16383)).as_u16_array() }
+}
+
+#[inline]
+fn unit_group_in_depth(axis: &Vec4, bounds: Array<u16>, at: u16) -> bool {
+    let center = vec4::new(
+        compact_signed(bounds[at]),
+        compact_signed(bounds[at + 1]),
+        compact_signed(bounds[at + 2]),
+        fix32::one(),
+    );
+    let depth = -fdot(vec4::new(axis.x, axis.y, axis.z, axis.w), center);
+    let radius = compact_unsigned(bounds[at + 3]);
+    depth + (radius + fix!(0.0078125)) > fix32::zero()
+        && depth - radius <= DISPLAY_DISTANCE
+}
+
+pub fn range_depth_mask(unit: u16, row: &Vec4, mapped: &mut u16) -> u16 {
+    let bounds = unit_depth_words(unit, mapped);
+    let mut mask = 0u16;
+    let mut group = 0u16;
+    while group < bounds[0u16] {
+        let at = 1 + group * 4;
+        if unit_group_in_depth(row, bounds, at) {
+            mask |= 1 << group;
+        }
+        group += 1;
+    }
+    mask
+}
+
+#[inline]
+fn group_unit(group: u16) -> u16 {
+    let table = map_range_select_index();
+    if MAP_PACKED_SELECT_IDS == 0 { return table[group]; }
+    let base = (group >> 3) * 5;
+    let lane = group & 7;
+    let low = table[base + (lane >> 1)] >> ((lane & 1) * 8);
+    let high = table[base + 4] >> (lane * 2);
+    (low & 255) | ((high & 3) << 8)
+}
+
 fn select_fallback_units(view: &View, route_s: fix32, mut mask: Array<u16>, scratch: Array<u16>) {
     let mut at = 0u16;
     while at < OPAQUE_MASK_WORDS {
@@ -1704,7 +1814,7 @@ fn select_fallback_cluster(
     let mut record = 0u16;
     while record < end {
         if classification == 2 || visible_linked_group(axes, rows, record) {
-            select_unit(mask, map_range_select_index()[rows[record + 10]]);
+            select_unit(mask, group_unit(rows[record + 10]));
         }
         record += stride;
     }

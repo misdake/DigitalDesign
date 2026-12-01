@@ -1,9 +1,11 @@
 """Check selection page contents, capacity boundaries and ordinary storage."""
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 
+from alpha_order import triangle_bounds
 from render_stage import TABLES, prepare, read_table
 
 
@@ -55,6 +57,16 @@ class RenderStage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'limit is 32768'):
             prepare(assets, source(), True, False, 0, 3265)
 
+    def test_render_heap_uses_the_aligned_remainder(self):
+        assets = Assets(self.folder())
+        _, layout = prepare(assets, source(), True, False, 0, 1664, heap=True)
+        self.assertEqual(layout['heap'], {'first_word': 8384, 'words': 8000})
+        self.assertEqual(layout['used_bytes'], 32768)
+        _, layout = prepare(assets, source(), True, False, 0, 1676, heap=True)
+        self.assertEqual(layout['heap']['words'], 7936)
+        with self.assertRaisesRegex(ValueError, 'need at least 15872'):
+            prepare(assets, source(), True, False, 0, 1677, heap=True)
+
     def test_ordinary_recording_keeps_its_tables_and_allocates_no_page(self):
         assets = Assets(self.folder())
         code, layout = prepare(assets, source(), False, False, 2, 3)
@@ -69,6 +81,20 @@ class RenderStage(unittest.TestCase):
                           source().replace('[0,65535]', '[0]')):
             with self.assertRaisesRegex(ValueError, 'invalid selection table'):
                 prepare(assets, malformed, True, True, 2, 3)
+
+    def test_alpha_bounds_use_the_billboard_offset(self):
+        scene = {
+            'materials': [{'blend': True}],
+            'groups': [{
+                'material': 0, 'billboard': True,
+                'vertices': [[1, 0, 1, -2.5, 0, 0.56],
+                             [1, 8, 1, -2.5, 0, 0.44],
+                             [1, 8, 1, 2.5, 1, 0.44]],
+                'triangles': [[0, 1, 2]],
+            }],
+        }
+        _, _, _, _, billboard = struct.unpack('<3i2H', triangle_bounds(scene, (0, 0, 0), 0.125))
+        self.assertEqual(billboard, 80)
 
 
 if __name__ == '__main__':

@@ -24,7 +24,7 @@ const EFFECT_WORLDS: StaticBuffer = StaticBuffer::new(
 pub struct Effects {
     transform: Transform,
     state: RenderState,
-    groups: Buf<u16, 192>,
+    groups: Array<u16>,
     first: u16,
     count: u16,
     next: u16,
@@ -51,10 +51,15 @@ impl Effects {
                 );
             }
         }
+        let groups = if FX_ENABLED != 0 {
+            malloc(192)
+        } else {
+            Ptr::from_addr(0)
+        };
         Self {
             transform,
             state,
-            groups: Buf::new([0; 192]),
+            groups: unsafe { groups.as_u16_array() },
             first: 0,
             count: 0,
             next: 0,
@@ -82,7 +87,7 @@ impl Effects {
         }
         if self.count != 0
             && !gpu_window_asset_read(
-                self.groups.as_array(),
+                self.groups,
                 FX_GROUPS.first_sector,
                 self.first * 3,
                 self.count * 3,
@@ -114,7 +119,7 @@ impl Effects {
         }
         pass.set_state(self.state.ptr());
         // The depth scan leaves a contiguous run of immutable linked bindings.
-        let groups = self.groups.as_array();
+        let groups = self.groups;
         let offset = self.count * 2 + first;
         let bindings = unsafe { groups.as_ptr().add(offset as i16).as_u16_array() };
         let span = mesh.slice(first, self.next - first);
