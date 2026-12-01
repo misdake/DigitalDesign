@@ -783,12 +783,8 @@ fn pickup_outside(q: Array<u16>, camera: Array<u16>) -> bool {
     let basis = words_at(camera, 6);
     let mut first = 0u16;
     while first < 24 {
-        let mut axis = 0u16;
-        while axis < 6 {
-            let distance = fix32::load_words(q, first + axis) - fix32::load_words(camera, axis);
-            fix32::store_words(delta, axis, distance);
-            axis += 2;
-        }
+        let offset = vec3::load_words(q, first) - vec3::load_words(camera, 0);
+        vec3::store_words(delta, 0, offset);
         collision::transform(view, basis, delta, true);
         let z = fix32::load_words(view, 4);
         // The 400x240 reference uses a 512/480 vertical focal scale.
@@ -1021,26 +1017,26 @@ fn quad_triangle(
     let c = b + 6;
     let mut row = sprites.row;
     row[0u16] = model;
-    let positions: Buf<u16, 6> = Buf::new([0; 6]);
-    let sum = positions.as_array();
-    let mut axis = 0u16;
-    while axis < 3 {
-        let at = axis * 2;
-        let a = live_pose::quad_position(corners, at, at);
-        let p = live_pose::quad_position(corners, at + b, at);
-        let q = live_pose::quad_position(corners, at + c, at);
-        row[1 + axis] = quad_edge(p - a);
-        row[4 + axis] = quad_edge(q - a);
-        row[7 + axis] = 0;
-        fix32::store_words(row, 10 + at, a);
-        fix32::store_words(sum, at, a + p + q);
-        axis += 1;
-    }
+    let origin = live_pose::quad_position(corners, 0);
+    let p = live_pose::quad_position(corners, b);
+    let q = live_pose::quad_position(corners, c);
+    let edge_x = p - origin;
+    let edge_y = q - origin;
+    row[1u16] = quad_edge(edge_x.x());
+    row[2u16] = quad_edge(edge_x.y());
+    row[3u16] = quad_edge(edge_x.z());
+    row[4u16] = quad_edge(edge_y.x());
+    row[5u16] = quad_edge(edge_y.y());
+    row[6u16] = quad_edge(edge_y.z());
+    fix32::store_words(row, 7, fix32::zero());
+    row[9u16] = 0;
+    vec3::store_words(row, 10, origin);
     // The reference orders light triangles by their average view depth.
+    let sum = origin + p + q;
+    let x = sum.x();
+    let y = sum.y();
+    let z = sum.z();
     let v = sprites.view.row2;
-    let x = fix32::load_words(sum, 0);
-    let y = fix32::load_words(sum, 2);
-    let z = fix32::load_words(sum, 4);
     let third = fix!(0.3333333333);
     let point = vec4::new(x * third, y * third, z * third, fix32::one());
     let depth = -fdot(vec4::new(v.x, v.y, v.z, v.w), point);

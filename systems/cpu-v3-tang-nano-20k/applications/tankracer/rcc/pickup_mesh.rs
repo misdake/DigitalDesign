@@ -85,11 +85,10 @@ impl Batch {
         let saved = read_dseg_page(3);
         let mut words = map();
         let first = SOURCES + self.sources * SOURCE_WORDS;
-        let mut i = 0u16;
-        while i < 15 {
-            words[first + i] = pose[1 + i];
-            i += 1;
-        }
+        vec3::store_words(words, first, vec3::load_words(pose, 1));
+        vec3::store_words(words, first + 6, vec3::load_words(pose, 7));
+        fix32::store_words(words, first + 12, fix32::load_words(pose, 13));
+        words[first + 14] = pose[15u16];
         fix32::store_words(words, first + DEPTH, depth);
         words[first + FRACTION] = fraction;
         words[first + TEXTURE] = sector;
@@ -460,25 +459,18 @@ fn signed(value: u16) -> fix32 {
     fix32::from_words(value, ((value as i16) >> 15) as u16)
 }
 
-fn copy_vertex(mut words: Array<u16>, to: u16, from: u16) {
-    let mut i = 0u16;
-    while i < 10 {
-        words[to + i] = words[from + i];
-        i += 1;
-    }
+fn copy_vertex(words: Array<u16>, to: u16, from: u16) {
+    vec3::store_words(words, to, vec3::load_words(words, from));
+    vec2::store_words(words, to + 6, vec2::load_words(words, from + 6));
 }
 
-fn store_group_vertex(mut words: Array<u16>, to: u16, from: u16) {
-    let mut field = 0u16;
-    while field < 6 {
-        let value = rounded_scaled(fix32::load_words(words, from + field), 8, fix32::from_words(4096, 0));
-        fix32::store_words(words, to + field, value);
-        field += 2;
-    }
-    while field < 10 {
-        words[to + field] = words[from + field];
-        field += 1;
-    }
+fn store_group_vertex(words: Array<u16>, to: u16, from: u16) {
+    let p = vec3::load_words(words, from);
+    let x = rounded_scaled(p.x(), 8, fix32::from_words(4096, 0));
+    let y = rounded_scaled(p.y(), 8, fix32::from_words(4096, 0));
+    let z = rounded_scaled(p.z(), 8, fix32::from_words(4096, 0));
+    vec3::store_words(words, to, vec3::new(x, y, z));
+    vec2::store_words(words, to + 6, vec2::load_words(words, from + 6));
 }
 
 fn clip_point(words: Array<u16>, at: u16) -> vec4 {
@@ -728,6 +720,21 @@ fn group_grid(mut words: Array<u16>, faces: u16) {
 
 fn write_record(mut words: Array<u16>, record: u16, first: u16, end: u16, atlas: u16) -> u16 {
     let shift = words[GRID + 6];
+    // group_grid bounds every rounded local coordinate to ten bits.
+    let origin = vec3::load_words(words, GRID);
+    // Compute the common power-of-two scale and tie-to-even mask once per meshlet.
+    let mut scale = fix32::one();
+    let mut half = 0u16;
+    let mut mask = 0u16;
+    let mut tie = 65535u16;
+    if shift != 0 && shift < 16 {
+        half = 1u16 << (shift - 1);
+        mask = (half << 2) - 1;
+        tie = half;
+        scale = fix32::from_words(1u16 << (16 - shift), 0);
+    }
+    let h = fix32::from_words(half, 0);
+    let bias = vec3::new(h, h, h);
     let mut face = first;
     let mut count = 0u16;
     while face < end {
@@ -739,9 +746,19 @@ fn write_record(mut words: Array<u16>, record: u16, first: u16, end: u16, atlas:
             let mut corner = 0u16;
             while corner < 3 {
                 let at = GROUP + (face * 3 + corner) * 10;
-                let x = quantized(words, at, 0, shift);
-                let y = quantized(words, at, 2, shift);
-                let z = quantized(words, at, 4, shift);
+                let local = vec3::load_words(words, at) - origin;
+                let upper = (local + bias) * scale;
+                let mut x = upper.x().lo_bits() - ((local.x().lo_bits() & mask) == tie) as u16;
+                let mut y = upper.y().lo_bits() - ((local.y().lo_bits() & mask) == tie) as u16;
+                let mut z = upper.z().lo_bits() - ((local.z().lo_bits() & mask) == tie) as u16;
+                if shift >= 16 {
+                    x = rounded(local.x(), shift).lo_bits();
+                    y = rounded(local.y(), shift).lo_bits();
+                    z = rounded(local.z(), shift).lo_bits();
+                    if x > 1023 { x = 1023; }
+                    if y > 1023 { y = 1023; }
+                    if z > 1023 { z = 1023; }
+                }
                 let to = record + 64 + (count * 3 + corner) * 6;
                 words[to] = x | (y << 10);
                 words[to + 1] = (y >> 6) | (z << 4);
@@ -814,14 +831,4 @@ fn atlas_uv(value: fix32) -> u16 {
         return 3840;
     }
     uv.lo_bits()
-}
-
-fn quantized(words: Array<u16>, at: u16, axis: u16, shift: u16) -> u16 {
-    let value = fix32::load_words(words, at + axis);
-    let value = rounded(value - fix32::load_words(words, GRID + axis), shift);
-    if value.lo_bits() > 1023 {
-        1023
-    } else {
-        value.lo_bits()
-    }
 }

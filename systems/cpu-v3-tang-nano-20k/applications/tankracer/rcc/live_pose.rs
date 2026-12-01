@@ -13,8 +13,12 @@ pub fn sprite_position(words: Array<u16>, at: u16) -> fix32 {
 }
 
 // The effect pool stores world positions after an arithmetic shift by three.
-pub fn quad_position(words: Array<u16>, at: u16, axis: u16) -> fix32 {
-    map_position(fmul_lo32(fix32::load_words(words, at), fix32::from_words(512, 0)), axis)
+#[inline]
+pub fn quad_position(words: Array<u16>, at: u16) -> vec3 {
+    let raw = vec3::load_words(words, at);
+    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let origin = vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0);
+    (raw * fix!(512)) * scale - origin
 }
 
 fn map_position(value: fix32, axis: u16) -> fix32 {

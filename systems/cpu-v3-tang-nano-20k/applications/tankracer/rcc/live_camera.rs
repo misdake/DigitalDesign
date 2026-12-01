@@ -153,11 +153,7 @@ fn publish_view(output: Array<u16>, pose: Array<u16>) {
     let right = cross(direction(pose, 12), back);
     let right = right * frsqrt(fdot(right, right));
     let up = cross(back, right);
-    let eye = vec3::new(
-        live_pose::quad_position(pose, 0, 0),
-        live_pose::quad_position(pose, 2, 2),
-        live_pose::quad_position(pose, 4, 4),
-    );
+    let eye = live_pose::quad_position(pose, 0);
     store_row(output, 0, right, eye);
     store_row(output, 8, up, eye);
     store_row(output, 16, back, eye);
