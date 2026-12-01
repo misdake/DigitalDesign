@@ -1,0 +1,38 @@
+{
+  "format": "tankracer.pickup-atlas-sources.v1",
+  "reference": "tankracer-rendering-2026-11-28",
+  "inputs": {
+    "encoder": {
+      "source": "project/systems/cpu-v3-tang-nano-20k/applications/tankracer/tools/effect_texture.mjs",
+      "sha256": "a4a2cf1846f16eb9ef3eddc4a8971b377682a0bb9ee9f591818707b1fc9cf9ab"
+    },
+    "settings": {
+      "source": "native-ready/render-settings.json",
+      "sha256": "65d784821d7c54776b9820f67067015956a053a4cf8d35c86a614d9af84043f8"
+    },
+    "pickupConfig": {
+      "source": "tankracer-driving-assets/pickup-config.bin, exported by driving_assets.py",
+      "sha256": "75802b98e8695aaff9cdbeb396c980f6362f0955f9ac398f7cfee11e96af5aaf"
+    },
+    "flare": {
+      "source": "experiments/target/tankracer-effects-playground/effect-materials/scene_flare3.rgba",
+      "sha256": "14fe75c4cf631b69776d48569069a003abff275f6992f313be7bee9867c7a5fa"
+    },
+    "glow": {
+      "source": "experiments/target/tankracer-effects-playground/effect-materials/scene_glow.rgba",
+      "sha256": "bbe65cd28742fec680b9c9a054b075a983bc6ebbb401aa3b566454c4368d2c89"
+    },
+    "wave": {
+      "surface": "glow",
+      "referenceAtlas": { "size": [1024, 1024], "origin": [818, 330] },
+      "sha256": "ac5a06359035b75bf45a76deba9ad30d19da59fd908247915fbab07fb00aeaab",
+      "capture": {
+        "source": "native-effects/capture-sided/unique-tiles.bin",
+        "sha256": "6f02a15ee71d74111dfbd738b2c0e186c3d1c9a52556275098576a1569fb2d6a",
+        "tiles": [323, 324]
+      }
+    }
+  },
+  "atlasSha256": "dcf1854fdd611c1d289b3ded9c870034beab098c38fdf249d9acc7f90d98403b",
+  "keysSha256": "055bce308ebd087692c7cc48f16f3afb7bab70e4c3ee4389ab4ed6defd7c4724"
+}

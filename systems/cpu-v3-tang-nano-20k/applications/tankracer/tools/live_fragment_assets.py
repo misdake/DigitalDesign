@@ -1,0 +1,140 @@
+"""Link the authored break meshes to the rendering archive's native materials."""
+import json
+from pathlib import Path
+import struct
+
+from mesh_partition import partition
+from mesh_source import PositionEncoding, Vertex, encode_mesh
+
+
+def signed(word):
+    return word if word < 32768 else word - 65536
+
+
+def read_models(output, textures):
+    catalog = json.loads((output / 'player-catalog-reference/mesh-catalog.json').read_bytes())
+    payload = (output / 'player-mesh-catalog.bin').read_bytes()
+    words = struct.unpack(f'<{len(payload) // 2}H', payload)
+    if words[:2] != (0x4d52, 1):
+        raise ValueError('unsupported auxiliary mesh catalog')
+    objects = []
+    shapes = {}
+    for file in ('parent-bindings.json', 'pickup-bindings.json'):
+        for row in json.loads((output / file).read_bytes()):
+            name = row['name'].lower()
+            if not name:
+                continue
+            source = catalog['auxiliary_sources'][name]
+            if name not in shapes:
+                start = words[7] + source * 8
+                vertices, faces, _, _, low, high, *_ = words[start:start + 8]
+                at = low | high << 16
+                table = catalog['material_tables'][words[at + 3]]
+                raw = words[at + 10:at + 10 + vertices * 3]
+                points = [tuple(map(signed, raw[i:i + 3])) for i in range(0, len(raw), 3)]
+                at += 10 + vertices * 3
+                indices = words[at:at + faces * 3]
+                flags = words[at + faces * 3:at + faces * 4]
+                properties = words[at + faces * 4:at + faces * 23]
+                records = encode_faces(points, indices, flags, properties, table, textures)
+                shapes[name] = (vertices * 3, faces, records)
+            objects.append((row['object'], row.get('visibility') or 200, shapes[name]))
+    return objects
+
+
+def encode_faces(points, indices, flags, properties, materials, textures):
+    batches = {}
+    for face, flag in enumerate(flags):
+        if flag & 64:
+            continue
+        raw = properties[face * 19:(face + 1) * 19]
+        normal = tuple(map(signed, raw[2:5]))
+        material = raw[10] | raw[11] << 16
+        texture = textures[materials[material][0].lower()] if material != 0xffffffff else None
+        texture, phase = (0, 0) if texture is None else (texture[0] + 1, texture[1])
+        color = raw[5]
+        if texture and color == 0x7bde:
+            r, g, b = (255, 255, 255)
+        else:
+            r, g, b = (((color >> shift & 31) * (16 if texture else 8)) & 255
+                       for shift in (1, 6, 11))
+        ids = list(indices[face * 3:face * 3 + 3])
+        a, bpos, c = (points[i] for i in ids)
+        u = [y - x for x, y in zip(a, bpos)]
+        v = [y - x for x, y in zip(a, c)]
+        cross = [u[i - 2] * v[i - 1] - u[i - 1] * v[i - 2] for i in range(3)]
+        if not any(cross):
+            continue
+        order = (0, 2, 1) if sum(x * y for x, y in zip(cross, normal)) < 0 else (0, 1, 2)
+        key = (texture, r | g << 8, b | 255 << 8, phase)
+        source, triangles = batches.setdefault(key, ([], []))
+        first = len(source)
+        for corner in order:
+            source.append((ids[corner], face, raw[7 + corner]))
+        # The active fracture path enables both sides on each face.
+        triangles.extend(((first, first + 1, first + 2), (first, first + 2, first + 1)))
+
+    records = []
+    for key, (source, triangles) in batches.items():
+        vertices = [tuple(axis / 1024 for axis in points[index]) for index, _, _ in source]
+        span = max(max(axis) - min(axis) for axis in zip(*vertices))
+        shift = 6
+        while span * 65536 > 1023 * (1 << shift):
+            shift += 1
+        step = (1 << shift) / 65536
+        snapped = [tuple(round(axis / step) * step for axis in p) for p in vertices]
+        parts = ([(range(len(source)), triangles)] if len(source) <= 64
+                 else partition(snapped, triangles))
+        for part, faces in parts:
+            positions = [snapped[i] for i in part]
+            origin = tuple(min(axis) for axis in zip(*positions))
+            data = []
+            remap = []
+            for index, position in zip(part, positions, strict=True):
+                vertex, face, uv = source[index]
+                data.append(Vertex(position, uv=(((uv & 255) + .5) / 256, ((uv >> 8) + .5) / 256))
+                            if key[0] else Vertex(position, color=(255, 255, 255)))
+                remap.extend((vertex * 3, face))
+            packed, count, offsets = encode_mesh(data, faces, PositionEncoding(origin, shift))
+            if count != 1:
+                raise ValueError('fracture partition exceeds a native meshlet')
+            records.append((key, packed[offsets[0][1]:], remap))
+    return records
+
+
+def append(assets, objects, compact_textures, models, draws, mesh, relocations):
+    directory = [0] * (240 * 2)
+    metadata = []
+    max_meta = max_payload = 0
+    for obj, distance, (vertices, faces, records) in objects:
+        if not (0 <= obj < len(directory) // 2) or directory[obj * 2 + 1]:
+            raise ValueError(f'invalid or repeated fracture object {obj}')
+        if not records:
+            raise ValueError(f'fracture object {obj} has no renderable catalog geometry')
+        first = len(metadata)
+        model = len(models) // 10
+        draw_start = len(draws)
+        mask = 0
+        metadata.extend((model, vertices, faces, len(records)))
+        for (texture, rg, ba, phase), packet, remap in records:
+            mask |= 1 << phase
+            draws.append((len(relocations), 1, compact_textures[texture], rg, ba, phase, 0, 0))
+            metadata.extend((len(mesh) // 128, len(remap) // 2, *remap))
+            at = len(relocations) * 4
+            struct.pack_into('<HH', mesh, at, 0, len(packet) // 128 - 1)
+            relocations.append((at, len(mesh)))
+            mesh.extend(packet)
+        models.extend(struct.pack('<5H', draw_start, len(records), mask, 5 * 256, distance * 32))
+        count = len(metadata) - first
+        directory[obj * 2:obj * 2 + 2] = (first + len(directory), count)
+        max_meta = max(max_meta, count)
+        max_payload = max(max_payload, vertices + faces)
+    code = (f'pub const LIVE_FRAGMENT_LAYOUT_WORDS:u16={max_meta};\n'
+            f'pub const LIVE_FRAGMENT_PAYLOAD_WORDS:u16={max_payload};\n')
+    if objects:
+        assets.sources.add(Path(__file__))
+        data = directory + metadata
+        assets.bytes('LIVE_FRAGMENT_LAYOUT', struct.pack(f'<{len(data)}H', *data))
+    else:
+        code += 'pub const LIVE_FRAGMENT_LAYOUT:AssetBytes=MAP_GROUP_DATA;\n'
+    return code, max_meta + max_payload

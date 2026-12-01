@@ -120,7 +120,7 @@ def _position_grids(meshlets, encoding):
         yield positions, origin, shift
 
 
-def encode_mesh(vertices, triangles, encoding=None, *, audit=None):
+def encode_mesh(vertices, triangles, encoding=None, *, audit=None, cull_negative=True):
     """Return payload, meshlet count and sector-pointer relocations in draw order."""
     vertices, triangles = list(vertices), [list(face) for face in triangles]
     if not vertices or not triangles:
@@ -140,7 +140,8 @@ def encode_mesh(vertices, triangles, encoding=None, *, audit=None):
                   for vertex, position in zip(points, positions)]
         canonical.update((_fixed(v.position), p) for v, p in zip(points, positions))
         records.append(native_record(dict(vertices=packed, triangles=faces,
-                                          config=[*origin, shift], color_mode=int(rgb))))
+                                          config=[*origin, shift], color_mode=int(rgb),
+                                          cull_negative=cull_negative)))
     if len(records) > 5460:
         raise ValueError('mesh exceeds the native directory capacity')
     payload = bytearray((len(records) * 4 + 127) // 128 * 128)

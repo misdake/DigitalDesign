@@ -1,0 +1,490 @@
+"""Pack live sprite frames and textured triangle templates for the quad pool."""
+
+import hashlib
+import json
+import math
+import struct
+import zipfile
+
+from gpu_texture_layout import level_offset
+from mesh_source import Vertex, encode_mesh
+from bake_sprite_pages import UNKNOWN_PAGE, read_page_directory
+
+BILLBOARD_POINTS = ((-1, 1, 0), (1, 1, 0), (1, -1, 0), (-1, -1, 0))
+BILLBOARD_FACES = ((0, 2, 3), (0, 1, 2))
+
+
+def manifest(path):
+    with zipfile.ZipFile(path) as package:
+        result = json.loads(package.read('sprites.json'))
+    if result['format'] != 'tankracer.live-sprites.v1':
+        raise ValueError('unsupported live sprite directory')
+    return result
+
+
+def append(assets, path, package_assets, meshlets, relocations, meshlet_count, model_rows, draws, symbols):
+    assets.sources.add(path)
+    entries = [0] * (32 * 4)
+    textures = {}
+    with zipfile.ZipFile(path) as package:
+        for texture in package_assets['textures']:
+            material = texture['material']
+            size = texture['size']
+            step = texture['step']
+            exponent = size.bit_length() - 1
+            tiles = size // step
+            payload = package.read(texture['file'])
+            if hashlib.sha256(payload).hexdigest() != texture['sha256']:
+                raise ValueError('live sprite payload differs from its manifest')
+            symbol = f'LIVE_SPRITE_{material}'
+            assets.texture(symbol, payload, size, 'Rgba4444')
+            symbols.append(symbol)
+            textures[material] = (len(symbols), size)
+            model_first = len(model_rows) // 10
+            entries[material * 4:material * 4 + 4] = [model_first, tiles, step, 0]
+            for row in range(tiles):
+                for column in range(tiles):
+                    x0, y0 = column * step, row * step
+                    covered = [(x, y) for y in range(step) for x in range(step)
+                               if payload[level_offset(exponent, x0 + x, y0 + y)] & 15]
+                    if covered:
+                        xs, ys = zip(*covered)
+                        # Keep a texel of bilinear support inside this animation tile.
+                        low_x, high_x = max(0, min(xs) - 1), min(step - 1, max(xs) + 1)
+                        low_y, high_y = max(0, min(ys) - 1), min(step - 1, max(ys) + 1)
+                    else:
+                        low_x = low_y = 0
+                        high_x = high_y = 1
+                    points = [Vertex((2 * x / (step - 1) - 1, 1 - 2 * y / (step - 1), 0),
+                                     uv=((x0 + x + 0.5) / size, (y0 + y + 0.5) / size))
+                              for x, y in ((low_x, low_y), (high_x, low_y),
+                                           (high_x, high_y), (low_x, high_y))]
+                    append_geometry(meshlets, relocations, meshlet_count, points,
+                                    ((0, 1, 2), (0, 2, 3)))
+                    append_shades(model_rows, draws, meshlet_count, len(symbols), 448)
+                    meshlet_count += 1
+        cross = package_assets['boost_cross']
+        payload = package.read(cross['file'])
+        if len(payload) != 64 * 64 * 2 or hashlib.sha256(payload).hexdigest() != cross['sha256']:
+            raise ValueError('boost cross atlas differs from its manifest')
+        blast = package_assets['blast']
+        blast_payload = package.read(blast['file'])
+        if (not 0 < blast['material'] < 32 or blast['material'] in textures
+                or len(blast_payload) != 16 * 2 * 512
+                or hashlib.sha256(blast_payload).hexdigest() != blast['sha256']):
+            raise ValueError('blast tiles differ from their manifest')
+        blast_small = package_assets['blast_small']
+        blast_small_payload = package.read(blast_small['file'])
+        if (len(blast_small_payload) != len(blast_payload)
+                or hashlib.sha256(blast_small_payload).hexdigest() != blast_small['sha256']):
+            raise ValueError('small blast tiles differ from their manifest')
+        blast_quads = package_assets['blast_quads']
+        blast_quad_payload = package.read(blast_quads['file'])
+        if (len(blast_quad_payload) != 180 * 512
+                or hashlib.sha256(blast_quad_payload).hexdigest() != blast_quads['sha256']):
+            raise ValueError('blast quad tiles differ from their manifest')
+        smoke = package_assets['smoke']
+        smoke_payload = package.read(smoke['file'])
+        if (len(smoke_payload) != 1024 * 512
+                or hashlib.sha256(smoke_payload).hexdigest() != smoke['sha256']):
+            raise ValueError('smoke tiles differ from their manifest')
+        glow = package_assets['boost_glow']
+        glow_payload = package.read(glow['file'])
+        if (len(glow_payload) != 64 * 512
+                or hashlib.sha256(glow_payload).hexdigest() != glow['sha256']):
+            raise ValueError('boost glow tiles differ from their manifest')
+        fireball = package_assets['fireball']
+        fireball_payload = package.read(fireball['file'])
+        if (len(fireball_payload) != 4 * 512
+                or hashlib.sha256(fireball_payload).hexdigest() != fireball['sha256']):
+            raise ValueError('FIREBALL tiles differ from their manifest')
+        flame = package_assets['flame']
+        flame_payload = package.read(flame['file'])
+        if hashlib.sha256(flame_payload).hexdigest() != flame['sha256']:
+            raise ValueError('FLAME4 tiles differ from their manifest')
+        pickup = package_assets['pickup_lights']
+        pickup_payload = package.read(pickup['file'])
+        shield = package_assets['shield']
+        shield_payload = package.read(shield['file'])
+        if hashlib.sha256(shield_payload).hexdigest() != shield['sha256']:
+            raise ValueError('shield light data differs from its manifest')
+    assets.bytes('LIVE_SPRITE_MODELS', struct.pack(f'<{len(entries)}H', *entries))
+    quad_directory = []
+    pickup_uv = (13621, 2613, 2570, 13578)
+    ring_uv = (16128, 0, 31, 16159)
+    for material, uv in ((5, pickup_uv), (6, pickup_uv), (5, ring_uv), (19, ring_uv),
+                         (25, ring_uv), (24, (0, 16128, 16191, 63)),
+                         (22, (257, 319, 16191, 16129))):
+        texture, size = textures[material]
+        first = len(model_rows) // 10
+        quad_directory.extend((material, *uv, first))
+        for corners in ((0, 1, 2), (0, 2, 3)):
+            points = [Vertex(position, uv=(((uv[corner] & 255) + .5) / size,
+                                           ((uv[corner] >> 8) + .5) / size))
+                      for position, corner in zip(((0, 0, 0), (4, 0, 0), (0, 4, 0)), corners)]
+            # The source quad pool renders both sides. The GPU drops the
+            # back face, leaving one triangle with the original UV mapping.
+            append_geometry(meshlets, relocations, meshlet_count, points, ((0, 1, 2), (0, 2, 1)))
+            append_shades(model_rows, draws, meshlet_count, texture, 2048)
+            meshlet_count += 1
+    assets.bytes('LIVE_QUAD_MODELS', struct.pack(f'<{len(quad_directory)}H', *quad_directory))
+    shapes_path = path.parent / 'live-ability-meshes.json'
+    assets.sources.update((shapes_path, type(path)(__file__)))
+    shapes = json.loads(shapes_path.read_bytes())
+    if shapes['format'] != 'tankracer.live-ability-meshes.v1':
+        raise ValueError('unsupported ability mesh archive')
+    abilities = {'boost_cross': len(model_rows) // 10}
+    assets.texture('LIVE_BOOST_CROSS_ATLAS', payload, 64, 'Rgba4444')
+    symbols.append('LIVE_BOOST_CROSS_ATLAS')
+    # One column per light variant, two original 16x16 triangle tiles per column.
+    for variant in range(4):
+        meshlet_count = append_billboard(meshlets, relocations, meshlet_count, model_rows,
+                                         draws, len(symbols), ((variant, 0), (variant, 1)),
+                                         1 / 64, 120, separate_faces=True)
+    blast_tiles = install_light_atlas(assets, pickup, pickup_payload, blast_payload + blast_small_payload)
+    atlas = bytearray(256 * 256 * 2)
+    for tile in range(len(blast_quad_payload) // 512):
+        offset = level_offset(8, (tile % 16) * 16, (tile // 16) * 16)
+        atlas[offset:offset + 512] = blast_quad_payload[tile * 512:(tile + 1) * 512]
+    assets.texture('LIVE_BLAST_QUAD_ATLAS', atlas, 256, 'Rgba4444')
+    symbols.append('LIVE_PICKUP_LIGHT_ATLAS')
+    abilities['blast'] = len(model_rows) // 10
+    directory = path.with_name('sprite-pages.json')
+    assets.sources.update((directory, type(path)(__file__).with_name('bake_sprite_pages.py')))
+    smoke_pages, blast_pages = read_page_directory(directory, smoke_payload, blast_payload)
+    for face in range(0, len(blast_pages), 2):
+        left, right = blast_pages[face:face + 2]
+        split = UNKNOWN_PAGE not in (left, right) and left != right
+        # encode_mesh accepts UNORM16; supply the reference's exact Q16 texel centers.
+        meshlet_count = append_billboard(meshlets, relocations, meshlet_count, model_rows,
+                                         draws, len(symbols), blast_tiles[face:face + 2],
+                                         256 / 65535, 255, separate_faces=split)
+    small_blast_meshlets = []
+    for face in range(0, len(blast_pages), 2):
+        left, right = blast_pages[face:face + 2]
+        split = UNKNOWN_PAGE not in (left, right) and left != right
+        first_tile = len(blast_pages) + face
+        small_blast_meshlets.append(meshlet_count)
+        meshlet_count += append_billboard_geometry(
+            meshlets, relocations, meshlet_count, blast_tiles[first_tile:first_tile + 2],
+            256 / 65535, split)
+    abilities['tiled_sprite'] = len(model_rows) // 10
+    abilities['fireball_tile_pair'] = (len(smoke_payload) + len(glow_payload)) // (2 * 512)
+    meshlet_count = append_tiled_sprites(assets, smoke_payload + glow_payload + fireball_payload, meshlets,
+                                        relocations, meshlet_count, model_rows, draws)
+    abilities['pickup_light'] = len(model_rows) // 10
+    meshlet_count = append_pickup_template(meshlets, relocations, meshlet_count, model_rows, draws)
+    meshlet_count, flame_code = append_flame(assets, flame, flame_payload, shapes['models']['flame4'],
+                                             meshlets, relocations, meshlet_count, model_rows, draws)
+    abilities['shield'] = len(model_rows) // 10
+    meshlet_count, shield_code = append_shield(
+        assets, json.loads(shield_payload), shapes['models']['shield'],
+        meshlets, relocations, meshlet_count, model_rows, draws, symbols)
+    pages = smoke_pages + blast_pages
+    packed_pages = [0] * (len(pages) // 4)
+    for index, page in enumerate(pages):
+        if page != UNKNOWN_PAGE:
+            packed_pages[index // 4] |= (page + 1) << (4 * (index % 4))
+    page_code = (
+        f'static LIVE_SPRITE_PAGES:Buf<u16,{len(packed_pages)}>=Buf::new(['
+        + ','.join(map(str, packed_pages)) + ']);\n'
+        'pub fn live_sprite_page(index:u16)->u16 { '
+        '(LIVE_SPRITE_PAGES[index >> 2] >> ((index & 3) << 2)) & 15 }\n'
+        f'pub fn live_blast_pages(frame:u16)->u16 {{ '
+        f'(LIVE_SPRITE_PAGES[{len(smoke_pages)//4} + (frame >> 1)] >> ((frame & 1) << 3)) & 255 }}\n'
+    )
+    small_blast_code = (
+        f'static LIVE_SMALL_BLAST_MESHLETS:Buf<u16,{len(small_blast_meshlets)}>=Buf::new(['
+        + ','.join(map(str, small_blast_meshlets)) + ']);\n'
+        'pub fn live_small_blast_meshlet(frame:u16)->u16 { LIVE_SMALL_BLAST_MESHLETS[frame] }\n'
+        'pub fn live_small_blast_material()->UnlitMaterial { '
+        'UnlitMaterial::textured(LIVE_PICKUP_LIGHT_ATLAS, TextureAddressMode::ClampToEdge) }\n'
+    )
+    return meshlet_count, len(quad_directory) // 6, abilities, flame_code + shield_code + page_code + small_blast_code
+
+
+def append_billboard(meshlets, relocations, first, models, draws, texture, tiles, texel_uv, alpha,
+                     *, separate_faces=False):
+    count = append_billboard_geometry(meshlets, relocations, first, tiles, texel_uv, separate_faces)
+    models.extend(struct.pack('<5H', len(draws), 1, 4, 448, 16384))
+    draws.append((first, count, texture, 65535, (alpha << 8) | 255, 2, 0, 0))
+    return first + count
+
+
+def append_billboard_geometry(meshlets, relocations, first, tiles, texel_uv, separate_faces):
+    points = []
+    for (tile_x, tile_y), ids in zip(tiles, BILLBOARD_FACES, strict=True):
+        x, y = tile_x * 16 + .5, tile_y * 16 + .5
+        uvs = ((x, y), (x + 15, y), (x, y + 15))
+        points.extend(Vertex(BILLBOARD_POINTS[i], uv=(u * texel_uv, v * texel_uv))
+                      for i, (u, v) in zip(ids, uvs, strict=True))
+    if separate_faces:
+        count = 0
+        for start in (0, 3):
+            if append_geometry(meshlets, relocations, first + count, points[start:start + 3], ((0, 1, 2),)) != 1:
+                raise ValueError('a split billboard face needs one meshlet')
+            count += 1
+    else:
+        count = append_geometry(meshlets, relocations, first, points, ((0, 1, 2), (3, 4, 5)))
+    return count
+
+
+# Each 256-square smoke page has the same 128 pairs of triangular tiles.
+SMOKE_PAGE_PAIRS = 128
+SMOKE_PAGES = 4
+
+
+def append_smoke_templates(assets, meshlets, relocations, first, material):
+    for pair in range(SMOKE_PAGE_PAIRS):
+        tiles = [(tile >> 4, tile & 15) for tile in (2 * pair, 2 * pair + 1)]
+        count = append_billboard_geometry(meshlets, relocations, first + pair, tiles, 256 / 65535, False)
+        if count != 1:
+            raise ValueError('a resident smoke card must fit one meshlet')
+    # The SDK unlit draw row holds mesh range, material and RGBA tint.
+    draws = b''.join(struct.pack('<5H', first + pair, 1, material + page, 65535, 65535)
+                     for page in range(SMOKE_PAGES) for pair in range(SMOKE_PAGE_PAIRS))
+    assets.bytes('LIVE_SMOKE_DRAWS', draws)
+    return first + SMOKE_PAGE_PAIRS
+
+
+def pack_light_tiles(payload):
+    sector_order = [level_offset(4, x, y) for y in range(16) for x in range(16)]
+    packed = bytearray(len(payload))
+    for start in range(0, len(payload), 512):
+        for index, target in enumerate(sector_order):
+            src = start + index * 2
+            packed[start + target:start + target + 2] = payload[src:src + 2]
+    return packed
+
+
+def append_tiled_sprites(assets, payload, meshlets, relocations, first, models, draws):
+    assets.bytes('LIVE_SPRITE_TILES', pack_light_tiles(payload))
+    models.extend(struct.pack('<5H', len(draws), 1, 4, 448, 16384))
+    draws.append((first, 2, 0, 65535, 65535, 2, 0, 0))
+    uv = ((.5 / 16, .5 / 16), (15.5 / 16, .5 / 16), (.5 / 16, 15.5 / 16))
+    for face in BILLBOARD_FACES:
+        points = [Vertex(BILLBOARD_POINTS[i], uv=pos) for i, pos in zip(face, uv, strict=True)]
+        if append_geometry(meshlets, relocations, first, points, ((0, 1, 2),)) != 1:
+            raise ValueError('a sprite tile needs one native triangle meshlet')
+        first += 1
+    return first
+
+
+def append_flame(assets, manifest, payload, shape, meshlets, relocations, first, models, draws):
+    faces = shape['faces']
+    vertices = shape['vertices']
+    if len(faces) != 18 or manifest['faces'] != len(faces):
+        raise ValueError('FLAME4 requires the two authored cone surfaces')
+    directory = len(faces) * 16 * 2
+    tiles = payload[directory:]
+    tile_ids = list(struct.unpack(f'<{directory // 2}H', payload[:directory]))
+    if len(tiles) != manifest['tiles'] * 512 or any(tile >= manifest['tiles'] for tile in tile_ids):
+        raise ValueError('invalid FLAME4 tile directory')
+    # Native 32x32 levels contain four macro tiles in column order. The half-texel
+    # UV endpoints below keep bilinear sampling inside each 16x16 source tile.
+    packed = pack_light_tiles(tiles)
+    pages = []
+    for index, start in enumerate(range(0, len(packed), 2048)):
+        page = packed[start:start + 2048].ljust(2048, b'\0')
+        symbol = f'LIVE_FLAME_ATLAS_{index}'
+        assets.texture(symbol, page[:512] + page[1024:1536] + page[512:1024] + page[1536:], 32, 'Rgba4444')
+        pages.append(f'{symbol}_BYTES.first_sector')
+    if len(pages) > 64:
+        raise ValueError('FLAME4 atlas page index exceeds its six-bit field')
+    rows = bytearray()
+    face_models = {}
+    low, high = (round(texel * 65535 / 16) >> 1 for texel in (.5, 15.5))
+    for index, face in enumerate(faces):
+        cone = index // 9
+        points = [vertices[i] for i in face['indices']]
+        if face['flags'] & 65 != 1 or sorted(point[2] for point in points) != [(-210, -135)[cone], 0, 0]:
+            raise ValueError('FLAME4 face must be double-sided with one moving tip')
+        center = [round(sum(axis) * 64 / 3) for axis in zip(*points)]
+        rows.extend(struct.pack('<3h', *center))
+        for tile in dict.fromkeys(tile_ids[index::len(faces)]):
+            x = (tile & 1) << 15
+            y = (tile & 2) << 14
+            # Scale the stored native UVs so the sampler's interpolation rounds
+            # as close as possible to the standalone 16x16 texture.
+            uv = tuple(((x + u) / 65535, (y + v) / 65535)
+                       for u, v in ((low, low), (high, low), (low, high)))
+            geometry = [Vertex(tuple(axis / 1024 for axis in p), uv=tex)
+                        for p, tex in zip(points, uv, strict=True)]
+            count = append_geometry(meshlets, relocations, first, geometry, ((0, 1, 2), (0, 2, 1)))
+            model = len(models) // 10
+            if model >= 1024:
+                raise ValueError('FLAME4 model index exceeds its ten-bit field')
+            face_models[index, tile] = model | ((tile // 4) << 10)
+            models.extend(struct.pack('<5H', len(draws), 1, 4, 512, 8192))
+            draws.append((first, count, 0, 65535, 65535, 2, 0, 0))
+            first += count
+    ratios = [round((length + delta) * 4096 / length)
+              for delta in range(64) for length in (210, 135)]
+    style_entries = [face_models[index % len(faces), tile] for index, tile in enumerate(tile_ids)]
+    assets.bytes('LIVE_FLAME_FACES', rows + struct.pack(f'<{len(style_entries)}H', *style_entries)
+                 + struct.pack('<128H', *ratios))
+    code = f'pub static LIVE_FLAME_ATLAS_SECTORS:Buf<u16,{len(pages)}>=Buf::new([' + ','.join(pages) + ']);\n'
+    return first, code
+
+
+def append_shield(assets, data, shape, meshlets, relocations, first, models, draws, symbols):
+    palette, transfer, layouts = (data[key] for key in ('paletteRows', 'transfer', 'layouts'))
+    vertices, faces = shape['vertices'], shape['faces']
+    face_index = data['faceIndex']
+    if (data['format'] != 'tankracer.live-shield-light.v1' or len(faces) != len(face_index)
+            or not 0 < len(vertices) <= 32 or not 0 < len(faces) <= 256
+            or not 0 < len(palette) < 32768 or any(len(row) != 51 for row in palette)
+            or [len(row) for row in transfer] != list(range(1, 94))):
+        raise ValueError('invalid source shield tables')
+    tables = bytearray()
+
+    def place(data):
+        offset = 4096 + len(tables) // 2  # First 8 KiB is the 64×64 native texture.
+        tables.extend(data)
+        if len(tables) & 1:
+            tables.append(0)
+        return offset
+
+    def words(values):
+        return b''.join(struct.pack('<H', value & 65535) for value in values)
+
+    responses = place(b''.join(bytes(min(92, value) for value in row) + b'\0'
+                              for row in palette))
+    quantized = place(bytes(value for row in transfer for value in row))
+    directory, tiles = [], {}
+    for index, versions in enumerate(layouts):
+        if not versions:
+            continue  # The source texture is transparent in this UV triangle.
+        if len(versions) > 2 or len(tiles) >= 16:
+            raise ValueError('shield tile directory exceeds the native layout')
+        tiles[index] = len(tiles)
+        entry = []
+        for version in reversed(versions):
+            indices = version['indices']
+            witness = version['witness']
+            if (len(indices) != 256 or not 0 <= witness < len(palette)
+                    or any(not 0 <= value <= 65535 or (value & 32767) >= len(palette) for value in indices)):
+                raise ValueError('invalid shield edge-fill map')
+            entry.extend((witness, place(words(indices))))
+        directory.extend((entry + [0, 0])[:4])
+    tile_directory = place(words(directory))
+    face_rows = []
+    symbols.append('LIVE_SHIELD_ATLAS')
+    shield_models = 0
+    for face, layout in zip(faces, face_index, strict=True):
+        if not 0 <= layout < len(layouts):
+            raise ValueError('shield face refers to an unknown layout')
+        if face['flags'] & 1:
+            raise ValueError('shield face must use source single-sided culling')
+        ids = face['indices']
+        if len(ids) != 3 or any(not 0 <= index < len(vertices) for index in ids):
+            raise ValueError('invalid shield source triangle')
+        source = [vertices[index] for index in ids]
+        a, b = ([x - y for x, y in zip(p, source[0])] for p in source[1:])
+        normal = [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+        length = math.hypot(*normal)
+        if length == 0:
+            raise ValueError('degenerate source shield face')
+        n = [round(x * 4096 / length) for x in normal]
+        plane = round(sum(x * y for x, y in zip(n, source[0])) / 64)
+        center = [round(sum(axis) * 64 / 3) for axis in zip(*source)]
+        corners = ids[0] | (ids[1] << 5) | (ids[2] << 10)
+        if layout not in tiles or face['flags'] & 64:
+            face_rows.extend((0, *n, plane, *center, 65535, corners))
+            continue
+        tile = tiles[layout]
+        face_rows.extend((1 << tile, *n, plane, *center, shield_models, corners))
+        x, y = (tile // 4) * 16 + .5, (tile % 4) * 16 + .5
+        uv = ((x, y), (x + 15, y), (x, y + 15))
+        points = [Vertex(tuple(v / 1024 for v in p), uv=(u / 64, v / 64))
+                  for p, (u, v) in zip(source, uv, strict=True)]
+        count = append_geometry(meshlets, relocations, first, points, ((0, 2, 1),))
+        models.extend(struct.pack('<5H', len(draws), 1, 4, 512, 8192))
+        draws.append((first, count, len(symbols), 65535, 65535, 2, 0, 0))
+        first += count
+        shield_models += 1
+    face_directory = place(words(face_rows))
+    point_directory = place(words(component for point in vertices for component in point))
+    cache = 4096 + len(tables) // 2
+    if cache + len(palette) > 16384:
+        raise ValueError('shield tables, texture and computed palette exceed one DSEG page')
+    assets.bytes('LIVE_SHIELD_TABLES', tables)
+    constants = dict(RESPONSES=responses, QUANTIZED=quantized, TILES=tile_directory,
+                     TILE_COUNT=len(tiles), FACES=face_directory, SOURCE_FACES=len(faces),
+                     VERTICES=point_directory, VERTEX_COUNT=len(vertices),
+                     CACHE=cache, COLOR_COUNT=len(palette), TABLE_WORDS=len(tables) // 2)
+    code = ('mod static_buffer; use static_buffer::StaticBuffer;\n'
+            '#[static_buffer] pub const LIVE_SHIELD_BANK:StaticBuffer=StaticBuffer::new(32768,32768);\n'
+            '#[static_buffer] pub const LIVE_SHIELD_FOLDED_BANK:StaticBuffer=StaticBuffer::new(9392,32768);\n'
+            'pub const LIVE_PROFILE_ROLLS_VERTEX_WORDS:u16=300;\n'
+            'pub fn live_shield_folded_sector()->u16 { LIVE_SHIELD_FOLDED_BANK.first_sector() }\n'
+            'pub fn live_shield_folded_material()->UnlitMaterial {\n'
+            'UnlitMaterial::textured(TextureDesc::from_memory(GpuMemory::from_buffer(LIVE_SHIELD_FOLDED_BANK),'
+            'TextureLayout::square(64,TextureFormat::Rgba4444,Mipmaps::BaseOnly)),'
+            'TextureAddressMode::ClampToEdge) }\n'
+            'pub const LIVE_SHIELD_ATLAS:TextureDesc=TextureDesc::from_memory('
+            'GpuMemory::from_buffer(LIVE_SHIELD_BANK),'
+            'TextureLayout::square(64,TextureFormat::Rgba4444,Mipmaps::BaseOnly));\n')
+    code += ''.join(f'pub const LIVE_SHIELD_{key}:u16={value};\n' for key, value in constants.items())
+    return first, code
+
+
+def install_light_atlas(assets, pickup, payload, blast):
+    keys = pickup['keys']
+    if (not keys or keys != sorted(set(keys))
+            or any(not 0 < key < 32768 for key in keys)):
+        raise ValueError('invalid pickup light style directory')
+    if len(payload) != 256 * 256 * 2 or hashlib.sha256(payload).hexdigest() != pickup['sha256']:
+        raise ValueError('pickup light atlas differs from its manifest')
+    first = len(keys) * 2
+    tile_count = len(blast) // 512
+    if first + tile_count > 256:
+        raise ValueError('pickup and blast tiles exceed the native light atlas')
+    # The pickup runtime addresses the original tile positions by style index.
+    atlas = bytearray(payload)
+    tiles = []
+    for face, slot in enumerate(range(first, first + tile_count)):
+        x, y = slot % 16, slot // 16
+        offset = level_offset(8, x * 16, y * 16)
+        if any(atlas[offset:offset + 512]):
+            raise ValueError('blast tile overlaps occupied light atlas storage')
+        atlas[offset:offset + 512] = blast[face * 512:(face + 1) * 512]
+        tiles.append((x, y))
+    assets.bytes('LIVE_PICKUP_LIGHT_KEYS', struct.pack(f'<{len(keys)}H', *keys))
+    assets.texture('LIVE_PICKUP_LIGHT_ATLAS', atlas, 256, 'Rgba4444')
+    return tiles
+
+
+def append_pickup_template(meshlets, relocations, first, models, draws):
+    # A 16x16 tile occupies one native texture macro. Every triangle uses the
+    # same UVs, with the recorder binding a read-only view of the selected tile.
+    positions = ((0, 0, 0), (4, 0, 0), (0, 4, 0))
+    uv = ((.5, .5), (15.5, .5), (.5, 15.5))
+    points = [Vertex(pos, uv=(u / 16, v / 16))
+              for pos, (u, v) in zip(positions, uv, strict=True)]
+    # Rays and waves have opposite winding in the same camera plane. The
+    # native rasterizer keeps the front face of this double-sided template.
+    count = append_geometry(meshlets, relocations, first, points, ((0, 1, 2), (0, 2, 1)))
+    models.extend(struct.pack('<5H', len(draws), 1, 4, 2048, 16384))
+    draws.append((first, count, 0, 65535, 65535, 2, 0, 0))
+    return first + count
+
+
+def append_geometry(meshlets, relocations, index, points, triangles):
+    binary, count, pointers = encode_mesh(points, triangles)
+    directory_end = relocations[0][1]
+    if (index + count) * 4 > directory_end:
+        raise ValueError('live effect meshlets exceed reserved directory space')
+    for item, (directory, start) in enumerate(pointers):
+        _, span = struct.unpack_from('<HH', binary, directory)
+        at = (index + item) * 4
+        struct.pack_into('<HH', meshlets, at, 0, span)
+        relocations.append((at, len(meshlets)))
+        meshlets.extend(binary[start:start + (span + 1) * 128])
+    return count
+
+
+def append_shades(models, draws, meshlet, texture, radius):
+    for alpha in (72, 128, 184, 255):
+        models.extend(struct.pack('<5H', len(draws), 1, 4, radius, 16384))
+        draws.append((meshlet, 1, texture, 65535, (alpha << 8) | 255, 2, 0, 0))
