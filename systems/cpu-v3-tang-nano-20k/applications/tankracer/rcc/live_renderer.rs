@@ -13,6 +13,7 @@ mod live_mesh;
 mod live_pose;
 mod live_scene;
 mod live_shadow;
+mod live_hud;
 mod map_stage;
 mod race_props;
 mod range_map;
@@ -44,6 +45,7 @@ pub struct Renderer {
     models: Models,
     scene: live_scene::SceneModels,
     shadows: live_shadow::Shadows,
+    hud: live_hud::Hud,
     particles: live_fx::Particles,
     player_mesh: live_mesh::PlayerMesh,
     opponent_guns: live_mesh::OpponentGuns,
@@ -105,6 +107,7 @@ impl Renderer {
             models,
             scene: live_scene::SceneModels::new(),
             shadows: live_shadow::Shadows::new(),
+            hud: live_hud::Hud::new(),
             particles: live_fx::Particles::new(),
             player_mesh: live_mesh::PlayerMesh::new(),
             opponent_guns: live_mesh::OpponentGuns::new(),
@@ -182,6 +185,7 @@ impl Renderer {
         let mut tail = dynamic::record_units(
             cb, &mut self.world, &self.atlas, &mut self.models, &targets, &shadows,
         );
+        if crate::DRIVING_LIVE_INPUT { self.hud.record(&mut tail, scene); }
         let list = tail.finish_list();
         if self.active && !self.display.try_wait_swap() {
             self.display.wait_vblank();

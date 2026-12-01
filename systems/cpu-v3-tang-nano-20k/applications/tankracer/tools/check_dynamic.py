@@ -15,6 +15,10 @@ from prop_ring_assets import build as build_prop_ring
 from route_ring import fixed_words
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+from PIL import Image
+from native_asset_source import Sources
+from static_assets import add_race_hud
+import ui_font
 from gpu_texture_layout import level_offset
 from bake_sprite_pages import UNKNOWN_PAGE, adjacent_quantization, read_page_directory
 from live_assets import build as build_live
@@ -26,6 +30,27 @@ ASSETS=Path(__file__).resolve().parents[1]/'assets/england'
 
 def words(data):
     return list(struct.unpack('<'+'H'*(len(data)//2),data))
+
+
+class RaceHudAtlas(unittest.TestCase):
+    def test_native_tiles_reassemble_the_icon_sheet_and_instrument(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Sources(tmp)
+            add_race_hud(assets)
+            native = ui_font.preview((Path(tmp) / 'race_font.bin').read_bytes())
+            sheet = Image.open(Path(__file__).resolve().parents[1] / 'assets/hud/race-hud.png')
+            tiles = [(icon * 24 + col * 8, row * 16)
+                     for icon in range(9) for row in range(2) for col in range(3)]
+            tiles.extend((x, 32) for x in range(0, 152, 8))
+            tiles.extend((x, 48) for x in range(0, 152, 8))
+            tiles.extend((x, 64) for x in range(0, 160, 8))
+            first = ord('Z') + 1
+            for code, (left, top) in enumerate(tiles, first):
+                for y in range(16):
+                    for x in range(8):
+                        pixel = native.getpixel((code % 16 * 8 + x, code // 16 * 16 + y))
+                        source = sheet.getpixel((left + x, top + y))
+                        self.assertEqual(ui_font.rgba5551(*pixel), ui_font.rgba5551(*source))
 
 
 class Capture:

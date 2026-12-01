@@ -36,6 +36,50 @@ CLUSTER_GROUPS = 32
 MAX_MESHLETS = 5460
 
 
+def add_race_hud(assets):
+    import ui_font
+    from PIL import Image
+
+    art = Path(__file__).resolve().parents[1] / 'assets/hud/race-hud.png'
+    with Image.open(art) as image:
+        if image.size != (216, 80):
+            raise ValueError('race HUD expects an icon strip, instrument tiles and race numerals')
+        pixels = image.convert('RGBA').load()
+
+    atlas = ui_font.base_asset('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/ : .')
+    def tile(x, y):
+        for row in range(16):
+            for col in range(8):
+                # Native UI swaps the middle address bit on odd scan lines.
+                color = pixels[x + (col ^ ((row & 1) * 2)), y + row]
+                atlas.extend(struct.pack('<H', ui_font.rgba5551(*color)))
+
+    icons = len(atlas) // 256
+    for icon in range(9):
+        for row in range(2):
+            for col in range(3):
+                tile(icon * 24 + col * 8, row * 16)
+    instrument = len(atlas) // 256
+    for col in range(8):
+        tile(col * 8, 32)
+    digits = len(atlas) // 256
+    for col in range(11):  # 0..9 and a blank for leading positions
+        tile(64 + col * 8, 32)
+
+    heading = len(atlas) // 256
+    for col in range(19):  # pictograms, clock cap, lap limit, punctuation, four ordinal suffixes
+        tile(col * 8, 48)
+    counters = len(atlas) // 256
+    for col in range(20):  # two adjacent tiles for each 16x16 race numeral
+        tile(col * 8, 64)
+
+    assets.atlas('RACE_FONT', atlas)
+    assets.sources.update((*ui_font.SOURCES, art))
+    for name, first in [('ICONS', icons), ('INSTRUMENT', instrument), ('DIGITS', digits), ('HEADING', heading),
+                        ('COUNTERS', counters)]:
+        assets.declarations.append(f'pub const HUD_{name}:u16={first};\n')
+
+
 def vector(values, length, name):
     if len(values) != length or any(type(v) not in (int, float) or not math.isfinite(v)
                                     for v in values):
@@ -469,6 +513,8 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
     if prop_ring != 'off' and route_input is None:
         raise ValueError('the prop ring requires an authored route')
     assets = Sources(output)
+    if combined:
+        add_race_hud(assets)
     with zipfile.ZipFile(io.BytesIO(map_data)) as package:
         source = json.loads(package.read("scene.json"))
         if source["version"] != 1:

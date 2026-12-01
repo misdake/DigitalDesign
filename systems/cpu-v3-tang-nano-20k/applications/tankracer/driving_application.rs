@@ -315,6 +315,7 @@ pub const COMBINED_APPLICATION: Definition = Definition {
             "mesh_break",
             "particle_sprite",
             "quad_pool",
+            "live_hud",
         ] {
             (context.watch)(
                 &context
@@ -322,6 +323,9 @@ pub const COMBINED_APPLICATION: Definition = Definition {
                     .join(format!("applications/tankracer/rcc/{name}.rs")),
             );
         }
+        (context.watch)(
+            &context.root.join("applications/tankracer/assets/hud/race-hud.png"),
+        );
         if std::env::var_os("TANKRACER_CAMERA_INPUT").is_none() {
             std::env::set_var(
                 "TANKRACER_CAMERA_INPUT",
