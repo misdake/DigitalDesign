@@ -39,7 +39,7 @@ pub fn prepared_group_test(){
  let mut native=gpu_native_scratch();native[31u16]=1;MODEL[44u16]=1;native[5u16]=1;native[120u16]=9;native[65u16]=1;MODEL[36u16]=65535;native[110u16]=1;
  check(gpu_mesh_draw(GPU_PREPARED_RECORD,MESH.as_array(),MODEL.as_array(),native));native[120u16]=11;MODEL[36u16]=0x4567;MODEL[44u16]+=1;
  check(gpu_mesh_draw(GPU_PREPARED_RECORD,MESH.as_array(),MODEL.as_array(),native));
- check(gpu_group_end(GPU_PREPARED_RECORD));check(!gpu_group_end(GPU_PREPARED_RECORD));check(gpu_group_part_ready(owner));
+ check(gpu_group_end(GPU_PREPARED_RECORD,false));check(!gpu_group_end(GPU_PREPARED_RECORD,false));check(gpu_group_part_ready(owner));
  let pool=gpu_arena_alloc(false,GpuObjectKind::PreparedPool);
  check(gpu_group_pool_init(pool,unsafe{GpuMemory::from_sectors(0xc100,80)}));
  let first=gpu_group_pool_allocate(pool,1024,2048);check(first!=0);let old=gpu_arena_handle(first);
@@ -49,7 +49,7 @@ pub fn prepared_group_test(){
  let fresh=gpu_arena_handle(replacement);check(fresh.generation.low!=old.generation.low||fresh.generation.high!=old.generation.high);
  check(gpu_arena_data(replacement)[GPU_PREPARED_COMMAND]==0xc100);
  check(gpu_group_part_begin(second));gpu_group_abandon(GPU_PREPARED_RECORD);check(!gpu_group_part_ready(second));
- check(gpu_group_part_begin(replacement));check(gpu_group_end(GPU_PREPARED_RECORD));
+ check(gpu_group_part_begin(replacement));check(gpu_group_end(GPU_PREPARED_RECORD,false));
  check(gpu_packet_begin(0,0x8800,0x9000,0,0,0));
  let c=gpu_record_data(0);let used=c[GPU_RECORD_COMMAND_USED];
  check(gpu_group_part_append(0,replacement));check(c[GPU_RECORD_COMMAND_USED]==used);
