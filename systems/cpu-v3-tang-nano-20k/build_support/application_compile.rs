@@ -125,6 +125,13 @@ pub(super) fn compile_program(
         .map_err(source_failure)
     }?;
     let static_words = program.debug.static_data_end;
+    if options.heap_size != 0 && static_words > usize::from(options.heap_begin) {
+        return Err(BuildDiagnostic::new(
+            "target memory layout",
+            format!("static data ends at {static_words:#06x}, crossing heap start {:#06x}",
+                    options.heap_begin),
+        ));
+    }
     let mut static_data = vec![0; static_words * 2];
     for (address, value) in program.take_static_initializers() {
         static_data[address as usize * 2..address as usize * 2 + 2]
