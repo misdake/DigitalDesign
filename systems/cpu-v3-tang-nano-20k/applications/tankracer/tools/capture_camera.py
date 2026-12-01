@@ -5,8 +5,10 @@ import gzip
 import json
 from pathlib import Path
 
+from camera_path import recording_view
 
-def camera_samples(path, start, step, count):
+
+def camera_samples(path, start, step, count, *, integer_pose=False):
     open_trace = gzip.open if path.suffix == '.gz' else open
     with open_trace(path, 'rt', encoding='utf-8') as stream:
         header = json.loads(next(stream))
@@ -28,11 +30,12 @@ def camera_samples(path, start, step, count):
                 if index in watched:
                     state[index] = value
             if sequence >= start and (sequence - start) % step == 0:
-                eye = tuple(state[i] / 1024 for i in position)
-                forward = tuple(state[i] / 4096 for i in matrix[6:])
-                up = tuple(state[i] / 4096 for i in matrix[3:6])
-                yield dict(eye=eye, target=[p + d for p, d in zip(eye, forward)],
-                           up=up, label=f'recorded-{sequence}')
+                eye = [state[i] for i in position]
+                basis = [state[i] for i in matrix]
+                view = recording_view(eye, basis, f'recorded-{sequence}')
+                if integer_pose:
+                    view['integer_pose'] = [v >> 3 for v in eye] + basis
+                yield view
 
 
 def main():

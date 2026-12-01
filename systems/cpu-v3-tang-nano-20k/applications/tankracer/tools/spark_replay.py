@@ -139,31 +139,9 @@ def qualification(replay, frame, sine):
     if any(batch[3] for batch in batches(before)):
         previous = replay_sample(frames['frames'], sequence - 1, before)
     current = replay_sample(frames['frames'], sequence, after)
-    expected_pool = after['impact_pool'].copy()
-    stale = []
-    if previous is not None:
-        slot = previous['slot']
-        batch = batches(before)[slot]
-        following = batches(after)[slot]
-        if not following[3] or batch[5] == following[5]:
-            for i in range(10):
-                particle = batch[6 + i * 11:17 + i * 11]
-                head, tail, speed, second_speed, pitch, second_pitch, yaw, second_yaw, handle = particle[:9]
-                # Alive template batches only retain stale ordinary line
-                # positions. Shared aliases and every marker stay canonical.
-                if not 2 <= handle < 100 or (speed, pitch, yaw) != (second_speed, second_pitch, second_yaw):
-                    continue
-                offset = 8 + handle * 8
-                if expected_pool[offset + 6:offset + 8] != before['impact_pool'][offset + 6:offset + 8]:
-                    raise ValueError(f'ordinary spark line {handle} was reused in this fixture')
-                for axis in range(6):
-                    if axis != 1 or expected_pool[offset + 1] != -536870912:
-                        expected_pool[offset + axis] = before['impact_pool'][offset + axis]
-                stale.append(handle)
     return dict(initial=pack_visual(previous, sine, 'center'),
                 low=pack_visual(current, sine, 'center_lower'),
-                high=pack_visual(current, sine, 'center_upper'),
-                expected_pool=expected_pool, stale=stale)
+                high=pack_visual(current, sine, 'center_upper'))
 
 
 def main():
