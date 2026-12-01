@@ -43,6 +43,43 @@ impl Default for CpuV3SystemSim {
 }
 
 impl CpuV3SystemSim {
+    /// Copy a settled board checkpoint with independent memory and devices.
+    pub fn fork_quiescent(&self) -> Result<Self, &'static str> {
+        if self.gpu().busy()
+            || self.waiting_for_vblank()
+            || self.blocked_on_vblank()
+            || self.display().swap_pending()
+        {
+            return Err("checkpoint has pending GPU or display work");
+        }
+        let control = self
+            .cpu
+            .device::<SystemControlDevice>(SYSTEM_CONTROL_DEVICE)
+            .ok_or("checkpoint has no system control")?;
+        if control.active_watch().is_some() {
+            return Err("checkpoint has an active system watch");
+        }
+        let input = self
+            .cpu
+            .device::<InputSnapshotDevice>(INPUT_DEVICE)
+            .ok_or("checkpoint has no input device")?;
+        let observation = self
+            .cpu
+            .device::<crate::ObservationDevice>(7)
+            .ok_or("checkpoint has no observation device")?;
+        let mut cpu = self.cpu.fork_without_devices();
+        cpu.attach_device(SYSTEM_CONTROL_DEVICE, Box::new(control.clone()));
+        cpu.attach_device(DISPLAY_DEVICE, Box::new(self.display().clone()));
+        cpu.attach_device(GPU_DEVICE, Box::new(self.gpu().clone()));
+        cpu.attach_device(INPUT_DEVICE, Box::new(input.clone()));
+        cpu.attach_device(7, Box::new(observation.clone()));
+        Ok(Self {
+            cpu,
+            vblank_mode: self.vblank_mode,
+            host_submicro_nanos: self.host_submicro_nanos,
+        })
+    }
+
     pub fn new(vblank_mode: VBlankMode) -> Self {
         Self::with_cpu(CpuV3Sim::default(), vblank_mode)
     }

@@ -7,7 +7,7 @@ use crate::{Device, Word};
 use std::cell::Cell;
 /// Device-0 model of the system-control block. The UART transmitter is never
 /// busy; writes are captured for test assertions.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SystemControlDevice {
     pub led: Option<Word>,
     pub uart: Vec<u8>,

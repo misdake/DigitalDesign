@@ -14,7 +14,7 @@ pub const GPU_STATUS: u8 = 2;
 pub const GPU_STATUS_BUSY: u16 = 1;
 pub const GPU_STATUS_TRANSPORT_ERROR: u16 = 2;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct GpuDevice {
     count_minus_one: u16,
     staged: bool,

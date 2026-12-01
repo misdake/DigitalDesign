@@ -111,6 +111,27 @@ impl Default for CpuV3Sim {
 }
 
 impl CpuV3Sim {
+    /// Copy the architecture and physical memory. The board model supplies
+    /// independent device state for the returned CPU.
+    pub fn fork_without_devices(&self) -> Self {
+        Self {
+            registers: self.registers,
+            fpu_registers: self.fpu_registers,
+            fpu_accumulator: self.fpu_accumulator,
+            memory: self.memory.clone(),
+            devices: std::array::from_fn(|_| None),
+            boot_window: self.boot_window.clone(),
+            pc: self.pc,
+            code_segment: self.code_segment,
+            data_segments: self.data_segments,
+            prefix: self.prefix,
+            pending_test: self.pending_test,
+            retired_words: self.retired_words,
+            halted: self.halted,
+            halt_signal: self.halt_signal,
+        }
+    }
+
     /// Construct a board cold state with a fixed entry segment. The generic
     /// CPU and all existing benchmark constructors retain segment zero.
     pub fn with_initial_code_segment(words: usize, segment: Word) -> Self {

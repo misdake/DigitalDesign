@@ -35,6 +35,7 @@ pub const DISPLAY_STATUS_MEMORY_ERROR: u16 = 1 << 4;
 const MAX_FRAMEBUFFER_BASE: u32 = (1 << 22) - FRAMEBUFFER_WORDS;
 
 /// Host-side model of the frame-index and framebuffer-swap registers.
+#[derive(Clone)]
 pub struct DisplayDevice {
     frame_index: Cell<u16>,
     active_base: Cell<u32>,

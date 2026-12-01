@@ -75,6 +75,7 @@ fn column_offset(x: usize, y: usize) -> usize {
 }
 
 /// Work is counted in commands and halfwords touched, never GPU cycles.
+#[derive(Clone)]
 pub struct Executor {
     maximum_work: usize,
     texture_probe: bool,

@@ -44,9 +44,13 @@ fn resumes_native_at_nonzero_instruction_boundary() {
     assert_eq!(sim.cpu().pc(), resume);
     assert_eq!(sim.cpu().physical_memory_slice()[0x10000], 42);
     assert_eq!(sim.cpu().fpu_registers()[1], 42);
-    let mut native = CpuV3SystemEmu::from_instruction_sim(sim).unwrap();
+    let mut checkpoint = sim.fork_quiescent().unwrap();
+    checkpoint.cpu_mut().physical_memory_mut()[0x10000] = 77;
+    assert_eq!(sim.cpu().physical_memory_slice()[0x10000], 42);
+    let mut native = CpuV3SystemEmu::from_instruction_sim(checkpoint).unwrap();
     assert_eq!(native.core().program_counter(), resume);
     assert_eq!(native.core().architectural_f_registers()[1], 42);
+    assert_eq!(native.inspect_cpu_words(0x10000, 1).unwrap(), [77]);
     for _ in 0..15_000 {
         let out = native.step().unwrap();
         assert!(!out.fault);

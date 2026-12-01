@@ -27,7 +27,7 @@ struct State {
     changed: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct InputSnapshotDevice {
     state: Cell<State>,
 }
