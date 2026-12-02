@@ -455,19 +455,24 @@ fn main(){
     let asset=AssetBytes{first_sector:0xb0ff,sector_count:2,byte_len_lo:256,byte_len_hi:0};
     let split=AssetBytes{first_sector:0xb1ff,sector_count:2,byte_len_lo:256,byte_len_hi:0};
     let saved=read_dseg_page(3);
+    let world:Buf<u16,24>=Buf::new([0,1,0,0,0,0,0,3,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0]);
+    let mut moved_world=world.as_array();
+    let cross=UnlitAssetDraws{asset:split,word:60,count:1,half_color:true};
+    let mut table:Buf<UnlitMaterial,1>=Buf::new([UnlitMaterial::colored()]);
+    let mut materials=table.as_array();
+    let texture=TextureDesc{memory:unsafe{GpuMemory::from_sectors(0xa800,64)},size_log2:6,full_mip:false,format:TextureFormat::Rgba4444};
     {
         let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
         pass.set_camera(camera.ptr());
         pass.set_state(state.ptr());
+        signal(7,0);
         // Three rows end exactly at the 16-bit aperture address wrap.
         let batch=UnlitAssetDraws{asset,word:49,count:3,half_color:true};
         unsafe{pass.draw_unlit_asset_batch(model.ptr(),mesh.ptr(),MATERIALS.as_array(),&batch);}
         if read_dseg_page(3)!=saved{halt(0x6001);}
         let batch=UnlitAssetDraws{asset:split,word:60,count:3,half_color:true};
-        let world:Buf<u16,24>=Buf::new([0,1,0,0,0,0,0,3,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0]);
         unsafe{pass.draw_unlit_asset_batch_world(model.ptr(),mesh.ptr(),MATERIALS.as_array(),&batch,world.as_array());}
         if read_dseg_page(3)!=saved{halt(0x6002);}
-        let mut moved_world=world.as_array();
         moved_world[7u16]=5;
         unsafe{pass.draw_unlit_asset_batch_world_from_owners(&mut model,&mesh,MATERIALS.as_array(),&batch,moved_world);}
         if read_dseg_page(3)!=saved{halt(0x6004);}
@@ -482,8 +487,45 @@ fn main(){
         unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,MATERIALS.as_array(),&empty,moved_world);}
         unsafe{pass.draw_unlit_asset_batch(model.ptr(),mesh.ptr(),MATERIALS.as_array(),&batch);}
         if read_dseg_page(3)!=saved{halt(0x6006);}
+        let single=UnlitAssetDraws{asset,word:59,count:1,half_color:true};
+        let mut instance=0u16;
+        signal(7,1);
+        while instance<16 {
+            moved_world[7u16]=11+instance;
+            unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,MATERIALS.as_array(),&single,moved_world);}
+            if read_dseg_page(3)!=saved{halt(0x6007);}
+            instance+=1;
+        }
+        signal(7,2);
+        // The single record crosses the DSEG3 page. Reuse it while changing
+        // both its World and the same-address material table.
+        moved_world[7u16]=27;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&cross,moved_world);}
+        moved_world[7u16]=28;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&cross,moved_world);}
+        materials[0u16]=UnlitMaterial::textured(texture,TextureAddressMode::ClampToEdge);
+        moved_world[7u16]=29;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&cross,moved_world);}
+        moved_world[7u16]=30;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&cross,moved_world);}
+        if read_dseg_page(3)!=saved{halt(0x6008);}
     }
     if dcache_clean_all()!=0{halt(0x6003);}
+    signal(8,commands.command_words());
+    commands.reset();
+    signal(7,3); // The harness replaces the row between recordings.
+    {
+        let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
+        pass.set_camera(camera.ptr());
+        pass.set_state(state.ptr());
+        moved_world[7u16]=31;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&cross,moved_world);}
+        moved_world[7u16]=32;
+        unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&cross,moved_world);}
+        if read_dseg_page(3)!=saved{halt(0x6009);}
+    }
+    if dcache_clean_all()!=0{halt(0x600a);}
+    signal(8,commands.command_words());
     halt(0x600d);
 }"#;
     let linked: [u16; 15] = [
@@ -499,7 +541,23 @@ fn main(){
             let first = sector * 64 + word;
             memory[first..first + linked.len()].copy_from_slice(&linked);
         }
+        let mut milestones = [0; 3];
+        let mut snapshots = Vec::new();
         let finished = (0..1_000_000).any(|_| match cpu.step().unwrap() {
+            StepOutcome::Signaled(event) if event.signal_type == 7 => {
+                if event.value == 3 {
+                    let address = 0xb1ff * 64 + 60;
+                    cpu.physical_memory_mut()[address + 3..address + 5]
+                        .copy_from_slice(&[0x1357, 0xcc88]);
+                } else {
+                    milestones[usize::from(event.value)] = cpu.retired_words();
+                }
+                false
+            }
+            StepOutcome::Signaled(event) if event.signal_type == 8 => {
+                snapshots.push(linked_unlit_worlds(cpu.physical_memory_mut(), event.value));
+                false
+            }
             StepOutcome::Halted { signal } => {
                 assert_eq!(signal, 0x600d);
                 true
@@ -510,26 +568,25 @@ fn main(){
             finished,
             "linked draw recording exceeded its instruction bound"
         );
-        let memory = cpu.physical_memory_mut();
-        let mut active_world = None;
-        let mut world_uploads = 0;
-        let mut tints = Vec::new();
-        let mut translations = Vec::new();
-        for [low, high] in memory[0x9800 * 64..0x9800 * 64 + 256].as_chunks::<2>().0 {
-            if high >> 12 == 1 && (low >> 3) & 127 == 80 {
-                world_uploads += 1;
-                let sector = (usize::from(high & 4095) << 4) | usize::from(low >> 12);
-                active_world = Some(&memory[sector * 64..sector * 64 + 64]);
-            } else if high >> 12 == 3 {
-                let world = active_world.expect("draw must have a World binding");
-                assert_eq!(world[56] & 24, 16, "alpha blend with depth write disabled");
-                tints.push([world[60], world[61]]);
-                translations.push([world[6], world[7]]);
-            }
-        }
+        println!(
+            "linked unlit draws (debug={debug}): mixed {}, single {}, code {} words",
+            milestones[1] - milestones[0],
+            milestones[2] - milestones[1],
+            program.total_code_words(),
+        );
+        assert_eq!(snapshots.len(), 2);
+        let (uploads, first) = &snapshots[0];
+        let tints: Vec<_> = first.iter().map(|row| [row[0], row[1]]).collect();
+        let translations: Vec<_> = first.iter().map(|row| [row[2], row[3]]).collect();
+        let textures: Vec<_> = first.iter().map(|row| row[4]).collect();
         assert_eq!(
             tints,
-            [[0x667f, 0xb07c], [0x0338, 0xa177], [0x0338, 0xa177]].repeat(5)
+            [[0x667f, 0xb07c], [0x0338, 0xa177], [0x0338, 0xa177]]
+                .repeat(5)
+                .into_iter()
+                .chain([[0x0338, 0xa177]; 16])
+                .chain([[0x667f, 0xb07c]; 4])
+                .collect::<Vec<_>>()
         );
         assert_eq!(
             translations,
@@ -550,13 +607,48 @@ fn main(){
                 [0, 5],
                 [0, 5]
             ]
+            .into_iter()
+            .chain((11..31).map(|x| [0, x]))
+            .collect::<Vec<_>>()
         );
-        assert_eq!(world_uploads, 10);
-        for (sector, word) in [(0xb0ff, 49), (0xb1ff, 60)] {
-            let first = sector * 64 + word;
-            assert_eq!(&memory[first..first + linked.len()], &linked);
+        assert_eq!(*uploads, 30);
+        assert_eq!(textures, [vec![0; 33], vec![0xa800; 2]].concat());
+        let (uploads, second) = &snapshots[1];
+        assert_eq!(*uploads, 2);
+        assert_eq!(
+            second,
+            &[
+                [0x092b, 0xcc44, 0, 31, 0xa800],
+                [0x092b, 0xcc44, 0, 32, 0xa800]
+            ]
+        );
+        let memory = cpu.physical_memory_mut();
+        let first = 0xb0ff * 64 + 49;
+        assert_eq!(&memory[first..first + linked.len()], &linked);
+        let first = 0xb1ff * 64 + 60;
+        let mut replaced = linked;
+        replaced[3..5].copy_from_slice(&[0x1357, 0xcc88]);
+        assert_eq!(&memory[first..first + linked.len()], &replaced);
+    }
+}
+
+fn linked_unlit_worlds(memory: &[u16], count: u16) -> (usize, Vec<[u16; 5]>) {
+    let mut active_world = None;
+    let mut uploads = 0;
+    let mut rows = Vec::new();
+    let base = 0x9800 * 64;
+    for [low, high] in memory[base..base + usize::from(count)].as_chunks::<2>().0 {
+        if high >> 12 == 1 && (low >> 3) & 127 == 80 {
+            uploads += 1;
+            let sector = (usize::from(high & 4095) << 4) | usize::from(low >> 12);
+            active_world = Some(&memory[sector * 64..sector * 64 + 64]);
+        } else if high >> 12 == 3 {
+            let world = active_world.expect("draw must have a World binding");
+            assert_eq!(world[56] & 24, 16, "alpha blend with depth write disabled");
+            rows.push([world[60], world[61], world[6], world[7], world[52]]);
         }
     }
+    (uploads, rows)
 }
 
 fn compile_bank_fixture(source: &str, debug: bool, label: &str) -> rcc_backend::CpuV3Program {
@@ -565,4 +657,225 @@ fn compile_bank_fixture(source: &str, debug: bool, label: &str) -> rcc_backend::
     let mut options = rcc_backend::CompilerOptions::for_separate_code_and_data_segments(0);
     options.gpu_debug = debug;
     rcc_backend::try_compile(parsed, &options, "main").unwrap()
+}
+
+#[test]
+fn linked_unlit_position_runs_match_individual_recording() {
+    const SOURCE: &str = r#"mod gpu_api;use gpu_api::*;
+mod static_assets;use static_assets::AssetBytes;
+fn main(){
+    let memory=CommandMemory::new(
+        unsafe{GpuMemory::from_sectors(0x9800,COMMAND_SECTORS)},
+        unsafe{GpuMemory::from_sectors(0x9a00,PUSH_SECTORS)});
+    let mut gpu=Gpu::init(GpuConfig::single(memory));
+    let mut commands=gpu.command_buffer();
+    let camera=Camera::new(CameraDesc::new(Vec3::zero(),Vec3::zero(),
+        Projection::from_focal_pixels(fix32::from_int(200),fix32::from_int(120))));
+    let mut model=Transform::new(Pose::identity());
+    let state=RenderState::new(RenderStateDesc::transparent(Lighting::ambient(fix32::one())));
+    let color=ColorBuffer::from_memory(unsafe{GpuMemory::from_sectors(0x8000,2048)});
+    let depth=DepthBuffer::from_memory(unsafe{GpuMemory::from_sectors(0x9000,2048)});
+    let mesh=Mesh::from_native(MeshDesc{directory_sector:0xa000,directory_word:0,meshlet_count:1,
+        storage:unsafe{GpuMemory::from_sectors(0xa000,16)}});
+    // The five-word row straddles a DSEG3 page.
+    let asset=AssetBytes{first_sector:0xb1ff,sector_count:2,byte_len_lo:256,byte_len_hi:0};
+    let mut batch=UnlitAssetDraws{asset,word:60,count:1,half_color:true};
+    let texture=TextureDesc{memory:unsafe{GpuMemory::from_sectors(0xa800,64)},size_log2:6,
+        full_mip:false,format:TextureFormat::Rgba4444};
+    let table:Buf<UnlitMaterial,1>=Buf::new([UnlitMaterial::colored()]);
+    let mut materials=table.as_array();
+    let world:Buf<u16,24>=Buf::new([0,1,0,0,0,0,0,5,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0]);
+    let mut first=world.as_array();
+    let poses:Buf<u16,48>=Buf::new([0;48]);
+    let mut following=poses.as_array();
+    let mut i=0u16;
+    while i<24 {
+        following[i]=first[i];
+        following[i+24]=first[i];
+        i+=1;
+    }
+    following[7u16]=7;
+    following[31u16]=11;
+    let second=following;
+    let third=unsafe{following.as_ptr().add(24).as_u16_array()};
+    let none=unsafe{Ptr::from_addr(0).as_u16_array()};
+    let saved=read_dseg_page(3);
+    {
+        let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
+        pass.set_camera(camera.ptr());
+        pass.set_state(state.ptr());
+        BODY
+        if read_dseg_page(3)!=saved {halt(0x6001);}
+        if CHECK_SCOPE {
+            // A new material at the same address cannot reuse the previous run's binding.
+            materials[0u16]=UnlitMaterial::textured(texture,TextureAddressMode::ClampToEdge);
+            batch.half_color=false;
+            first[7u16]=13;
+            ONE
+        }
+    }
+    if CHECK_SCOPE {
+        // Another Pass and a canonical Transform must not inherit a transient World.
+        let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
+        pass.set_camera(camera.ptr());
+        pass.set_state(state.ptr());
+        unsafe{pass.draw_unlit_asset_batch(model.ptr(),mesh.ptr(),materials,&batch);}
+        if read_dseg_page(3)!=saved {halt(0x6002);}
+    }
+    if dcache_clean_all()!=0 {halt(0x6003);}
+    signal(8,commands.command_words());
+    halt(0x600d);
+}"#;
+    const DRAW: &str =
+        "unsafe{pass.draw_unlit_asset_batch_at_world(&mut model,&mesh,materials,&batch,POSE);}";
+    const RUN: &str =
+        "unsafe{pass.draw_unlit_asset_position_run(&mut model,&mesh,materials,&batch,\
+        &UnlitPositions{first,following,more:2});}";
+    const SINGLE: &str =
+        "unsafe{pass.draw_unlit_asset_position_run(&mut model,&mesh,materials,&batch,\
+        &UnlitPositions{first,following:none,more:0});}";
+    let ordinary = ["first", "second", "third"]
+        .map(|pose| DRAW.replace("POSE", pose))
+        .join("\n");
+    for debug in [false, true] {
+        let fixture = |body: &str, one: &str, command: u16, push: u16, check_scope: bool| {
+            SOURCE
+                .replace("BODY", body)
+                .replace("ONE", one)
+                .replace("COMMAND_SECTORS", &command.to_string())
+                .replace("PUSH_SECTORS", &push.to_string())
+                .replace("CHECK_SCOPE", if check_scope { "true" } else { "false" })
+        };
+        let reference = fixture(&ordinary, &DRAW.replace("POSE", "first"), 8, 16, true);
+        let candidate = fixture(RUN, SINGLE, 8, 16, true);
+        let (reference, reference_runs) =
+            position_run_recording(&reference, debug, "unlit-positions-reference");
+        let (observed, observed_runs) =
+            position_run_recording(&candidate, debug, "unlit-positions-combined");
+        assert_eq!(reference_runs, 0);
+        assert_eq!(
+            observed_runs, 1,
+            "only the three-position call should enter the run encoder"
+        );
+        assert_eq!(observed, reference);
+        assert_eq!(observed.halt, 0x600d);
+        assert_eq!(observed.uploads, 5);
+        assert_eq!(
+            observed
+                .rows
+                .iter()
+                .map(|row| [row[2], row[3]])
+                .collect::<Vec<_>>(),
+            [[0, 5], [0, 7], [0, 11], [0, 13], [0, 5]],
+        );
+        assert_eq!(
+            observed.rows.iter().map(|row| row[4]).collect::<Vec<_>>(),
+            [0, 0, 0, 0xa800, 0xa800],
+        );
+
+        let full = fixture(RUN, SINGLE, 8, 16, true);
+        let outside_unsafe = full.replace(RUN, &RUN.replace("unsafe{", "{"));
+        let error =
+            match super::gpu_api_resources::parse(&outside_unsafe, "unlit-positions-unsafe", debug)
+            {
+                Err(error) => error,
+                Ok(_) => panic!("position run compiled outside an unsafe scope"),
+            };
+        assert!(error.contains("unsafe"), "{error}");
+
+        // Hold command or push capacity at the second position. The batch must
+        // fall back and record that position before the ordinary third draw fails.
+        for (command, push, label) in [(1, 16, "commands"), (8, 4, "push")] {
+            let prefix = if command == 1 {
+                "pass.invalidate_textures();".repeat(4)
+            } else {
+                String::new()
+            };
+            let baseline = fixture(&format!("{prefix}{ordinary}"), "", command, push, false);
+            let linked = fixture(&format!("{prefix}{RUN}"), "", command, push, false);
+            let (expected, _) =
+                position_run_recording(&baseline, debug, &format!("unlit-positions-{label}-ref"));
+            let (observed, attempted) =
+                position_run_recording(&linked, debug, &format!("unlit-positions-{label}-run"));
+            assert_eq!(
+                attempted, 1,
+                "the attempted run must take the capacity fallback"
+            );
+            assert_eq!(observed, expected);
+            assert_eq!(
+                observed.halt, 0xe001,
+                "capacity {label} words {:?} draws {}",
+                observed.words, observed.draws
+            );
+            assert_eq!(observed.words, None);
+            assert_eq!(
+                observed.draws, 2,
+                "capacity fixture must admit exactly two draws"
+            );
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PositionRunRecording {
+    halt: u16,
+    words: Option<u16>,
+    draws: usize,
+    commands: Vec<u16>,
+    push: Vec<u16>,
+    uploads: usize,
+    rows: Vec<[u16; 5]>,
+}
+
+// Keep the fixed command and push extents so a capacity fault can be compared
+// even when it aborts before command_words is reported.
+fn position_run_recording(source: &str, debug: bool, label: &str) -> (PositionRunRecording, usize) {
+    let program = compile_bank_fixture(source, debug, label);
+    let run = program
+        .debug
+        .functions
+        .iter()
+        .find(|function| function.name.ends_with("gpu_mesh_draw_position_run"))
+        .map(|function| function.addr.0 as u16);
+    let mut cpu = CpuV3Sim::default();
+    cpu.set_boot_window(&program.words);
+    let memory = cpu.physical_memory_mut();
+    memory[0xa000 * 64..0xa000 * 64 + 2].copy_from_slice(&[0xa001, 1]);
+    let asset = 0xb1ff * 64 + 60;
+    memory[asset..asset + 5].copy_from_slice(&[0, 1, 0, 0xccfe, 0xb0f8]);
+    let mut commands = None;
+    let mut attempts = 0;
+    for _ in 0..1_000_000 {
+        if run == Some(cpu.pc()) {
+            attempts += 1;
+        }
+        match cpu.step().unwrap() {
+            StepOutcome::Signaled(event) if event.signal_type == 8 => commands = Some(event.value),
+            StepOutcome::Halted { signal } => {
+                let memory = cpu.physical_memory_mut();
+                let cb = &memory[0x9800 * 64..0x9800 * 64 + 8 * 64];
+                let draws = cb
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .filter(|words| words[1] == 0x3000)
+                    .count();
+                let (uploads, rows) = commands
+                    .map(|words| linked_unlit_worlds(memory, words))
+                    .unwrap_or_default();
+                let recording = PositionRunRecording {
+                    halt: signal,
+                    words: commands,
+                    draws,
+                    commands: cb.to_vec(),
+                    push: memory[0x9a00 * 64..0x9a00 * 64 + 16 * 64].to_vec(),
+                    uploads,
+                    rows,
+                };
+                return (recording, attempts);
+            }
+            _ => {}
+        }
+    }
+    panic!("position run recording exceeded its instruction bound");
 }

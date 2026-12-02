@@ -26,6 +26,8 @@ static GPU_DRAW_READ_HINTS: Buf<u16, 128> = Buf::new([0; 128]);
 // Last validated mesh and texture extents for each ordinary recording.
 // Draw facts only grow between configuration and reset.
 static GPU_DRAW_READ_PAIR: Buf<u16, 8> = Buf::new([0; 8]);
+// One immutable asset row per ordinary slot: sector, extent, offset, five words.
+static GPU_UNLIT_ASSET_ROW: Buf<u16, 16> = Buf::new([0; 16]);
 // Never reset with a context: copied binding locations cannot regain an epoch.
 static GPU_RECORD_GENERATION: Buf<u16, 2> = Buf::new([0; 2]);
 // Per-CB owned table and the first not-yet-linked dynamic command (32-bit units).
@@ -358,6 +360,7 @@ fn gpu_record_configure(
     c[GPU_RECORD_PUSH_BASE] = push;
     c[GPU_RECORD_PUSH_CAPACITY] = push_sectors << 6;
     if slot < 2 {
+        GPU_UNLIT_ASSET_ROW[slot * 8 + 1] = 0;
         GPU_DRAW_READ_PAIR[slot * 4 + 1] = 0;
         GPU_DRAW_READ_PAIR[slot * 4 + 3] = 0;
     }
@@ -594,6 +597,7 @@ fn gpu_record_reset(slot: u16) -> bool {
     }
     c[GPU_CB_VIEW_WORD] = 0;
     c[GPU_CB_VIEW_BLOCKS] = 0;
+    GPU_UNLIT_ASSET_ROW[slot * 8 + 1] = 0;
     GPU_DRAW_READ_PAIR[slot * 4 + 1] = 0;
     GPU_DRAW_READ_PAIR[slot * 4 + 3] = 0;
     gpu_record_new_generation(c)

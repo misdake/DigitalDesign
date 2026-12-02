@@ -237,13 +237,16 @@ fn gpu_mesh_draw_template(
     let raster = c[GPU_CB_RENDER] != native[render]
         || c[GPU_CB_RENDER + 1] != native[render + 1]
         || c[GPU_CB_RENDER + 4] != native[render + 4];
+    let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
+    if ready == GPU_NATIVE_TEMPLATE_POSITION && total == 1 && !raster {
+        return gpu_mesh_draw_position_one(c, native, entries);
+    }
     let material = raster
         || c[GPU_CB_RENDER + 8] != native[render + 8]
         || c[GPU_CB_RENDER + 9] != native[render + 9];
     let revision = GPU_MODEL_REVISION;
     let current = GPU_CB_MODEL_REVISION;
     // A staged World belongs to an earlier draw in this same synchronous batch.
-    let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
     let direct = ready == GPU_NATIVE_TEMPLATE_POSITION;
     let staged_world = ready == GPU_NATIVE_TEMPLATE_WORLD;
     let world = material
@@ -355,6 +358,110 @@ fn gpu_mesh_draw_template(
     }
     c[GPU_RECORD_UI_CLEAN] = 0;
     true
+}
+
+fn gpu_mesh_draw_position_one(
+    mut c: Array<u16>,
+    native: Array<u16>,
+    entry: Array<u16>,
+) -> bool {
+    let capacity = c[GPU_RECORD_PUSH_CAPACITY];
+    let offset = (c[GPU_RECORD_PUSH_USED] + 63) & 65472;
+    if offset > capacity || 64 > capacity - offset {
+        return false;
+    }
+    let used = c[GPU_RECORD_COMMAND_USED];
+    let limit = c[GPU_RECORD_COMMAND_CAPACITY];
+    // World DMA, meshlet, and six-word seal.
+    if used > limit || 14 > limit - used {
+        return false;
+    }
+    GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_WORLD;
+    if !gpu_mesh_write_position(c, native, entry, used, offset) {
+        return false;
+    }
+    gpu_mesh_commit_positions(c, native, used + 8, offset + 64, 1);
+    true
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+#[repr(u16)]
+enum PositionRunResult {
+    NoRoom,
+    Recorded,
+    WriteFailed,
+}
+
+fn gpu_mesh_draw_position_run(
+    c: Array<u16>,
+    native: Array<u16>,
+    entry: Array<u16>,
+    positions: Array<u16>,
+    count: u16,
+) -> PositionRunResult {
+    let mut used = c[GPU_RECORD_COMMAND_USED];
+    let limit = c[GPU_RECORD_COMMAND_CAPACITY];
+    let capacity = c[GPU_RECORD_PUSH_CAPACITY];
+    let mut offset = (c[GPU_RECORD_PUSH_USED] + 63) & 65472;
+    if used > limit || count * 8 + 6 > limit - used
+        || offset > capacity || count * 64 > capacity - offset
+    {
+        return PositionRunResult::NoRoom;
+    }
+    let mut i = 0u16;
+    while i < count {
+        let pose = unsafe { positions.as_ptr().add((i * 24) as i16).as_u16_array() };
+        gpu_bind_world_prepare(pose, native, true);
+        if !gpu_mesh_write_position(c, native, entry, used, offset) {
+            return PositionRunResult::WriteFailed;
+        }
+        used += 8;
+        offset += 64;
+        i += 1;
+    }
+    gpu_mesh_commit_positions(c, native, used, offset, count);
+    PositionRunResult::Recorded
+}
+
+#[inline]
+fn gpu_mesh_write_position(
+    mut c: Array<u16>, native: Array<u16>, entry: Array<u16>, used: u16, offset: u16,
+) -> bool {
+    let source = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
+    let sector = c[GPU_RECORD_PUSH_BASE] + (offset >> 6);
+    if !gpu_window_write_world(sector, source) {
+        c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
+        return false;
+    }
+    let mut code = unsafe {
+        native.as_ptr().add(GPU_SCRATCH_COMMAND as i16).as_u16_array()
+    };
+    code[0u16] =
+        (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+    code[1u16] = 0x1000 | (sector >> 4);
+    if !gpu_window_write_world_meshlet(c[GPU_RECORD_COMMAND_BASE], used, code, 2, entry) {
+        c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
+        return false;
+    }
+    true
+}
+
+#[inline]
+fn gpu_mesh_commit_positions(
+    mut c: Array<u16>, native: Array<u16>, used: u16, end: u16, count: u16,
+) {
+    c[GPU_RECORD_COMMAND_USED] = used;
+    c[GPU_RECORD_PUSH_USED] = end;
+    c[GPU_CB_RENDER + 8] = native[GPU_SCRATCH_RENDER + 8];
+    c[GPU_CB_RENDER + 9] = native[GPU_SCRATCH_RENDER + 9];
+    c[GPU_RECORD_INSTANCE_WORD] = end - 63;
+    c[GPU_RECORD_INSTANCE_BLOCKS] += count;
+    let current = GPU_CB_MODEL_REVISION;
+    c[current] = 0;
+    c[current + 1] = 0;
+    c[current + 2] = 0;
+    c[current + 3] = 0;
+    c[GPU_RECORD_UI_CLEAN] = 0;
 }
 
 // The caller owns a live ordinary pass and a previously published World.

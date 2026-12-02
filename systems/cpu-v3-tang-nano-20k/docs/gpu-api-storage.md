@@ -105,7 +105,14 @@ keeps the existing normal matrix. Supply matching matrices before using lit shad
   words directly when the template pass is ready. It uploads a complete World
   before the first draw, then drops the recorded canonical revision so a later
   Transform draw can restore its own World. The general binding path can use
-  the caller-provided scratch Transform. `Pass::draw_unlit_meshlets` takes
+  the caller-provided scratch Transform.
+  `Pass::draw_unlit_asset_position_run` draws one immutable linked row at one
+  to eight positions in order. Supply one 24-word position matrix and a
+  contiguous array of the remaining matrices. The pass validates the first
+  binding and snapshots each World separately. When the tail exceeds the
+  remaining contiguous command or push capacity, the recorder handles
+  subsequent positions individually under the same capacity and fault rules.
+  `Pass::draw_unlit_meshlets` takes
   consecutive meshlets with one material index and A8 packed into each
   binding word. It records a single range for adjacent meshlets with the same
   packed binding, preserving their input order. It uses white RGB. Asset loaders

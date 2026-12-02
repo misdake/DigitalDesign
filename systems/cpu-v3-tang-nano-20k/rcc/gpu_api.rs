@@ -1249,6 +1249,7 @@ impl Pass {
     /// # Safety
     /// `draws` contains `count * 5` readable words, with `count <= 13107`.
     /// Each material index refers to an initialized entry in `materials`.
+    /// The rows are read during this call and may change before the next call.
     pub unsafe fn draw_unlit_batch(
         &mut self,
         transform: TransformPtr,
@@ -1276,6 +1277,8 @@ impl Pass {
     /// The requested span must contain `count` initialized five-word draw
     /// records (first, length, material, RG and BA). Material indices must
     /// address initialized templates. Mesh ranges are relative to `mesh`.
+    /// Keep the source records unchanged from their first use until the command
+    /// buffer is reset or released. Use `draw_unlit_batch` for mutable rows.
     pub unsafe fn draw_unlit_asset_batch(
         &mut self,
         transform: TransformPtr,
@@ -1384,7 +1387,64 @@ impl Pass {
             first: 0,
             count: backing[GPU_MESH_COUNT],
         };
-        gpu_api_draw_unlit_asset_rows(slot, model, &source, materials, batch);
+        if batch.count == 1 {
+            gpu_api_draw_unlit_asset_single(slot, model, &source, materials, batch);
+        } else {
+            gpu_api_draw_unlit_asset_rows(slot, model, &source, materials, batch);
+        }
+    }
+
+    /// Record successive World positions for one immutable linked draw row.
+    ///
+    /// # Safety
+    /// The row, material and positions satisfy draw_unlit_asset_batch_at_world.
+    /// Supply 24 words per following position and keep the arrays readable.
+    pub unsafe fn draw_unlit_asset_position_run(
+        &mut self,
+        scratch: &mut Transform,
+        mesh: &Mesh,
+        materials: Array<UnlitMaterial>,
+        batch: &UnlitAssetDraws,
+        run: &UnlitPositions,
+    ) {
+        gpu_api_checked(run.more < 8 && batch.count == 1, GpuCheck::Mesh);
+        unsafe {
+            self.draw_unlit_asset_batch_at_world(scratch, mesh, materials, batch, run.first);
+        }
+        if run.more == 0 {
+            return;
+        }
+        let c = gpu_record_data(self.slot);
+        let cache = GPU_UNLIT_ASSET_ROW.as_array();
+        let index = self.slot * 8 + 3;
+        if GPU_NATIVE_TEMPLATE_READY[0u16] == GPU_NATIVE_TEMPLATE_WORLD
+            && gpu_mesh_template_ready(c) && cache[index + 1] == 1
+        {
+            // The first draw validated this immutable row and its associated read facts.
+            let data = gpu_arena_data(mesh.slot);
+            let entry = unsafe {
+                Ptr::from_addr(data[GPU_MESH_DIRECTORY_CACHE])
+                    .add((cache[index] * 2) as i16).as_u16_array()
+            };
+            let native = unsafe {
+                Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array()
+            };
+            let result = gpu_mesh_draw_position_run(c, native, entry, run.following, run.more);
+            if result != PositionRunResult::NoRoom {
+                gpu_api_checked(result == PositionRunResult::Recorded, GpuCheck::Mesh);
+                return;
+            }
+            // Keep the ordinary per-row behavior when the remaining run does
+            // not fit as a whole. A failed write poisons the recorder above.
+        }
+        let mut i = 0u16;
+        while i < run.more {
+            let pose = unsafe { run.following.as_ptr().add((i * 24) as i16).as_u16_array() };
+            unsafe {
+                self.draw_unlit_asset_batch_at_world(scratch, mesh, materials, batch, pose);
+            }
+            i += 1;
+        }
     }
 
     /// Draw consecutive unlit meshlets with white RGB and a packed binding per
@@ -2385,6 +2445,12 @@ pub struct UnlitAssetDraws {
     pub half_color: bool,
 }
 
+pub struct UnlitPositions {
+    pub first: Array<u16>,
+    pub following: Array<u16>,
+    pub more: u16,
+}
+
 struct UnlitRowsMesh {
     data: u16,
     first: u16,
@@ -2398,6 +2464,81 @@ impl UnlitRowsMesh {
             first: mesh.first,
             count: mesh.count,
         }
+    }
+}
+
+fn gpu_api_draw_unlit_asset_single(
+    slot: u16,
+    model: Array<u16>,
+    mesh: &UnlitRowsMesh,
+    materials: Array<UnlitMaterial>,
+    batch: &UnlitAssetDraws,
+) {
+    gpu_api_checked(!gpu_memory_faulted(), GpuCheck::Mesh);
+    let sector = batch.asset.first_sector;
+    let sectors = batch.asset.sector_count;
+    let word = batch.word;
+    let half = batch.half_color;
+    // The source rows remain immutable for this recording. The material table
+    // is read on every call, and a recorder reset clears the cached row tag.
+    let index = slot * 8;
+    let mut cache = GPU_UNLIT_ASSET_ROW.as_array();
+    if sectors == 0 || cache[index + 1] != sectors || cache[index] != sector || cache[index + 2] != word {
+        let row = unsafe { cache.as_ptr().add((index + 3) as i16).as_u16_array() };
+        let end = gpu_asset_bank_end(sector);
+        let last = (word >> 6) + (((word & 63) + 4) >> 6);
+        gpu_api_checked(end != 0 && sectors <= end - sector && last < sectors, GpuCheck::Mesh);
+        let first = sector + (word >> 6);
+        let offset = ((first & 255) << 6) | (word & 63);
+        if offset <= 16379 {
+            let page = first >> 8;
+            let saved = read_dseg_page(3);
+            if saved != page {
+                unsafe { write_dseg_page(3, page) };
+                gpu_api_checked(read_dseg_page(3) == page, GpuCheck::Mesh);
+            }
+            let source = Ptr::from_addr(0xc000 | offset);
+            let target = row.as_ptr();
+            unsafe {
+                target.write(0, source.read(0));
+                target.write(1, source.read(1));
+                target.write(2, source.read(2));
+                target.write(3, source.read(3));
+                target.write(4, source.read(4));
+            }
+            if saved != page {
+                unsafe { write_dseg_page(3, saved) };
+                gpu_api_checked(read_dseg_page(3) == saved, GpuCheck::Mesh);
+            }
+        } else {
+            gpu_api_checked(gpu_window_asset_read(row, sector, word, 5), GpuCheck::Mesh);
+        }
+        cache[index] = sector;
+        cache[index + 2] = word;
+        cache[index + 1] = sectors;
+    }
+    let first = cache[index + 3];
+    let length = cache[index + 4];
+    if first > mesh.count || length > mesh.count - first {
+        gpu_api_fail(GpuFault::ObjectValidation, GpuCheck::Mesh as u16, 0);
+    }
+    if length != 0 {
+        let mut rg = cache[index + 6];
+        let mut ba = cache[index + 7];
+        if half {
+            rg = (rg >> 1) & 0x7f7f;
+            ba = (ba & 0xff00) | ((ba & 255) >> 1);
+        }
+        let template = &materials[cache[index + 5]];
+        let data = unsafe { Ptr::from_addr(mesh.data).as_u16_array() };
+        let material = unsafe { template.words.as_ptr().as_u16_array() };
+        let draw = UnlitDraw {
+            first: mesh.first + first,
+            length,
+            rg,
+            ba,
+        };
+        gpu_api_draw_unlit_material(slot, model, data, material, &draw);
     }
 }
 
@@ -2762,7 +2903,8 @@ fn gpu_api_draw_unlit_material(
             known,
         );
     }
-    let mut native = if GPU_NATIVE_TEMPLATE_READY[0u16] == 0 {
+    let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
+    let mut native = if ready == 0 {
         let mut scratch = gpu_native_scratch();
         let at = GPU_SCRATCH_RENDER;
         scratch[at + 2] = 0;
@@ -2794,7 +2936,10 @@ fn gpu_api_draw_unlit_material(
     } else {
         unsafe { Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array() }
     };
-    if c[GPU_RECORD_VALID] & (1 | GPU_BIND_SCENE_DIRTY) != 1 {
+    // Transient position staging already checked the ordinary template on
+    // this record. Reserving read facts does not change those bindings.
+    let direct = ready == GPU_NATIVE_TEMPLATE_POSITION;
+    if !direct && c[GPU_RECORD_VALID] & (1 | GPU_BIND_SCENE_DIRTY) != 1 {
         gpu_api_checked(gpu_bind_prepare_scene(slot, native), GpuCheck::Mesh);
     }
     let at = GPU_SCRATCH_RENDER;
@@ -2810,7 +2955,7 @@ fn gpu_api_draw_unlit_material(
     native[at + 9] = draw.ba;
     // The entry points supply nonempty ranges from live mesh slices. Only
     // the unlit initializer can mark this native staging packet ready.
-    let finished = if gpu_mesh_template_ready(c) {
+    let finished = if direct || gpu_mesh_template_ready(c) {
         let entries = unsafe {
             Ptr::from_addr(mesh[GPU_MESH_DIRECTORY_CACHE])
                 .add((draw.first * 2) as i16)
