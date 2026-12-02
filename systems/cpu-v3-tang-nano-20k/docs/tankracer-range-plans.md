@@ -120,6 +120,13 @@ bitmap change, the dynamic renderer resolves the selected unit spans to
 Prepared page and command offsets. It keeps those offsets and the opaque
 count in a 120-byte frame-loop buffer for reuse while the plan is current.
 
+The cooker tests the whole padded camera cell and heading interval against
+the map's display distance. The far test uses each group's bounding sphere.
+The side tests use its outward-rounded XZ box, including the full horizontal
+sweep of billboard vertices. These bounds cover camera roll and up to 20°
+of pitch. A unit stays in the bitmap when any member can reach the view.
+This lets the runtime share one bitmap across every camera pose in the bin.
+
 The command list links opaque units, records solid dynamic models, links
 static cutout units in texture and stable group order, then records the
 existing depth-ordered dynamic transparency. Both dynamic passes resume the

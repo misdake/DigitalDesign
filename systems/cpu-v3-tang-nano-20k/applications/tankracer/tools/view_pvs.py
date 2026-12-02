@@ -67,7 +67,7 @@ def build_coarse(records, location, scale, cells, lists, directory):
         YAW_SECTORS = original
 
 
-def build_units(records, location, scale, cells, lists, directory, select_index, units):
+def build_units(records, location, scale, cells, lists, directory, select_index, units, display_distance):
     """Bake the conservative route candidates directly into Prepared unit order."""
     stride = 16
     groups = len(records) // stride
@@ -76,6 +76,7 @@ def build_units(records, location, scale, cells, lists, directory, select_index,
     if not info['enabled']:
         raise ValueError('Prepared unit PVS requires fine group candidates')
     unit_ids = [select_index[records[i * stride + 10]] for i in range(groups)]
+    refine = unit_visibility(records, unit_ids, units, location, scale, display_distance)
     width = (units + 15) // 16
     keys, masks, intern = [], [], {}
     for cell, at in enumerate(cells):
@@ -96,6 +97,7 @@ def build_units(records, location, scale, cells, lists, directory, select_index,
                     low = bits & -bits
                     result |= 1 << unit_ids[low.bit_length() - 1]
                     bits ^= low
+            result = refine(cell, yaw, result)
             if result not in intern:
                 intern[result] = len(masks)
                 masks.append(result.to_bytes(width * 2, 'little'))
@@ -107,6 +109,90 @@ def build_units(records, location, scale, cells, lists, directory, select_index,
     return data, dict(enabled=True, mask_words=width, bytes=len(data), unique_masks=len(masks),
                       cells=len(cells), yaw_sectors=YAW_SECTORS, selection='prepared-unit',
                       **encoding)
+
+
+def unit_visibility(records, unit_ids, units, location, scale, display_distance):
+    """Refine bits using the whole XZ cell and continuous yaw/pitch intervals.
+
+    The billboard-expanded and quantized group bounds are in ring order.
+    Every group in a retained unit may be drawn, including other route groups.
+    """
+    def signed(word):
+        return word - 65536 if word & 32768 else word
+
+    groups = [[] for _ in range(units)]
+    for i, unit in enumerate(unit_ids):
+        row = records[16*i:16*i + 16]
+        x, z = signed(row[0])/128, signed(row[2])/128
+        groups[unit].append((x, z, row[3]/128, row[5]/128, row[6]/128))
+
+    pitch = math.radians(BAKED_PITCH_DEGREES)
+    yaw_guard = math.pi/YAW_SECTORS + math.radians(1)
+    # The visible ray's transverse component is at most its depth. This
+    # encloses the corner of the guarded 400×240 viewport at any roll.
+    slope = 1.0
+    side_half = math.asin(math.sin(math.atan(slope))/math.cos(pitch)) + yaw_guard
+    forward_gain = math.cos(pitch) + slope*math.sin(pitch)
+    sphere_gain = math.sqrt(1+slope*slope)*math.sin(pitch)
+    cos_yaw, sin_yaw = math.cos(yaw_guard), math.sin(yaw_guard)
+    # Outward allowance for the quantized View and legacy Q16.16 compare.
+    guard = scale
+    width = location["columns"]
+    step = location["step_q16"]/65536
+    origin_x, origin_z = (v/65536 for v in location["origin_q16"])
+
+    tables = []
+    for yaw in range(YAW_SECTORS):
+        h = yaw * math.tau / YAW_SECTORS
+        nx, nz = -math.sin(h), -math.cos(h)
+        tx, tz = nz, -nx
+        sides = [(-math.sin(h + sign*(math.pi/2-side_half)),
+                  -math.cos(h + sign*(math.pi/2-side_half))) for sign in (-1, 1)]
+        bounds = []
+        for members in groups:
+            row = []
+            for x, z, extent_x, extent_z, radius in members:
+                # Let H be horizontal forward, D be view depth, and U be
+                # vertical in the pitch plane before roll. Within the guarded
+                # viewport |U| <= slope*D, so H <= (cos(p)+slope*abs(sin(p)))*D.
+                # For any point in the author sphere, converting the bound
+                # back to its center adds at most r*abs(sin(p))*hypot(1,slope).
+                # Legacy far admits the center if D <= display+r.
+                far = forward_gain * (display_distance + radius) + sphere_gain * radius + guard
+                support = tuple(a*x + b*z + abs(a)*extent_x + abs(b)*extent_z + guard for a, b in sides)
+                row.append((nx*x + nz*z, tx*x + tz*z, far, support))
+            bounds.append(row)
+        tables.append((nx, nz, tx, tz, sides, bounds))
+
+    def refine(cell, yaw, mask):
+        ix, iz = cell%width, cell//width
+        xlo, zlo = origin_x+ix*step-scale, origin_z+iz*step-scale
+        xhi, zhi = xlo+step+2*scale, zlo+step+2*scale
+        nx, nz, tx, tz, sides, bounds = tables[yaw]
+
+        def minimum(a, b):
+            return a * (xlo if a >= 0 else xhi) + b * (zlo if b >= 0 else zhi)
+
+        def maximum(a, b):
+            return -minimum(-a, -b)
+
+        camera_a = maximum(nx, nz)
+        camera_bl, camera_bh = minimum(tx, tz), maximum(tx, tz)
+        side0, side1 = (minimum(a, b) for a, b in sides)
+        keep = 0
+        while mask:
+            low = mask & -mask
+            mask ^= low
+            for a, b, limit, support in bounds[low.bit_length() - 1]:
+                if support[0] < side0 or support[1] < side1:
+                    continue
+                forward = a - camera_a
+                sideways = max(abs(b - camera_bl), abs(b - camera_bh))
+                if forward <= 0 or forward*cos_yaw-sideways*sin_yaw <= limit:
+                    keep |= low
+                    break
+        return keep
+    return refine
 
 
 def pack(keys, masks, mask_words):

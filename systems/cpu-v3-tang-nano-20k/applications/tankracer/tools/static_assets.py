@@ -665,7 +665,7 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
     if unit_pvs:
         pvs, pvs_info = view_pvs.build_units(
             ring[0], location, scale, location_cells, location_lists, ring[1],
-            select_index, len(range_units))
+            select_index, len(range_units), display)
         assets.bytes('MAP_VIEW_PVS', pvs)
     if unit_depth_bounds:
         depths = range_pvs.unit_depth_bounds(packed, range_units)

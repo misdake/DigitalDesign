@@ -1,6 +1,7 @@
 """Exact block sharing and actual RCC cache-body checks, with bounded native runs."""
 import argparse
 import json
+import math
 from pathlib import Path
 import random
 import struct
@@ -91,13 +92,52 @@ class PvsStorage(unittest.TestCase):
         fine_mask = 0b100111
         with patch.object(view_pvs, 'build', return_value=(b'', dict(enabled=True, mask_words=1))), \
              patch.object(view_pvs, 'decode', return_value=(fine_mask,)):
-            data, info = view_pvs.build_units(records, dict(enabled=True), .125,
-                                               [0, 2], [1, 1, 0], directory, units, 4)
+            grid = dict(enabled=True, columns=2, origin_q16=[0, 0], step_q16=65536)
+            data, info = view_pvs.build_units(records, grid, .125, [0, 2], [1, 1, 0],
+                                               directory, units, 4, 25)
         headings = view_pvs.YAW_SECTORS
         expected = [0b1011] * headings + [0] * headings
         actual = [view_pvs.decode(data, info, key)[0] for key in range(2 * headings)]
         self.assertEqual(actual, expected)
         native_cache(data, info, struct.pack(f'<{len(expected)}H', *expected))
+
+    def test_prepared_visibility_covers_the_cell_and_the_whole_unit(self):
+        def group(x, z, extent=0):
+            return [(x * 128) & 65535, 0, (z * 128) & 65535,
+                    extent * 128, 0, 0, extent * 128] + [0] * 9
+
+        # Facing -Z. Unit 0 has one distant member and one wide billboard
+        # reaching the view from the edge of the cell. Unit 1 is entirely far.
+        records = group(0, -60) + group(19, -8, 8) + group(0, -60) + group(22, -2)
+        grid = dict(columns=1, origin_q16=[0, 0], step_q16=4*65536)
+        visible = view_pvs.unit_visibility(records, [0, 0, 1, 2], 3, grid, .125, 25)
+        self.assertEqual(visible(0, 0, 0b111), 0b001)
+        self.assertEqual(visible(0, 0, 0b110), 0)
+        self.assertNotEqual(visible(0, 24, 0b100), 0)
+
+    def test_outer_frustum_corners_survive_quantization_at_heading_boundaries(self):
+        # At arbitrary roll the viewport diagonal can lie in either axis of
+        # the pitch plane. Exercise the far corners from opposite cell edges.
+        records, keys = [], []
+        sectors = view_pvs.YAW_SECTORS
+        for sector in range(sectors):
+            for sign in (-1, 1):
+                yaw = (sector + .5 * sign) * math.tau / sectors
+                pitch = math.radians(sign * view_pvs.RUNTIME_PITCH_DEGREES)
+                roll = math.radians(sector * 31)
+                right, up = sign * 25 * 201/256, 25 * 121/256
+                lateral = right * math.cos(roll) + up * math.sin(roll)
+                vertical = up * math.cos(roll) - right * math.sin(roll)
+                forward = 25 * math.cos(pitch) + vertical * math.sin(pitch)
+                x = (4 if sign > 0 else 0) - math.sin(yaw)*forward + math.cos(yaw)*lateral
+                z = (0 if sign > 0 else 4) - math.cos(yaw)*forward - math.sin(yaw)*lateral
+                records.extend([round(x*128) & 65535, 0, round(z*128) & 65535,
+                                1, 1, 1, 2] + [0]*9)
+                keys.append(sector)
+        grid = dict(columns=1, origin_q16=[0, 0], step_q16=4*65536)
+        visible = view_pvs.unit_visibility(records, range(len(keys)), len(keys), grid, .125, 25)
+        for unit, sector in enumerate(keys):
+            self.assertEqual(visible(0, sector, 1 << unit), 1 << unit)
 
     def test_nearby_headings_and_cells_share_blocks_and_keep_dirty_tail_bits(self):
         width = 78
