@@ -39,12 +39,6 @@ fn p(v: Array<u16>, i: u16, x: fix32) {
 fn at(v: Array<u16>, words: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(words as i16).as_u16_array() }
 }
-fn abs(v: fix32) -> fix32 {
-    if v < n(0) {
-        return -v;
-    }
-    v
-}
 fn above(a: fix32, b: fix32) -> bool {
     a.hi_bits() > b.hi_bits() || (a.hi_bits() == b.hi_bits() && a.lo_bits() > b.lo_bits())
 }
@@ -121,38 +115,55 @@ fn direction(angle: u16, ctx: &Context) -> fix32 {
     let index = angle >> 2;
     trig_lookup::pair(ctx.sine, 4096 + index, index)
 }
-fn point(out: Array<u16>, origin: Array<u16>, radius: fix32, angles: fix32, ctx: &Context) {
-    let x = integer::trunc_shift(fmul_lo32(radius, n(angles.lo_bits() as i16)), 12);
-    let y = integer::trunc_shift(fmul_lo32(radius, n(angles.hi_bits() as i16)), 12);
-    let basis = at(ctx.camera, 6);
-    // Local Z is zero. Keep truncation in the radial plane and the
-    // arithmetic shift after each wrapped camera dot product.
-    let mut i = 0u16;
-    while i < 3 {
-        let delta = fmul_lo32(g(basis, i), x) + fmul_lo32(g(basis, i + 3), y);
-        p(out, i, g(origin, i) + integer::sar(delta, 12));
-        i += 1;
+#[inline]
+fn radial(radius: fix32, direction: i16) -> fix32 {
+    let product = fmul_lo32(radius, integer::from_i16(direction));
+    // Keep the legacy signed-magnitude truncation, including wrapped INT_MIN.
+    let magnitude = product.abs() * fix32::from_words(16, 0);
+    if product < fix32::zero() {
+        return -magnitude;
     }
+    magnitude
 }
-fn far(angle: fix32, view: Array<u16>, previous: fix32, second: bool) -> fix32 {
-    let x = abs(g(view, 0));
-    let y = abs(g(view, 1));
-    let z = g(view, 2);
-    let mut radius = previous;
-    if x < n(2048) {
-        radius = z;
-    } else if second
-        || (angle > n(8190) && angle < n(24570))
-        || (angle < n(-8190) && angle > n(-24570))
-    {
-        radius = z + x;
-    } else if angle > n(-8190) && angle < n(8190) {
-        radius = z - y;
-    } else if angle < n(-24570) || angle > n(24570) {
-        radius = z + y;
-    }
-    if radius < n(12288) {
-        return n(12288);
+
+fn point(out: Array<u16>, origin: Array<u16>, radius: fix32, angles: fix32, camera: Array<u16>) {
+    let x = radial(radius, angles.lo_bits() as i16);
+    let y = radial(radius, angles.hi_bits() as i16);
+    // The local Z is zero. CPU V3 MUL with a raw coefficient of 16
+    // shifts each wrapped dot product right by 12 with sign extension.
+    let scale = fix32::from_words(16, 0);
+    let dx = fmul_lo32(fix32::load_words(camera, 6), x)
+        + fmul_lo32(fix32::load_words(camera, 12), y);
+    fix32::store_words(out, 0, fix32::load_words(origin, 0) + dx * scale);
+    let dy = fmul_lo32(fix32::load_words(camera, 8), x)
+        + fmul_lo32(fix32::load_words(camera, 14), y);
+    fix32::store_words(out, 2, fix32::load_words(origin, 2) + dy * scale);
+    let dz = fmul_lo32(fix32::load_words(camera, 10), x)
+        + fmul_lo32(fix32::load_words(camera, 16), y);
+    fix32::store_words(out, 4, fix32::load_words(origin, 4) + dz * scale);
+}
+fn far(angle: i16, view: Array<u16>, previous: fix32, second: bool) -> fix32 {
+    let x = fix32::load_words(view, 0).abs();
+    let z = fix32::load_words(view, 4);
+    let radius = if x < fix32::from_words(2048, 0) {
+        z
+    } else if second {
+        z + x
+    } else {
+        let magnitude = if angle < 0 { 0u16 - angle as u16 } else { angle as u16 };
+        if magnitude < 8190 {
+            z - fix32::load_words(view, 2).abs()
+        } else if magnitude > 24570 {
+            z + fix32::load_words(view, 2).abs()
+        } else if magnitude != 8190 && magnitude != 24570 {
+            z + x
+        } else {
+            previous
+        }
+    };
+    let minimum = fix32::from_words(12288, 0);
+    if radius < minimum {
+        return minimum;
     }
     radius
 }
@@ -181,33 +192,38 @@ pub fn project_quad(
     b: Array<u16>, origin: Array<u16>, view: Array<u16>,
     ctx: &Context, i: u16, mut q: Array<u16>,
 ) -> bool {
+    let camera = ctx.camera;
     let source = if i < 10 {
         let r = ray(b, i);
-        let a = g(r, 0).lo_bits();
-        let c = g(r, 1).lo_bits();
+        let a = r[0u16];
+        let c = r[2u16];
         let dir_a = direction(a, ctx);
         let dir_c = direction(c, ctx);
-        point(q, origin, g(b, 17), dir_a, ctx);
-        point(at(q, 18), origin, g(b, 17), dir_c, ctx);
-        let radius = far(integer::from_i16(a as i16), view, g(q, 9), false);
-        point(at(q, 6), origin, radius, dir_a, ctx);
-        let radius = far(integer::from_i16(c as i16), view, g(q, 3), true);
-        point(at(q, 12), origin, radius, dir_c, ctx);
+        let inner = fix32::load_words(b, 34);
+        point(q, origin, inner, dir_a, camera);
+        point(at(q, 18), origin, inner, dir_c, camera);
+        // The first far corner reads back the fourth corner just written.
+        let radius = far(a as i16, view, fix32::load_words(q, 18), false);
+        point(at(q, 6), origin, radius, dir_a, camera);
+        let radius = far(c as i16, view, fix32::load_words(q, 6), true);
+        point(at(q, 12), origin, radius, dir_c, camera);
         at(r, 12)
     } else {
         let i = i - 10;
         let r = ring(b, i);
-        if g(r, 0) == quad_pool::released() {
+        if fix32::load_words(r, 0) == quad_pool::released() {
             return false;
         }
         let a = 1820 + i * 6552;
         let c = if i == 9 { 1820 } else { a + 6552 };
         let dir_a = direction(a, ctx);
         let dir_c = direction(c, ctx);
-        point(q, origin, g(b, 15), dir_c, ctx);
-        point(at(q, 6), origin, g(b, 16), dir_c, ctx);
-        point(at(q, 12), origin, g(b, 16), dir_a, ctx);
-        point(at(q, 18), origin, g(b, 15), dir_a, ctx);
+        let inner = fix32::load_words(b, 30);
+        let outer = fix32::load_words(b, 32);
+        point(q, origin, inner, dir_c, camera);
+        point(at(q, 6), origin, outer, dir_c, camera);
+        point(at(q, 12), origin, outer, dir_a, camera);
+        point(at(q, 18), origin, inner, dir_a, camera);
         at(r, 2)
     };
     if q.as_ptr().addr() != source.as_ptr().addr() {

@@ -1,6 +1,6 @@
 //! Sixteen chimney particles driven by the scene-wide ten-value sequence.
 use crate::dsl_rt::*;
-use crate::{attitude, integer, particle_sprite};
+use crate::{attitude, integer};
 
 pub struct State {
     // white, billow, timer, visible, material: five i32 columns.
@@ -151,30 +151,26 @@ pub fn sprites(state: &State, output: Array<u16>) -> u16 {
     if g(state.header, 3) == n(0) {
         return count;
     }
+    let material = g(state.header, 4);
+    let flags = g(state.header, 0);
     let mut index = 0u16;
     while index < 16 {
         let particle = at(state.particles, index * 26);
         if g(particle, 10) != n(0) {
-            let row = at(output, count * 22);
-            let mut data = row;
-            let mut i = 0u16;
-            while i < 22 {
-                data[i] = 0;
-                i += 1;
-            }
-            p(row, 0, g(state.header, 4));
-            i = 0;
-            while i < 3 {
-                p(row, 1 + i, g(particle, 7 + i));
-                i += 1;
-            }
-            p(row, 4, g(state.header, 0));
-            p(row, 6, g(particle, 4));
-            p(row, 7, g(particle, 5));
-            particle_sprite::rectangle(row, 1, 1, 63, 63);
-            let life = g(particle, 12).lo_bits();
-            particle_sprite::rgb(row, life, life, life);
-            data[20u16] = g(particle, 6).lo_bits();
+            let mut row = at(output, count * 22);
+            fix32::store_words(row, 0, material);
+            vec3::store_words(row, 2, vec3::load_words(particle, 14));
+            fix32::store_words(row, 8, flags);
+            fix32::store_words(row, 10, fix32::zero());
+            fix32::store_words(row, 12, fix32::load_words(particle, 8));
+            fix32::store_words(row, 14, fix32::load_words(particle, 10));
+            row[16u16] = 0x0101;
+            row[17u16] = 0x3f3f;
+            let life = particle[24u16] & 255;
+            row[18u16] = life | (life << 8);
+            row[19u16] = life;
+            row[20u16] = particle[12u16];
+            row[21u16] = 0;
             count += 1;
         }
         index += 1;

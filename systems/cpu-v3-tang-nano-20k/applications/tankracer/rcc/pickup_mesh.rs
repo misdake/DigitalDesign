@@ -466,10 +466,15 @@ fn copy_vertex(words: Array<u16>, to: u16, from: u16) {
 
 fn store_group_vertex(words: Array<u16>, to: u16, from: u16) {
     let p = vec3::load_words(words, from);
-    let x = rounded_scaled(p.x(), 8, fix32::from_words(4096, 0));
-    let y = rounded_scaled(p.y(), 8, fix32::from_words(4096, 0));
-    let z = rounded_scaled(p.z(), 8, fix32::from_words(4096, 0));
-    vec3::store_words(words, to, vec3::new(x, y, z));
+    // Q20 to Q16, round to nearest even. Ties at 8 modulo 32 round down.
+    let h = fix32::from_words(8, 0);
+    let upper = (p + vec3::new(h, h, h)) * fix!(0.0625);
+    let ties = vec3::new(
+        fix32::from_words(((p.x().lo_bits() & 31) == 8) as u16, 0),
+        fix32::from_words(((p.y().lo_bits() & 31) == 8) as u16, 0),
+        fix32::from_words(((p.z().lo_bits() & 31) == 8) as u16, 0),
+    );
+    vec3::store_words(words, to, upper - ties);
     vec2::store_words(words, to + 6, vec2::load_words(words, from + 6));
 }
 
@@ -489,14 +494,24 @@ fn clip_planes(words: Array<u16>, at: u16) -> u16 {
     let w = fdot(vec4::load_words(words, AXES + 16), point);
     let horizontal = w * fix!(0.78515625);
     let vertical = w * fix!(0.47265625);
+    let left = horizontal + x;
+    let right = horizontal - x;
+    let bottom = vertical + y;
+    let top = vertical - y;
     // Allow Q20 roundoff from earlier intersection planes before skipping one.
     let guard = fix32::from_words(8, 0);
-    ((w - fix!(0.5) <= guard) as u16)
+    let active = ((w - fix!(0.5) <= guard) as u16)
         | (((fix!(1744) - w <= guard) as u16) << 1)
-        | (((horizontal + x <= guard) as u16) << 2)
-        | (((horizontal - x <= guard) as u16) << 3)
-        | (((vertical + y <= guard) as u16) << 4)
-        | (((vertical - y <= guard) as u16) << 5)
+        | (((left <= guard) as u16) << 2)
+        | (((right <= guard) as u16) << 3)
+        | (((bottom <= guard) as u16) << 4)
+        | (((top <= guard) as u16) << 5);
+    // The high byte flags only strictly negative distances on the side planes.
+    active
+        | ((left.hi_bits() >> 15) << 10)
+        | ((right.hi_bits() >> 15) << 11)
+        | ((bottom.hi_bits() >> 15) << 12)
+        | ((top.hi_bits() >> 15) << 13)
 }
 
 fn plane_distance(words: Array<u16>, at: u16, plane: u16) -> fix32 {
@@ -573,9 +588,16 @@ fn clip(words: Array<u16>) -> u16 {
     let mut length = 3u16;
     let mut plane = 0u16;
     let mut turn = 0u16;
-    let mut active = clip_planes(words, POLYGON)
-        | clip_planes(words, POLYGON + 10)
-        | clip_planes(words, POLYGON + 20);
+    let a = clip_planes(words, POLYGON);
+    let b = clip_planes(words, POLYGON + 10);
+    let c = clip_planes(words, POLYGON + 20);
+    let mut active = (a | b | c) & 63;
+    let first_plane = active & (0u16 - active);
+    if first_plane & ((a & b & c) >> 8) != 0 {
+        // The first clip would produce no vertices and swap the polygon buffers.
+        // A later plane can see rounded intersections, so it still clips normally.
+        return 1;
+    }
     while active != 0 && length != 0 {
         let run = active & 1 != 0;
         active >>= 1;
@@ -635,31 +657,59 @@ fn clip(words: Array<u16>) -> u16 {
     (length << 1) | turn
 }
 
-// Keep twenty ratio bits and place them at Q24 for the hardware multiply.
-fn ratio(mut numerator: fix32, denominator: fix32) -> fix32 {
-    if numerator >= denominator {
-        return fix32::from_words(0, 256);
-    }
-    let unit = fix32::from_words(16, 0);
-    let mut bits = fix32::zero();
-    let mut left = 20u16;
-    while left != 0 {
-        let remaining = denominator - numerator;
-        bits = bits + bits;
-        if numerator >= remaining {
-            numerator = numerator - remaining;
-            bits = bits + unit;
-        } else {
-            numerator = numerator + numerator;
-        }
-        left -= 1;
-    }
-    if numerator >= denominator - numerator {
-        bits + unit
-    } else {
-        bits
-    }
+#[inline]
+fn at_most_target(q: fix32, d: fix32, high: fix32, low: fix32) -> bool {
+    let product = fmul_shr24(q, d);
+    if product != high { return product < high; }
+    let tail = fmul_lo32(q, d);
+    fix32::from_words(tail.lo_bits(), tail.hi_bits() & 255) <= low
 }
+
+fn ratio(numerator: fix32, denominator: fix32) -> fix32 {
+    if numerator >= denominator { return fix32::from_words(0, 256); }
+    if numerator <= fix32::zero() {
+        return if denominator == fix32::zero() { fix32::from_words(0, 256) } else { fix32::zero() };
+    }
+    // Normalize the reciprocal input while keeping the original operands for certification.
+    let mut n = numerator;
+    let mut d = denominator;
+    if d.hi_bits() >= 4096 {
+        n = n * fix!(0.0078125);
+        d = d * fix!(0.0078125);
+    } else if d.hi_bits() >= 256 {
+        n = n * fix!(0.0625);
+        d = d * fix!(0.0625);
+    } else if d.hi_bits() == 0 {
+        if d.lo_bits() < 256 {
+            n = fix32::from_words(0, n.lo_bits());
+            d = fix32::from_words(0, d.lo_bits());
+        } else {
+            n = n * fix!(256);
+            d = d * fix!(256);
+        }
+    }
+    // R estimates 2^43/d. Its product with d, shifted by 24, tends to 2^19.
+    let unit = fix32::from_words(0, 8);
+    let mut r = frcp(d * fix!(0.00390625)) * fix!(8);
+    let mut error = unit - fmul_shr24(d, r);
+    r = r + (r * error) * fix!(0.125);
+    error = unit - fmul_shr24(d, r);
+    r = r + (r * error) * fix!(0.125);
+    let mut q = fmul_shr24(n + n, r);
+    // Exact round-to-nearest quotient of (numerator << 20) / denominator.
+    // Compare (q * denominator) with the full 51-bit half-up target.
+    let half = denominator * fix!(0.5);
+    let sum = fix32::from_words(0, (numerator.lo_bits() & 15) << 4)
+            + fix32::from_words(half.lo_bits(), half.hi_bits() & 255);
+    let low = fix32::from_words(sum.lo_bits(), sum.hi_bits() & 255);
+    let high = numerator * fix!(0.0625)
+             + fix32::from_words((half.hi_bits() >> 8) + (sum.hi_bits() >> 8), 0);
+    let one = fix32::from_words(1, 0);
+    while !at_most_target(q, denominator, high, low) { q = q - one; }
+    while at_most_target(q + one, denominator, high, low) { q = q + one; }
+    q * fix!(16)
+}
+
 
 #[inline]
 fn rounded_scaled(value: fix32, half: u16, scale: fix32) -> fix32 {
@@ -687,31 +737,26 @@ fn rounded(value: fix32, shift: u16) -> fix32 {
 }
 
 fn group_grid(mut words: Array<u16>, faces: u16) {
-    let mut extent = fix32::zero();
-    let mut axis = 0u16;
-    while axis < 6 {
-        let mut low = fix32::load_words(words, GROUP + axis);
-        let mut high = low;
-        let mut vertex = 1u16;
-        while vertex < faces * 3 {
-            let value = fix32::load_words(words, GROUP + vertex * 10 + axis);
-            if value < low {
-                low = value;
-            }
-            if value > high {
-                high = value;
-            }
-            vertex += 1;
-        }
-        if high - low > extent {
-            extent = high - low;
-        }
-        fix32::store_words(words, GRID + axis, low);
-        axis += 2;
+    // Group positions have already shifted from signed Q20 to Q16. Each
+    // lane is within +/-2^27, so sums and differences fit signed i32.
+    let mut low = vec3::load_words(words, GROUP);
+    let mut high = low;
+    let mut at = GROUP + 10;
+    let end = GROUP + faces * 30;
+    while at < end {
+        let vertex = vec3::load_words(words, at);
+        low = (low + vertex - (low - vertex).abs()) * fix!(0.5);
+        high = (high + vertex + (high - vertex).abs()) * fix!(0.5);
+        at += 10;
     }
+    vec3::store_words(words, GRID, low);
+    let span = high - low;
+    let mut extent = span.x();
+    if span.y() > extent { extent = span.y(); }
+    if span.z() > extent { extent = span.z(); }
     let mut shift = 0u16;
     while extent > fix32::from_words(1023, 0) {
-        extent = integer::sar(extent + fix32::from_words(1, 0), 1);
+        extent = (extent + fix32::from_words(1, 0)) * fix!(0.5);
         shift += 1;
     }
 

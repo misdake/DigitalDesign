@@ -215,24 +215,17 @@ fn point(
 }
 #[inline]
 fn view_point(out: Array<u16>, origin: Array<u16>, u: fix32, v: fix32, ctx: &Context) {
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
-    // The local Z component is zero. Complete the transform before writing out.
-    let mut i = 0u16;
-    while i < 3 {
-        let a = fix32::load_words(ctx.camera, i * 2);
-        let b = fix32::load_words(ctx.camera, (i + 3) * 2);
-        fix32::store_words(
-            delta.as_array(),
-            i * 2,
-            integer::sar(fmul_lo32(a, u) + fmul_lo32(b, v), 12),
-        );
-        i += 1;
-    }
-    i = 0;
-    while i < 3 {
-        p(out, i, g(origin, i) + g(delta.as_array(), i));
-        i += 1;
-    }
+    // The camera basis is Q12. Keep each dot product's low 32 bits before
+    // shifting all three signed lanes, as in the quad pool calculation.
+    let a = vec3::load_words(ctx.camera, 0);
+    let b = vec3::load_words(ctx.camera, 6);
+    let delta = vec3::new(
+        fmul_lo32(a.x(), u) + fmul_lo32(b.x(), v),
+        fmul_lo32(a.y(), u) + fmul_lo32(b.y(), v),
+        fmul_lo32(a.z(), u) + fmul_lo32(b.z(), v),
+    );
+    let position = vec3::load_words(origin, 0) + delta * fix32::from_words(16, 0);
+    vec3::store_words(out, 0, position);
 }
 fn band_points(out: Array<u16>, row: Array<u16>, initial: bool, ctx: &Context) {
     let inner = g(row, 0);
@@ -272,14 +265,11 @@ fn band_quad(
     points: Array<u16>,
 ) {
     let inner = g(row, 0);
-    let mut i = 0u16;
-    while i < 6 {
-        out[i] = points[index * 12 + i];
-        out[6 + i] = points[index * 12 + 6 + i];
-        out[12 + i] = points[index * 12 + 18 + i];
-        out[18 + i] = points[index * 12 + 12 + i];
-        i += 1;
-    }
+    let start = index * 12;
+    vec3::store_words(out, 0, vec3::load_words(points, start));
+    vec3::store_words(out, 6, vec3::load_words(points, start + 6));
+    vec3::store_words(out, 12, vec3::load_words(points, start + 18));
+    vec3::store_words(out, 18, vec3::load_words(points, start + 12));
     let flipped = g(row, 7) != n(0);
     let mut extra = 15u16;
     if initial || flipped {
@@ -382,10 +372,12 @@ pub fn band(
     let quad: Buf<u16, 32> = Buf::new([0; 32]);
     let points: Buf<u16, 156> = Buf::new([0; 156]);
     band_points(points.as_array(), row, true, ctx);
+    let mut cursor = 0u16;
     i = 0;
     while i < 12 {
         band_quad(quad.as_array(), row, i, true, ctx, points.as_array());
-        let handle = quad_pool::allocate(quads, lines, quad.as_array());
+        let handle = quad_pool::allocate_from(quads, lines, quad.as_array(), cursor);
+        cursor = handle.lo_bits();
         p(row, 8 + i, handle);
         if handle == n(-1) {
             let mut j = 0u16;
@@ -430,6 +422,7 @@ pub fn ring(
     p(row, 5, start.owner);
     p(row, 6, fix32::from_words(start.kind, 0));
     let quad: Buf<u16, 32> = Buf::new([0; 32]);
+    let mut cursor = 0u16;
     i = 0;
     while i < 12 {
         let mut width = n(200);
@@ -449,7 +442,8 @@ pub fn ring(
         p(ray, 3, n(0));
         p(ray, 4, fix32::from_words(angle, 0));
         ring_quad(quad.as_array(), row, ray, false, ctx);
-        let handle = quad_pool::allocate(quads, lines, quad.as_array());
+        let handle = quad_pool::allocate_from(quads, lines, quad.as_array(), cursor);
+        cursor = handle.lo_bits();
         p(ray, 0, handle);
         if handle == n(-1) {
             let mut j = 0u16;

@@ -207,15 +207,6 @@ pub fn activate(
     attitude::put(state.header, 0, n(0));
     n(0)
 }
-#[inline]
-fn trunc_q12(value: fix32) -> fix32 {
-    // Keep the legacy wrapping magnitude and sign, including INT_MIN.
-    let reduced = value.abs() * fix32::from_words(16, 0);
-    if value < fix32::zero() {
-        return -reduced;
-    }
-    reduced
-}
 fn vertex(
     mesh: &Mesh,
     index: u16,
@@ -239,18 +230,33 @@ fn vertex(
     let vx = integer::from_i16(tx) - px;
     let vy = integer::from_i16(ty) - py;
     let vz = integer::from_i16(tz) - pz;
+    // Keep the six shifts in this leaf. A Q16 multiply by ±1 restores
+    // the sign after shifting ABS, including the wrapped INT_MIN case.
+    let shift = fix32::from_words(16, 0);
     let c = fix32::load_words(rotation, 0);
     let s = fix32::load_words(rotation, 2);
-    let x = trunc_q12(fmul_lo32(c, vx) - fmul_lo32(s, vz));
-    let z = trunc_q12(fmul_lo32(c, vz) + fmul_lo32(s, vx));
+    let x = fmul_lo32(c, vx) - fmul_lo32(s, vz);
+    let z = fmul_lo32(c, vz) + fmul_lo32(s, vx);
+    let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
+    let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
+    let x = (x.abs() * shift) * fix32::from_words(0, sign_x);
+    let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
     let c = fix32::load_words(rotation, 4);
     let s = fix32::load_words(rotation, 6);
-    let y = trunc_q12(fmul_lo32(c, vy) + fmul_lo32(s, z));
-    let z = trunc_q12(fmul_lo32(c, z) - fmul_lo32(s, vy));
+    let y = fmul_lo32(c, vy) + fmul_lo32(s, z);
+    let z = fmul_lo32(c, z) - fmul_lo32(s, vy);
+    let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
+    let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
+    let y = (y.abs() * shift) * fix32::from_words(0, sign_y);
+    let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
     let c = fix32::load_words(rotation, 8);
     let s = fix32::load_words(rotation, 10);
-    let result_x = trunc_q12(fmul_lo32(c, x) - fmul_lo32(s, y));
-    let result_y = trunc_q12(fmul_lo32(c, y) + fmul_lo32(s, x));
+    let result_x = fmul_lo32(c, x) - fmul_lo32(s, y);
+    let result_y = fmul_lo32(c, y) + fmul_lo32(s, x);
+    let sign_x = (((result_x.hi_bits() as i16) >> 15) as u16) | 1;
+    let sign_y = (((result_y.hi_bits() as i16) >> 15) as u16) | 1;
+    let result_x = (result_x.abs() * shift) * fix32::from_words(0, sign_x);
+    let result_y = (result_y.abs() * shift) * fix32::from_words(0, sign_y);
     points[base] = (px + result_x).lo_bits() as i16;
     points[base + 1] = (py + result_y).lo_bits() as i16;
     points[base + 2] = (pz + z).lo_bits() as i16;
