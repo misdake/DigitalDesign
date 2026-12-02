@@ -86,16 +86,21 @@ fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
     id
 }
 fn hint(table: Array<u16>, cell: u16, x: fix32, z: fix32, shift_x: u16, shift_z: u16) -> u16 {
-    let root = table[cell];
-    if root & 32768 != 0 {
-        return root & 255;
+    let root = table[cell] & 49151;
+    let code = if root & 32768 != 0 {
+        root & 255
+    } else {
+        let tx = integer::sar(x, shift_x - 5).lo_bits() & 31;
+        let tz = integer::sar(z, shift_z - 5).lo_bits() & 31;
+        let tile = tx + tz * 32;
+        let packed = table[root + 8 + (tile >> 2)];
+        let code = (packed >> ((tile & 3) * 4)) & 15;
+        (table[root + (code >> 1)] >> ((code & 1) * 8)) & 255
+    };
+    if code >= 128 && code < 254 && table[0u16] & 16384 != 0 {
+        return table[64 + code - 128];
     }
-    let tx = integer::sar(x, shift_x - 5).lo_bits() & 31;
-    let tz = integer::sar(z, shift_z - 5).lo_bits() & 31;
-    let tile = tx + tz * 32;
-    let packed = table[root + 8 + (tile >> 2)];
-    let code = (packed >> ((tile & 3) * 4)) & 15;
-    (table[root + (code >> 1)] >> ((code & 1) * 8)) & 255
+    code
 }
 pub fn search(r: &Routes, world: &scene_world::World, ids: &entities::State, q: &Query) -> fix32 {
     let mut current = at(r.points, 0);
@@ -156,6 +161,9 @@ pub fn search(r: &Routes, world: &scene_world::World, ids: &entities::State, q: 
             }
         }
     }
+    if certified & 32768 != 0 && r.count <= world.fixed_count && r.count <= world.count {
+        return scan_short(r, world, q, current, certified);
+    }
     if certified == 254 {
         return missing(q);
     }
@@ -184,6 +192,88 @@ pub fn search(r: &Routes, world: &scene_world::World, ids: &entities::State, q: 
             packed,
         },
     )
+}
+
+// Candidate rows are fixed and already ordered by the original item walk.
+// Each row still runs the complete progress test for the current checkpoint.
+#[inline(never)]
+fn scan_short(
+    r: &Routes,
+    world: &scene_world::World,
+    q: &Query,
+    current: Array<u16>,
+    candidates: u16,
+) -> fix32 {
+    let px = g(q.position, 0);
+    let pz = g(q.position, 2);
+    let progress = g(current, 1);
+    let mut list = candidates & 16383;
+    let mut best = 65535u16;
+    let mut distance = fix32::from_words(40960, 15);
+    let mut count = 0u16;
+    while count < 2 {
+        let object = list & 127;
+        if object == 127 {
+            break;
+        }
+        if object >= r.count {
+            return n(-4);
+        }
+        let row = at(r.points, object * 14);
+        if g(row, 0) == fix32::zero() {
+            return n(-4);
+        }
+        if g(row, 1) != n(-1) {
+            let raw = at(world.colliders, object * 60);
+            let dx = px - g(raw, 1);
+            let dz = pz - g(raw, 3);
+            let value = progress_distance(dx, dz, progress, row, raw);
+            if value < fix32::zero() {
+                return value;
+            }
+            if value < distance {
+                distance = value;
+                best = object;
+            }
+        }
+        count += 1;
+        list >>= 7;
+    }
+    if best == 65535 {
+        return missing(q);
+    }
+    publish(q, current, at(r.points, best * 14), at(world.colliders, best * 60), distance)
+}
+
+fn progress_distance(
+    dx: fix32,
+    dz: fix32,
+    current_progress: fix32,
+    row: Array<u16>,
+    raw: Array<u16>,
+) -> fix32 {
+    let reject = fix32::from_words(40960, 15);
+    let cutoff = fix32::from_words(22528, 2);
+    let ax = abs(dx);
+    let az = abs(dz);
+    if ax >= cutoff || az >= cutoff {
+        return reject;
+    }
+    if g(raw, 29) == fix32::zero() {
+        return n(-4);
+    }
+    let basis = at(raw, 26);
+    if fmul_lo32(g(basis, 8), dz) + fmul_lo32(g(basis, 6), dx) >= fix32::zero() {
+        return reject;
+    }
+    if g(row, 5) != fix32::zero() && g(row, 1) - current_progress != fix32::from_words(1, 0) {
+        let width = fmul_lo32(dx, g(basis, 0)) + fmul_lo32(g(basis, 2), dz);
+        if width != fix32::zero() && abs(width) >= g(row, 6) * fix32::from_words(32768, 0) {
+            return reject;
+        }
+    }
+    let minimum = if az < ax { az } else { ax };
+    az - minimum * fix32::from_words(32768, 0) + ax
 }
 
 struct GridScan {

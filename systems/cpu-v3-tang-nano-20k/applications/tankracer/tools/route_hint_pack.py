@@ -1,5 +1,6 @@
 """Bake ordered race-progress winners for fixed waypoint regions."""
 
+from collections import Counter
 import struct
 from typing import NamedTuple
 
@@ -7,6 +8,9 @@ from typing import NamedTuple
 CUTOFF = 153600
 UNKNOWN = 255
 EMPTY = 254
+SHORT_FIRST = 128
+SHORT_UNUSED = 127
+HAS_SHORT = 16384
 MIN_I32 = -(1 << 31)
 MAX_I32 = (1 << 31) - 1
 DISABLED = b'\x00\x00'
@@ -79,14 +83,27 @@ def winner(box, ordered):
             covers = max(abs(left), abs(right)) < point.half_width
         candidates.append((lower, upper, order, point.object, covers))
     if not candidates:
-        return EMPTY
+        return EMPTY, ()
     for _, upper, order, obj, covers in candidates:
         if covers and not any(
             peer != order and (lower < upper or lower == upper and peer < order)
             for lower, _, peer, _, _ in candidates
         ):
-            return obj
-    return UNKNOWN
+            return obj, ()
+
+    # A covered peer is eligible for the entire tile, including every
+    # current-progress case. Strict ordering gives ties to the earlier row.
+    short = []
+    for lower, _, order, obj, _ in candidates:
+        if obj in short:
+            continue
+        if any(
+            peer != order and (upper < lower or upper == lower and peer < order)
+            for _, upper, peer, _, covers in candidates if covers
+        ):
+            continue
+        short.append(obj)
+    return UNKNOWN, tuple(short)
 
 
 def fixed_waypoint(scene, row):
@@ -154,9 +171,7 @@ def bake(context_payload, scene_payload):
             signed32(points, point + 12) // 2,
         )
 
-    # Root words are offsets or flagged uniform codes. A mixed block stores
-    # a 16-byte dictionary followed by 1024 four-bit indices in row order.
-    data = [0] * 64
+    cells = []
     width, depth = 1 << (sx - 5), 1 << (sz - 5)
     for cz in range(8):
         for cx in range(8):
@@ -166,27 +181,59 @@ def bake(context_payload, scene_payload):
                     start, count = ranges[(z * 8 + x) * 2:(z * 8 + x) * 2 + 2]
                     ordered.extend(by_item[i] for i in range(start, start + count) if i in by_item)
             gx, gz = origin_x + (cx << sx), origin_z + (cz << sz)
-            codes = []
+            tiles = []
             for z in range(32):
                 for x in range(32):
                     px, pz = gx + x * width, gz + z * depth
-                    codes.append(winner((px, pz, px + width - 1, pz + depth - 1), ordered))
-            dictionary = sorted(set(codes))
-            root = cx + cz * 8
-            if len(dictionary) == 1:
-                data[root] = 32768 | dictionary[0]
-                continue
-            if len(dictionary) > 16:
-                data[root] = 32768 | UNKNOWN
-                continue
-            data[root] = len(data)
-            mapping = {value: i for i, value in enumerate(dictionary)}
-            palette = dictionary + [UNKNOWN] * (16 - len(dictionary))
-            data.extend(palette[i] | (palette[i + 1] << 8) for i in range(0, 16, 2))
-            data.extend(
-                sum(mapping[codes[i + j]] << (j * 4) for j in range(4)) for i in range(0, 1024, 4)
-            )
-    payload = struct.pack(f'<{len(data)}H', *data)
-    if len(payload) > 32768:
-        return DISABLED
-    return payload
+                    tiles.append(winner((px, pz, px + width - 1, pz + depth - 1), ordered))
+            cells.append(tiles)
+
+    allow_short = all(point.object < SHORT_UNUSED for point in by_item.values())
+    payload = atlas(cells, allow_short)
+    if len(payload) > 32768 and allow_short:
+        payload = atlas(cells, False)
+    return payload if len(payload) <= 32768 else DISABLED
+
+
+def atlas(cells, allow_short):
+    # Root words remain offsets or flagged uniform codes. The first root
+    # marks atlases with lists. List codes index one word after the roots.
+    selected = []
+    short_codes = {}
+    for tiles in cells:
+        codes = {code for code, _ in tiles}
+        allowed = set()
+        if allow_short and len(codes) < 16:
+            counts = Counter(short for code, short in tiles if code == UNKNOWN and 0 < len(short) <= 2)
+            for short, _ in counts.most_common():
+                if short not in short_codes:
+                    if len(short_codes) >= EMPTY - SHORT_FIRST:
+                        continue
+                    short_codes[short] = SHORT_FIRST + len(short_codes)
+                allowed.add(short)
+                if len(codes) + len(allowed) == 16:
+                    break
+        selected.append([short_codes[short] if short in allowed else code for code, short in tiles])
+
+    data = [0] * 64
+    for short in short_codes:
+        second = short[1] if len(short) == 2 else SHORT_UNUSED
+        data.append(32768 | short[0] | second << 7)
+    for root, codes in enumerate(selected):
+        dictionary = sorted(set(codes))
+        if len(dictionary) == 1:
+            data[root] = 32768 | dictionary[0]
+            continue
+        if len(dictionary) > 16:
+            data[root] = 32768 | UNKNOWN
+            continue
+        data[root] = len(data)
+        mapping = {value: i for i, value in enumerate(dictionary)}
+        palette = dictionary + [UNKNOWN] * (16 - len(dictionary))
+        data.extend(palette[i] | (palette[i + 1] << 8) for i in range(0, 16, 2))
+        data.extend(
+            sum(mapping[codes[i + j]] << (j * 4) for j in range(4)) for i in range(0, 1024, 4)
+        )
+    if short_codes and len(data) <= 16384:
+        data[0] |= HAS_SHORT
+    return struct.pack(f'<{len(data)}H', *data)

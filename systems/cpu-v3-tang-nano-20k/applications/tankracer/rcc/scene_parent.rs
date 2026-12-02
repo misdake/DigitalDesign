@@ -299,12 +299,11 @@ fn attached_hit(
     while i < count {
         let entity = symbols::resolve(state.symbols, at(bindings, i * 3));
         i += 1;
-        if !entities::present(&state.lifetime.identities, entity)
-            || entities::handle_kind(&state.lifetime.identities, entity) != 1
-        {
+        let binding = entities::binding(&state.lifetime.identities, entity);
+        if binding.kind != 1 {
             continue;
         }
-        let id = entities::handle(&state.lifetime.identities, entity);
+        let id = binding.index;
         if id.hi_bits() != 0 || id.lo_bits() >= state.lifetime.object_count {
             return n(-1);
         }
@@ -475,11 +474,12 @@ pub fn tick(
         return n(0);
     }
     if method.status == 1 {
-        let kind = entities::handle_kind(&state.lifetime.identities, entity);
+        let binding = entities::binding(&state.lifetime.identities, entity);
+        let kind = binding.kind;
         if kind == 2 {
             return n(-5);
         }
-        let id = entities::handle(&state.lifetime.identities, entity);
+        let id = binding.index;
         if kind != 1
             || id.hi_bits() != 0
             || id.lo_bits() >= state.lifetime.object_count
@@ -717,8 +717,9 @@ pub fn destroy(
         return n(-1);
     }
     if method.status == 1 {
-        let kind = entities::handle_kind(&state.lifetime.identities, entity);
-        let id = entities::handle(&state.lifetime.identities, entity);
+        let binding = entities::binding(&state.lifetime.identities, entity);
+        let kind = binding.kind;
+        let id = binding.index;
         if kind == 2 {
             return n(-5);
         }

@@ -126,14 +126,12 @@ struct Segment {
     old: Array<u16>,
     current: Array<u16>,
     delta: Array<u16>,
-    length: fix32,
 }
-fn in_range(segment: &Segment, position: Array<u16>, radius: fix32) -> bool {
-    let old = segment.old;
-    let length = segment.length;
-    (g(position, 0) - g(old, 0)).abs() - length < radius
-        && (g(position, 2) - g(old, 2)).abs() - length < radius
-        && (g(position, 1) - g(old, 1)).abs() - length < radius
+#[inline]
+fn in_range(old: vec3, length: fix32, position: Array<u16>, radius: fix32) -> bool {
+    (fix32::load_words(position, 0) - old.x()).abs() - length < radius
+        && (fix32::load_words(position, 4) - old.z()).abs() - length < radius
+        && (fix32::load_words(position, 2) - old.y()).abs() - length < radius
 }
 fn query(segment: &Segment, dt: fix32, car: &Car, out: &mut Hit) -> fix32 {
     let old = segment.old;
@@ -249,22 +247,20 @@ pub fn cars(
     current: Array<u16>,
     frame: &mut Frame,
 ) -> fix32 {
+    let zero = fix32::zero();
     if !cars.present {
-        return n(0);
+        return zero;
     }
     // Every candidate tests the same segment. Keep its length independent
     // of hit normalization so the original slot order can reject any candidate.
     let delta: Buf<u16, 6> = Buf::new([0; 6]);
     let v = delta.as_array();
-    p(v, 0, g(current, 0) - g(old, 0));
-    p(v, 1, g(current, 1) - g(old, 1));
-    p(v, 2, g(current, 2) - g(old, 2));
-    let segment = Segment {
-        old,
-        current,
-        delta: v,
-        length: collision::distance(v),
-    };
+    let start = vec3::load_words(old, 0);
+    let movement = vec3::load_words(current, 0) - start;
+    vec3::store_words(v, 0, movement);
+    let length = integer::distance_xyz(movement.x(), movement.y(), movement.z());
+    let segment = Segment { old, current, delta: v };
+    let live = cars.live.as_ptr().addr() != 0;
     let mut slot = 0u16;
     while slot < 9 {
         let id = cars.slots[slot];
@@ -272,8 +268,8 @@ pub fn cars(
             slot += 1;
             continue;
         }
-        let mut status = fix32::zero();
-        if cars.live.as_ptr().addr() != 0 {
+        let mut status = zero;
+        if live {
             if id >= cars.count {
                 return n(-4);
             }
@@ -281,8 +277,8 @@ pub fn cars(
             if !(has_owner && car.entity == owner) {
                 let position = at(car.motion, 18);
                 let bounds = at(cars.bounds, car.profile * 14);
-                let radius = g(bounds, 6);
-                if in_range(&segment, position, radius) {
+                let radius = fix32::load_words(bounds, 12);
+                if in_range(start, length, position, radius) {
                     let row = cars.row(id);
                     if !row.disabled {
                         status = query(&segment, frame.dt, &row, &mut frame.hit[0u16]);
@@ -296,20 +292,20 @@ pub fn cars(
             let car = &cars.records[id];
             if !(has_owner && car.entity == owner)
                 && !car.disabled
-                && in_range(&segment, car.position, car.radius)
+                && in_range(start, length, car.position, car.radius)
             {
                 status = query(&segment, frame.dt, car, &mut frame.hit[0u16]);
             }
         }
-        if status != n(0) {
-            if status == n(1) {
+        if status != zero {
+            if status == fix32::from_words(1, 0) {
                 frame.hit[0u16].vehicle = fix32::from_words(id, 0);
             }
             return status;
         }
         slot += 1;
     }
-    n(0)
+    zero
 }
 pub struct Frame {
     pub dt: fix32,

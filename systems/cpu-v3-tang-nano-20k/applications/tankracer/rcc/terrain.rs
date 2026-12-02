@@ -60,6 +60,14 @@ struct Selection {
     local_x: fix32,
     local_z: fix32,
 }
+#[inline]
+fn empty_selection() -> Selection {
+    Selection {
+        status: 0, node: 0, mesh: 0, face: 0, index: 0,
+        local_x: fix32::zero(), local_z: fix32::zero(),
+    }
+}
+
 pub struct Plane {
     pub status: u16,
     pub height: fix32,
@@ -243,22 +251,14 @@ impl Terrain {
         gx.lo_bits() + (gz.lo_bits() << 3)
     }
 
-    fn select(&self, cell: u16, sx: fix32, sz: fix32) -> Selection {
-        let mut selected = Selection {
-            status: 0,
-            node: 0,
-            mesh: 0,
-            face: 0,
-            index: 0,
-            local_x: fix32::zero(),
-            local_z: fix32::zero(),
-        };
+    fn select(&self, cell: u16, sx: fix32, sz: fix32, selected: &mut Selection) {
+        selected.status = 0;
         if cell == 65535 {
-            return selected;
+            return;
         }
         if cell != self.cell || self.sector == 65535 {
             selected.status = 4;
-            return selected;
+            return;
         }
         let data = self.data;
         let table = data[13u16];
@@ -284,7 +284,7 @@ impl Terrain {
                     + fix32::from_words(28, 0);
                 if bucket < fix32::zero() || bucket >= fix32::from_words(64, 0) {
                     selected.status = 3;
-                    return selected;
+                    return;
                 }
                 let list = data[data[node + 1] + bucket.lo_bits()];
                 if list != 65535 {
@@ -307,7 +307,7 @@ impl Terrain {
                             selected.index = face_index;
                             selected.local_x = dx;
                             selected.local_z = dz;
-                            return selected;
+                            return;
                         }
                         offset += 1;
                     }
@@ -315,7 +315,6 @@ impl Terrain {
             }
             index += 1;
         }
-        selected
     }
 
     pub fn query(&self, x: fix32, z: fix32, out: &mut Hit) -> u16 {
@@ -326,7 +325,8 @@ impl Terrain {
         let scale = fix32::from_words(8192, 0);
         let sx = x * scale;
         let sz = z * scale;
-        let selected = self.select(cell, sx, sz);
+        let mut selected = empty_selection();
+        self.select(cell, sx, sz, &mut selected);
         if selected.status == 0 {
             out.height = miss_height();
         }
@@ -363,7 +363,8 @@ impl Terrain {
         1
     }
 
-    fn select_contact(&self, cell: u16, sx: fix32, sz: fix32, hint: &mut ContactHint) -> Selection {
+    fn select_contact(&self, cell: u16, sx: fix32, sz: fix32,
+                      hint: &mut ContactHint, selected: &mut Selection) {
         let data = self.data;
         if hint.node != 0 && hint.key >> 8 == cell && cell == self.cell {
             let node = hint.node;
@@ -396,19 +397,18 @@ impl Terrain {
                     }
                 }
                 if edge == 0 {
-                    return Selection {
-                        status: 1,
-                        node,
-                        mesh,
-                        face,
-                        index,
-                        local_x: x,
-                        local_z: z,
-                    };
+                    selected.status = 1;
+                    selected.node = node;
+                    selected.mesh = mesh;
+                    selected.face = face;
+                    selected.index = index;
+                    selected.local_x = x;
+                    selected.local_z = z;
+                    return;
                 }
             }
         }
-        let selected = self.select(cell, sx, sz);
+        self.select(cell, sx, sz, selected);
         hint.node = 0;
         if selected.status == 1 {
             let bits = data[selected.node + 15];
@@ -418,14 +418,15 @@ impl Terrain {
                 hint.key = (cell << 8) | index;
             }
         }
-        selected
     }
     pub fn prime_contact(&self, cell: u16, x: fix32, z: fix32, hint: &mut ContactHint) {
         let scale = fix32::from_words(8192, 0);
-        let _selected = self.select_contact(cell, x * scale, z * scale, hint);
+        let mut selected = empty_selection();
+        self.select_contact(cell, x * scale, z * scale, hint, &mut selected);
     }
     pub fn contact_scaled(&self, cell: u16, sx: fix32, sz: fix32, out: &mut Contact) {
-        let selected = self.select(cell, sx, sz);
+        let mut selected = empty_selection();
+        self.select(cell, sx, sz, &mut selected);
         self.contact_value(&selected, out);
     }
     pub fn contact_cached_scaled(
@@ -436,7 +437,8 @@ impl Terrain {
         hint: &mut ContactHint,
         out: &mut Contact,
     ) {
-        let selected = self.select_contact(cell, sx, sz, hint);
+        let mut selected = empty_selection();
+        self.select_contact(cell, sx, sz, hint, &mut selected);
         self.contact_value(&selected, out);
     }
     fn contact_value(&self, selected: &Selection, out: &mut Contact) {
@@ -471,7 +473,8 @@ impl Terrain {
         let scale = fix32::from_words(8192, 0);
         let sx = x * scale;
         let sz = z * scale;
-        let selected = self.select(cell, sx, sz);
+        let mut selected = empty_selection();
+        self.select(cell, sx, sz, &mut selected);
         if selected.status != 1 {
             return Plane {
                 status: selected.status,
@@ -493,7 +496,8 @@ impl Terrain {
         hint: &mut ContactHint,
         surface: &mut Surface,
     ) {
-        let selected = self.select_contact(cell, sx, sz, hint);
+        let mut selected = empty_selection();
+        self.select_contact(cell, sx, sz, hint, &mut selected);
         surface.status = selected.status;
         if selected.status == 1 {
             let result = plane(&selected, self.data, false);
@@ -513,7 +517,8 @@ impl Terrain {
         let scale = fix32::from_words(8192, 0);
         let sx = x * scale;
         let sz = z * scale;
-        let selected = self.select(cell, sx, sz);
+        let mut selected = empty_selection();
+        self.select(cell, sx, sz, &mut selected);
         if selected.status != 1 {
             return Plane {
                 status: selected.status,
@@ -531,7 +536,8 @@ impl Terrain {
         let scale = fix32::from_words(8192, 0);
         let sx = x * scale;
         let sz = z * scale;
-        let selected = self.select(cell, sx, sz);
+        let mut selected = empty_selection();
+        self.select(cell, sx, sz, &mut selected);
         if selected.status != 1 {
             return Plane {
                 status: selected.status,

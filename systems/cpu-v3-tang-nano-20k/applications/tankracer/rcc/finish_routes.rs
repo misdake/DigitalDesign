@@ -20,6 +20,22 @@ fn p(v: Array<u16>, i: u16, x: fix32) {
 fn at(v: Array<u16>, w: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(w as i16).as_u16_array() }
 }
+
+#[inline(never)]
+fn dynamic_gate(
+    r: &finish_drive::Routes,
+    world: &scene_world::World,
+    object: u16,
+    position: Array<u16>,
+    width: fix32,
+) -> i16 {
+    let raw: Buf<u16, 60> = Buf::new([0; 60]);
+    if !finish_drive::load_collider(r, world, object, raw.as_array()) {
+        return -4;
+    }
+    player_route::inside_gate(raw.as_array(), position, width) as i16
+}
+
 // On success publish presence, entity and finishes-lap. Errors leave the
 // caller's result untouched. A direct None link is a successful miss.
 pub fn checkpoint(
@@ -67,11 +83,11 @@ pub fn checkpoint(
         if switch { unsafe { write_dseg_page(2, saved); } }
         inside
     } else {
-        let raw: Buf<u16, 60> = Buf::new([0; 60]);
-        if !finish_drive::load_collider(r, world, object, raw.as_array()) {
-            return n(-4);
+        let result = dynamic_gate(r, world, object, gate.position, width);
+        if result < 0 {
+            return n(result);
         }
-        player_route::inside_gate(raw.as_array(), gate.position, width)
+        result != 0
     };
     let mut present = n(0);
     let mut entity = n(0);
@@ -135,12 +151,13 @@ pub fn waypoints(
     if g(race.route, 0) == n(0) {
         return n(-4);
     }
+    let race_checkpoint = fix32::load_words(race.route, 2);
     let status = checkpoint(
         r,
         ids,
         world,
         &Gate {
-            checkpoint: g(race.route, 1),
+            checkpoint: race_checkpoint,
             side: n(0),
             position: car.position,
         },
@@ -175,19 +192,25 @@ pub fn waypoints(
     if g(car.state, 9) == n(0) {
         return n(-4);
     }
-    let status = checkpoint(
-        r,
-        ids,
-        world,
-        &Gate {
-            checkpoint: g(car.state, 10),
-            side: g(car.state, 12),
-            position: car.position,
-        },
-        out,
-    );
-    if status != n(0) {
-        return status;
+    let drive_checkpoint = fix32::load_words(car.state, 20);
+    let drive_side = fix32::load_words(car.state, 24);
+    // Both gates use the same position. Compare the live drive key against
+    // the race key before its checkpoint and lap writes.
+    if drive_checkpoint != race_checkpoint || drive_side != fix32::zero() {
+        let status = checkpoint(
+            r,
+            ids,
+            world,
+            &Gate {
+                checkpoint: drive_checkpoint,
+                side: drive_side,
+                position: car.position,
+            },
+            out,
+        );
+        if status != n(0) {
+            return status;
+        }
     }
     let mut refresh = n(0);
     if g(out, 0) != n(0) {
