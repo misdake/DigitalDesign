@@ -42,8 +42,7 @@ class RaceHudAtlas(unittest.TestCase):
             tiles = [(icon * 24 + col * 8, row * 16)
                      for icon in range(9) for row in range(2) for col in range(3)]
             tiles.extend((x, 32) for x in range(0, 152, 8))
-            tiles.extend((x, 48) for x in range(0, 152, 8))
-            tiles.extend((x, 64) for x in range(0, 160, 8))
+            tiles.extend((x, 48) for x in range(0, 144, 8))
             first = ord('Z') + 1
             for code, (left, top) in enumerate(tiles, first):
                 for y in range(16):

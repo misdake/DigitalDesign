@@ -27,11 +27,13 @@ impl Hud {
         let mut grid = UiGrid::from_memory(board_ui_memory(false), &atlas);
         grid.clear();
         tile_pair(&mut grid, 1, HUD_HEADING);       // lap flag
-        tile_pair(&mut grid, 5, HUD_HEADING + 7);   // fixed /3 and end cap
-        tile_pair(&mut grid, 32, HUD_HEADING + 2);  // position trophy
+        grid.write_glyph(4, 0, (HUD_HEADING + 7) as u8); // lap separator
+        grid.write_glyph(5, 0, (HUD_DIGITS + 3) as u8);
+        grid.write_glyph(6, 0, (HUD_HEADING + 6) as u8);
+        tile_pair(&mut grid, 33, HUD_HEADING + 2);  // position trophy
         tile_pair(&mut grid, 39, HUD_HEADING + 4);  // race clock
-        grid.write_glyph(43, 0, (HUD_HEADING + 9) as u8);
-        grid.write_glyph(46, 0, (HUD_HEADING + 10) as u8);
+        grid.write_glyph(43, 0, (HUD_HEADING + 8) as u8);
+        grid.write_glyph(46, 0, (HUD_HEADING + 9) as u8);
         grid.write_glyph(48, 0, (HUD_HEADING + 6) as u8);
         let mut tile = 0u16;
         while tile < 8 {
@@ -56,15 +58,12 @@ impl Hud {
         let laps = fix32::load_words(player.fields, offset + 6);
         let lap = if laps < fix32::zero() { 1 } else if laps.lo_bits() >= 2 { 3 } else { laps.lo_bits() + 1 };
         let rank = finish_driver::primary_rank(state, player, owner);
-        if self.last[0u16] != lap {
-            self.last[0u16] = lap;
-            tile_pair(&mut self.grid, 3, HUD_COUNTERS + lap * 2);
-        }
+        self.digit(0, 3, 0, lap);
         if self.last[1u16] != rank {
             self.last[1u16] = rank;
-            tile_pair(&mut self.grid, 34, HUD_COUNTERS + rank * 2);
+            self.grid.write_glyph(35, 0, (HUD_DIGITS + rank) as u8);
             let suffix = if rank >= 1 && rank <= 3 { rank - 1 } else { 3 };
-            tile_pair(&mut self.grid, 36, HUD_HEADING + 11 + suffix * 2);
+            tile_pair(&mut self.grid, 36, HUD_HEADING + 10 + suffix * 2);
         }
         let mut elapsed = fix32::load_words(player.fields, offset + 22);
         if laps.lo_bits() == 3 { elapsed = fix32::load_words(player.fields, offset + 12); }
@@ -110,7 +109,7 @@ impl Hud {
             else if signal == 4 { self.grid.write_text(21, 6, b"  GO  "); }
             else if signal >= 1 && signal <= 3 {
                 self.grid.write_text(21, 6, b"      ");
-                self.grid.write_glyph(23, 6, (52 - signal) as u8);
+                self.grid.write_glyph(23, 6, (HUD_DIGITS + 4 - signal) as u8);
             } else { self.grid.write_text(21, 6, b"      "); }
         }
         let mut pass = commands.continue_list_pass();

@@ -42,11 +42,11 @@ def add_race_hud(assets):
 
     art = Path(__file__).resolve().parents[1] / 'assets/hud/race-hud.png'
     with Image.open(art) as image:
-        if image.size != (216, 80):
-            raise ValueError('race HUD expects an icon strip, instrument tiles and race numerals')
+        if image.size != (216, 64):
+            raise ValueError('race HUD expects an icon strip, instrument tiles and heading tiles')
         pixels = image.convert('RGBA').load()
 
-    atlas = ui_font.base_asset('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/ : .')
+    atlas = ui_font.base_asset('ABCDEFGHIJKLMNOPQRSTUVWXYZ/ : .')
     def tile(x, y):
         for row in range(16):
             for col in range(8):
@@ -67,16 +67,12 @@ def add_race_hud(assets):
         tile(64 + col * 8, 32)
 
     heading = len(atlas) // 256
-    for col in range(19):  # pictograms, clock cap, lap limit, punctuation, four ordinal suffixes
+    for col in range(18):  # pictograms, end cap, slash, clock punctuation and ordinal suffixes
         tile(col * 8, 48)
-    counters = len(atlas) // 256
-    for col in range(20):  # two adjacent tiles for each 16x16 race numeral
-        tile(col * 8, 64)
 
     assets.atlas('RACE_FONT', atlas)
     assets.sources.update((*ui_font.SOURCES, art))
-    for name, first in [('ICONS', icons), ('INSTRUMENT', instrument), ('DIGITS', digits), ('HEADING', heading),
-                        ('COUNTERS', counters)]:
+    for name, first in [('ICONS', icons), ('INSTRUMENT', instrument), ('DIGITS', digits), ('HEADING', heading)]:
         assets.declarations.append(f'pub const HUD_{name}:u16={first};\n')
 
 
