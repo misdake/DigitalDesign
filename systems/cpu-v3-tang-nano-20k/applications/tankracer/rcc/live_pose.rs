@@ -7,9 +7,12 @@ pub fn position(words: Array<u16>, at: u16, axis: u16) -> fix32 {
     map_position(fmul_lo32(fix32::load_words(words, at), fix32::from_words(64, 0)), axis)
 }
 
-pub fn sprite_position(words: Array<u16>, at: u16) -> fix32 {
-    let raw = fix32::from_words(words[at] & 65528, words[at + 1]);
-    map_position(fmul_lo32(raw, fix32::from_words(64, 0)), at)
+pub fn sprite_position(words: Array<u16>) -> vec3 {
+    // Source sprites share the pool's 1/8-unit grid on all three axes.
+    let grid = vec3::load_words(words, 0) * fix!(0.125);
+    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let origin = vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0);
+    (grid * fix!(512)) * scale - origin
 }
 
 // The effect pool stores world positions after an arithmetic shift by three.
@@ -58,10 +61,15 @@ pub fn part_columns(
         output[i + 1] = source[basis + i * 2];
         i += 1;
     }
+    vec3::store_words(output, 10, part_position(source, translation));
+}
+
+#[inline]
+pub fn part_position(source: Array<u16>, translation: u16) -> vec3 {
     let position_q10 = vec3::load_words(source, translation);
     let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
     let origin = vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0);
-    vec3::store_words(output, 10, (position_q10 * fix!(64)) * scale - origin);
+    (position_q10 * fix!(64)) * scale - origin
 }
 
 pub fn world_words(mut output: Array<u16>, source: Array<u16>, basis: u16, translation: u16) {

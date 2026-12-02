@@ -6,6 +6,7 @@ mod gpu_api;
 mod gpu_board;
 mod gpu_layout;
 mod gpu_window;
+mod live_pose;
 mod map_stage;
 mod pickup_mesh;
 mod playback;
@@ -102,17 +103,24 @@ pub struct Models {
     live_textures_dirty: bool,
 }
 
+// Read each axis after the previous frustum plane has accepted the model.
+#[inline]
+fn view_dot(axis: &Vec4, position: vec4) -> fix32 {
+    fdot(vec4::new(axis.x, axis.y, axis.z, axis.w), position)
+}
+
 impl Models {
     pub fn new(mesh: Mesh, transform: Transform) -> Self {
         let state = RenderStateDesc::opaque(Lighting::ambient(fix32::one()))
             .with_depth(DepthFunc::LessEqual, true)
             .with_filter(TextureFilter::Trilinear);
         // Immutable model metadata stays hot while the posed parts change.
-        let model_cache = malloc(MODEL_CACHE_ROWS * 10);
-        let mut records = unsafe { model_cache.as_u16_array() };
+        // Eight contiguous descriptor words per model, then one tag per row.
+        let model_cache = malloc(MODEL_CACHE_ROWS * 9);
+        let mut tags = unsafe { model_cache.add((MODEL_CACHE_ROWS * 8) as i16).as_u16_array() };
         let mut index: u16 = 0;
         while index < MODEL_CACHE_ROWS {
-            records[index * 10 + 8] = 65535;
+            tags[index] = 65535;
             index += 1;
         }
         let mut materials = Ptr::from_addr(0);
@@ -259,24 +267,21 @@ impl Models {
         alpha[0u16] = 0;
     }
 
-    fn publish(&mut self, rows: Array<u16>, item: u16, view: &Mat3x4, flags: u16) -> bool {
+    fn publish_position(&mut self, token: u16, point: vec3, item: u16, view: &Mat3x4, flags: u16) -> u16 {
         let mut records = unsafe { self.parts.as_u16_array() };
         let mut visible = unsafe { self.phase_parts.as_u16_array() };
         let stride = DYN_INSTANCES + 1;
         let cache = self.model_cache;
-        let row0 = vec4::new(view.row0.x, view.row0.y, view.row0.z, view.row0.w);
-        let row1 = vec4::new(view.row1.x, view.row1.y, view.row1.z, view.row1.w);
-        let row2 = vec4::new(view.row2.x, view.row2.y, view.row2.z, view.row2.w);
         let at = item * PART_WORDS;
-        let token = rows[0u16];
         if token != 65535 {
             let id = token & 16383;
             if id >= DYN_MODEL_COUNT {
                 halt(0x7c11);
             }
             let key = (id ^ (id >> MODEL_CACHE_FOLD_SHIFT)) & MODEL_CACHE_MASK;
-            let mut model = unsafe { cache.add((key * 10) as i16).as_u16_array() };
-            if model[8u16] != id {
+            let model = unsafe { cache.add((key * 8) as i16).as_u16_array() };
+            let mut tags = unsafe { cache.add((MODEL_CACHE_ROWS * 8) as i16).as_u16_array() };
+            if tags[key] != id {
                 if DYN_MODEL_COUNT <= 8192 {
                     if !gpu_window_asset_read(model, DYN_MODELS.first_sector, id * 8, 8) {
                         halt(0x7c15);
@@ -288,28 +293,23 @@ impl Models {
                         halt(0x7c15);
                     }
                 }
-                model[8u16] = id;
+                tags[key] = id;
             }
             let radius_q8 = model[6u16];
             let distance_q8 = model[7u16];
             let radius = fix32::from_words(radius_q8 << 8, ((radius_q8 as i16) >> 8) as u16);
             let distance = fix32::from_words(distance_q8 << 8, ((distance_q8 as i16) >> 8) as u16);
-            let position = vec4::new(
-                fix32::from_words(rows[10u16], rows[11u16]),
-                fix32::from_words(rows[12u16], rows[13u16]),
-                fix32::from_words(rows[14u16], rows[15u16]),
-                fix32::one(),
-            );
-            let z = -fdot(row2, position);
+            let position = vec4::new(point.x(), point.y(), point.z(), fix32::one());
+            let z = -view_dot(&view.row2, position);
             if z > -radius
                 && z < distance + radius
-                && fdot(row0, position).abs() < z * fix!(0.8) + radius
-                && fdot(row1, position).abs() < z * fix!(0.5) + radius
+                && view_dot(&view.row0, position).abs() < z * fix!(0.8) + radius
+                && view_dot(&view.row1, position).abs() < z * fix!(0.5) + radius
             {
                 let needed = 1 + (flags & 1);
                 if item + needed > DYN_INSTANCES {
                     self.live_overflow += needed;
-                    return false;
+                    return 65535;
                 }
                 records[at] = model[0u16];
                 records[at + 1] = if LIVE_PROFILE_FACES != 0 && id == LIVE_PROFILE_MODEL {
@@ -348,17 +348,35 @@ impl Models {
                     parts[n] = part;
                     parts[0u16] = n;
                 }
-                // Nine Q12 basis words followed by three Q16 translation pairs.
-                let pose = at + PART_POSE;
-                vec3::store_words(records, pose, vec3::load_words(rows, 1));
-                vec3::store_words(records, pose + 6, vec3::load_words(rows, 7));
-                fix32::store_words(records, pose + 12, fix32::load_words(rows, 13));
-                records[pose + 14] = rows[15u16];
                 fix32::store_words(records, at + PART_DEPTH, z);
-                return true;
+                return at + PART_POSE;
             }
         }
-        false
+        65535
+    }
+
+    #[inline]
+    fn publish(&mut self, rows: Array<u16>, item: u16, view: &Mat3x4, flags: u16) -> bool {
+        let token = rows[0u16];
+        if token == 65535 {
+            return false;
+        }
+        let pose = self.publish_position(token, vec3::load_words(rows, 10), item, view, flags);
+        if pose == 65535 {
+            return false;
+        }
+        self.store_sampled_pose(pose, rows);
+        true
+    }
+
+    #[inline]
+    fn store_sampled_pose(&self, pose: u16, rows: Array<u16>) {
+        // Nine Q12 basis words followed by three Q16 translation pairs.
+        let mut records = unsafe { self.parts.as_u16_array() };
+        vec3::store_words(records, pose, vec3::load_words(rows, 1));
+        vec3::store_words(records, pose + 6, vec3::load_words(rows, 7));
+        fix32::store_words(records, pose + 12, fix32::load_words(rows, 13));
+        records[pose + 14] = rows[15u16];
     }
 
     pub fn publish_live(&mut self, rows: Array<u16>, view: &Mat3x4) {
@@ -367,25 +385,27 @@ impl Models {
         }
     }
 
-    pub fn set_shell_center(&mut self, rows: Array<u16>, view: &Mat3x4) {
-        let p = vec4::new(
-            fix32::load_words(rows, 10), fix32::load_words(rows, 12),
-            fix32::load_words(rows, 14), fix32::one(),
-        );
+    pub fn publish_live_columns(&mut self, source: Array<u16>, basis: u16, translation: u16,
+                                token: u16, view: &Mat3x4) {
+        let point = live_pose::part_position(source, translation);
+        let pose = self.publish_position(token, point, self.next_live, view, 0);
+        if pose != 65535 {
+            let mut records = unsafe { self.parts.as_u16_array() };
+            let mut i = 0u16;
+            while i < 9 {
+                records[pose + i] = source[basis + i * 2];
+                i += 1;
+            }
+            vec3::store_words(records, pose + 9, point);
+            self.next_live += 1;
+        }
+    }
+
+    pub fn set_shell_center(&mut self, center: vec3, view: &Mat3x4) {
+        let p = vec4::new(center.x(), center.y(), center.z(), fix32::one());
         let v = view.row2;
         self.shell_depth = -fdot(vec4::new(v.x, v.y, v.z, v.w), p);
         self.shell_active = true;
-    }
-
-    pub fn publish_effect(&mut self, rows: Array<u16>, view: &Mat3x4, depth_correction: fix32) {
-        if self.publish(rows, self.next_live, view, LIGHT_PART) {
-            let records = unsafe { self.parts.as_u16_array() };
-            let at = self.next_live * PART_WORDS + PART_DEPTH;
-            if depth_correction != fix32::zero() {
-                fix32::store_words(records, at, fix32::load_words(records, at) + depth_correction);
-            }
-            self.next_live += 1;
-        }
     }
 
     pub fn publish_shield_face(
@@ -409,29 +429,63 @@ impl Models {
         visible[0u16] = next;
     }
 
+    // Local cards with the model's own texture need only two World columns.
+    pub fn flat_sprite_pose(&mut self, token: u16, center: vec3, view: &Mat3x4) -> Ptr {
+        let pose = self.publish_position(token, center, self.next_live, view, LIGHT_PART);
+        if pose == 65535 { return Ptr::from_addr(0); }
+        let mut records = unsafe { self.parts.as_u16_array() };
+        let at = pose - PART_POSE;
+        records[at + 1] = 0;
+        records[at + 5] |= SPRITE_PART;
+        if fix32::load_words(records, at + PART_DEPTH) < render_settings::EFFECT_NEAR_DEPTH {
+            records[at + 5] |= CLIPPED_SPRITE;
+        }
+        vec3::store_words(records, pose + 9, center);
+        self.next_live += 1;
+        self.parts.add(pose as i16)
+    }
+
+    // The caller finishes the returned pose before reserving another draw.
+    pub fn reserve_sprite(&mut self, token: u16, center: vec3, view: &Mat3x4) -> u16 {
+        self.publish_position(token, center, self.next_live, view, LIGHT_PART)
+    }
+
+    pub fn finish_sprite(
+        &mut self, pose: u16, rows: Array<u16>, correction: fix32, texture_pair: u16, face: u16,
+    ) {
+        self.store_sampled_pose(pose, rows);
+        let mut records = unsafe { self.parts.as_u16_array() };
+        let at = pose - PART_POSE;
+        if correction != fix32::zero() {
+            let depth = at + PART_DEPTH;
+            fix32::store_words(records, depth, fix32::load_words(records, depth) + correction);
+        }
+        records[at + 5] |= SPRITE_PART;
+        // Sprites have no cutout draws. Zero selects the entire card.
+        records[at + 1] = face & (3 | SPRITE_LOCAL_CARD | SPRITE_BIAS_MASK | SPRITE_VIEW_EDGE | SPRITE_NATIVE_BLAST | SPRITE_WIDE_POSE);
+        if face & SPRITE_WIDE_POSE != 0 {
+            // Projected billboards have no opaque phase.
+            records[at + 3] = rows[16u16];
+        }
+        if face & SPRITE_CLIP != 0 {
+            records[at + 5] |= CLIPPED_SPRITE;
+        }
+        if texture_pair != NO_SPRITE_TILE {
+            records[at + 5] |= TILED_SPRITE;
+            records[at] = texture_pair;
+        }
+        self.next_live += 1;
+    }
+
     pub fn publish_sprite(
         &mut self, rows: Array<u16>, view: &Mat3x4, correction: fix32,
         texture_pair: u16, face: u16,
     ) {
-        let item = self.next_live;
-        self.publish_effect(rows, view, correction);
-        if item != self.next_live {
-            let mut records = unsafe { self.parts.as_u16_array() };
-            let at = item * PART_WORDS;
-            records[at + 5] |= SPRITE_PART;
-            // Sprites have no cutout draws. Zero selects the entire card.
-            records[at + 1] = face & (3 | SPRITE_LOCAL_CARD | SPRITE_BIAS_MASK | SPRITE_VIEW_EDGE | SPRITE_NATIVE_BLAST | SPRITE_WIDE_POSE);
-            if face & SPRITE_WIDE_POSE != 0 {
-                // Projected billboards have no opaque phase.
-                records[at + 3] = rows[16u16];
-            }
-            if face & SPRITE_CLIP != 0 {
-                records[at + 5] |= CLIPPED_SPRITE;
-            }
-            if texture_pair != NO_SPRITE_TILE {
-                records[at + 5] |= TILED_SPRITE;
-                records[at] = texture_pair;
-            }
+        let token = rows[0u16];
+        if token == 65535 { return; }
+        let pose = self.reserve_sprite(token, vec3::load_words(rows, 10), view);
+        if pose != 65535 {
+            self.finish_sprite(pose, rows, correction, texture_pair, face);
         }
     }
 
@@ -522,36 +576,13 @@ impl Models {
         }
         let records = unsafe { self.parts.as_u16_array() };
         let shield = unsafe { self.shield_faces.as_u16_array() };
-        let mut visible = self.alpha_parts();
+        let visible = self.alpha_parts();
         let count = visible[0u16];
-        let mut item = 2u16;
-        while item <= count {
-            let part = visible[item];
-            let at = part & 0x3fff;
-            let depth = alpha_depth(records, shield, part);
-            let fraction = light_depth_fraction(records, at);
-            let light = alpha_flags(records, at) & LIGHT_PART != 0;
-            let mut slot = item;
-            while slot > 1 {
-                let previous = visible[slot - 1];
-                let from = previous & 0x3fff;
-                let other = alpha_depth(records, shield, previous);
-                if other > depth {
-                    break;
-                }
-                if other == depth {
-                    let other_fraction = light_depth_fraction(records, from);
-                    if other_fraction > fraction || (other_fraction == fraction
-                        && (!light || alpha_flags(records, from) & LIGHT_PART != 0))
-                    {
-                        break;
-                    }
-                }
-                visible[slot] = previous;
-                slot -= 1;
-            }
-            visible[slot] = part;
-            item += 1;
+        let scratch = map_stage::groups_scratch();
+        if count > 1 && count <= GROUP_SCRATCH_WORDS / 4 && scratch.addr() != 0 {
+            sort_cached_alpha(records, shield, visible, unsafe { scratch.as_u16_array() }, count);
+        } else if count > 1 {
+            sort_alpha_parts(records, shield, visible, count);
         }
         assign_sprite_profiles(records, shield, visible, count, view);
         pickup_mesh::restore(saved);
@@ -853,6 +884,39 @@ impl Models {
                 continue;
             }
             batch.half_color = part & 32768 != 0;
+            if phase == 2 && FX_ENABLED == 0 && GROUP_SCRATCH_WORDS >= 7 * 24
+                && !self.shell_active && count == 1 && sprite_options == 0 && instance < count_visible
+            {
+                let next = visible[instance + 1];
+                let next_at = next & 0x3fff;
+                let flags = records[at + 5];
+                if same_single_alpha_row(records, next, next_at, part, word, flags) {
+                    // The run is synchronous. No other draw uses selection scratch here.
+                    let scratch = map_stage::groups_scratch();
+                    let following = unsafe { scratch.as_u16_array() };
+                    let mut more = 0u16;
+                    while more < 7 && instance + more < count_visible {
+                        let next = visible[instance + more + 1];
+                        let next_at = next & 0x3fff;
+                        if !same_single_alpha_row(records, next, next_at, part, word, flags) {
+                            break;
+                        }
+                        let pose = unsafe { scratch.add((more * 24) as i16).as_u16_array() };
+                        expand_world(pose, records, next_at + PART_POSE);
+                        more += 1;
+                    }
+                    batch.count = 1;
+                    batch.word = word;
+                    unsafe {
+                        pass.draw_unlit_asset_position_run(
+                            transform, &self.mesh, materials, &batch,
+                            &UnlitPositions { first: position, following, more },
+                        );
+                    }
+                    instance += more + 1;
+                    continue;
+                }
+            }
             let mut pending = count;
             while pending != 0 {
                 let mut chunk = pending;
@@ -944,6 +1008,17 @@ fn add_smoke_bounds(batch: &mut pickup_mesh::Batch, records: Array<u16>, part: u
     expand_world(pose, records, at + PART_POSE);
     add_card_pose(batch, pose, 0);
     true
+}
+
+#[inline]
+fn same_single_alpha_row(
+    records: Array<u16>, next: u16, at: u16, part: u16, word: u16, flags: u16,
+) -> bool {
+    at < pickup_mesh::FIRST_FACE
+        && (next & 0xc000) == (part & 0xc000)
+        && records[at + 2] == word
+        && records[at + 5] == flags
+        && (flags & SPRITE_PART == 0 || records[at + 1] == 0)
 }
 
 fn is_tiled_smoke(records: Array<u16>, at: u16) -> bool {
@@ -1075,6 +1150,111 @@ fn view_depth_tail(records: Array<u16>, part: u16, row: vec3) -> u16 {
     fmul_lo32(row.x(), p.x()).lo_bits()
         + fmul_lo32(row.y(), p.y()).lo_bits()
         + fmul_lo32(row.z(), p.z()).lo_bits()
+}
+
+fn sort_cached_alpha(records: Array<u16>, shield: Array<u16>, mut visible: Array<u16>, mut keys: Array<u16>, count: u16) {
+    // Each index points to its four-word key. Bit zero distinguishes light
+    // from surface at equal depth. The row number preserves publication order.
+    let mut item = 1u16;
+    while item <= count {
+        let part = visible[item];
+        let at = part & 0x3fff;
+        let row = (item - 1) * 4;
+        fix32::store_words(keys, row, alpha_depth(records, shield, part));
+        keys[row + 2] = light_depth_fraction(records, at);
+        keys[row + 3] = part;
+        visible[item] = row | ((alpha_flags(records, at) & LIGHT_PART != 0) as u16);
+        item += 1;
+    }
+    let mut gap = 1u16;
+    while gap * 3 + 1 < count { gap = gap * 3 + 1; }
+    while gap != 0 {
+        item = 1 + gap;
+        while item <= count {
+            let entry = visible[item];
+            let row = entry & 65534;
+            let depth = fix32::load_words(keys, row);
+            let fraction = keys[row + 2];
+            let mut slot = item;
+            while slot > gap {
+                let previous = visible[slot - gap];
+                let other = previous & 65534;
+                let z = fix32::load_words(keys, other);
+                if z > depth { break; }
+                if z == depth {
+                    let f = keys[other + 2];
+                    if f > fraction { break; }
+                    if f == fraction {
+                        let older_light = previous & 1;
+                        let light = entry & 1;
+                        if older_light > light || (older_light == light && previous < entry) { break; }
+                    }
+                }
+                visible[slot] = previous;
+                slot -= gap;
+            }
+            visible[slot] = entry;
+            item += 1;
+        }
+        gap = (gap - 1) / 3;
+    }
+    item = 1;
+    while item <= count {
+        visible[item] = keys[(visible[item] & 65534) + 3];
+        item += 1;
+    }
+}
+
+fn sort_alpha_parts(records: Array<u16>, shield: Array<u16>, mut visible: Array<u16>, count: u16) {
+    let mut item = 2u16;
+    while item <= count {
+        let part = visible[item];
+        let at = part & 0x3fff;
+        let depth = alpha_depth(records, shield, part);
+        let fraction = light_depth_fraction(records, at);
+        let light = alpha_flags(records, at) & LIGHT_PART != 0;
+        let mut slot = item;
+        // Keep an ordered tail in place. For an insertion, find the stable
+        // boundary before shifting its contiguous table of one-word IDs.
+        if alpha_precedes(records, shield, visible[item - 1], depth, fraction, light) {
+            item += 1;
+            continue;
+        }
+        let mut first = 1u16;
+        let mut end = item - 1;
+        while first < end {
+            let mid = (first + end) >> 1;
+            if alpha_precedes(records, shield, visible[mid], depth, fraction, light) {
+                first = mid + 1;
+            } else {
+                end = mid;
+            }
+        }
+        while slot - first >= 8 {
+            slot -= 8;
+            let ids = vec4::load_words(visible, slot);
+            vec4::store_words(visible, slot + 1, ids);
+        }
+        while slot > first {
+            visible[slot] = visible[slot - 1];
+            slot -= 1;
+        }
+        visible[first] = part;
+        item += 1;
+    }
+}
+
+// For equal keys the older entry stays first, except that a light
+// precedes a regular surface at the same depth and subpixel fraction.
+#[inline]
+fn alpha_precedes(records: Array<u16>, shield: Array<u16>, previous: u16,
+                  depth: fix32, fraction: u16, light: bool) -> bool {
+    let other = alpha_depth(records, shield, previous);
+    if other != depth { return other > depth; }
+    let at = previous & 0x3fff;
+    let tail = light_depth_fraction(records, at);
+    if tail != fraction { return tail > fraction; }
+    !light || alpha_flags(records, at) & LIGHT_PART != 0
 }
 
 fn alpha_depth(records: Array<u16>, shield: Array<u16>, part: u16) -> fix32 {

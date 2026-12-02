@@ -16,9 +16,9 @@ const PACKET_SECTORS: u16 = PACKET_WORDS / 64;
 // The map and collision planes round independently. Lift in positive world Y.
 const GROUND_LIFT: fix32 = fix32::from_words(64, 0);
 
-// One directory sector and eight 256-byte meshlets.
+// Both command slots share the directory and own eight meshlet packets each.
 #[static_buffer]
-const SHADOW_MESH: StaticBuffer = StaticBuffer::new(2176, 4096);
+const SHADOW_MESH: StaticBuffer = StaticBuffer::new(128 + 2 * 8 * 256, 8192);
 
 pub struct Shadows {
     mesh: Mesh,
@@ -31,7 +31,7 @@ impl Shadows {
         let saved = read_dseg_page(3);
         let mut data = map();
         let mut i = 0u16;
-        while i < CARS {
+        while i < 2 * CARS {
             data[i * 2] = SHADOW_MESH.first_sector() + 1 + i * PACKET_SECTORS;
             data[i * 2 + 1] = PACKET_SECTORS - 1;
             let at = 64 + i * PACKET_WORDS;
@@ -42,6 +42,7 @@ impl Shadows {
             let mut vertex = 0u16;
             while vertex < 5 {
                 let word = at + 64 + vertex * 6;
+                data[word + 3] = 8176;
                 // Original untextured 0x2108 converts to RGB 32, 32, 32.
                 data[word + 4] = 0x2020;
                 data[word + 5] = 0x0020;
@@ -60,7 +61,7 @@ impl Shadows {
             mesh: Mesh::from_native(MeshDesc::from_memory(
                 GpuMemory::from_buffer(SHADOW_MESH),
                 0,
-                CARS,
+                2 * CARS,
             )),
             transform: Transform::new(Pose::identity()),
             state: RenderState::new(
@@ -71,11 +72,12 @@ impl Shadows {
         }
     }
 
-    pub fn prepare(&self, frame: &live_fx::Frame) -> ShadowDraw {
+    pub fn prepare(&self, frame: &live_fx::Frame, odd: bool) -> ShadowDraw {
         let state = &frame.state[0u16];
         let mut terrain = state.map.height_sampler();
         let positions: Buf<u16, 30> = Buf::new([0; 30]);
         let raw = positions.as_array();
+        let first = if odd { CARS } else { 0 };
         let mut owner = 0u16;
         let mut count = 0u16;
         while owner < state.car_count && count < CARS {
@@ -85,7 +87,7 @@ impl Shadows {
                 && project(&mut terrain, car.hull.as_array(), raw)
             {
                 let saved = read_dseg_page(3);
-                write_packet(map(), 64 + count * PACKET_WORDS, raw);
+                write_packet(map(), 64 + (first + count) * PACKET_WORDS, raw);
                 unsafe { write_dseg_page(3, saved) };
                 count += 1;
             }
@@ -93,7 +95,7 @@ impl Shadows {
         }
         let mesh = self.mesh.ptr();
         ShadowDraw {
-            mesh: mesh.slice(0, count),
+            mesh: mesh.slice(first, count),
             transform: self.transform.ptr(),
             state: self.state.ptr(),
         }
@@ -135,12 +137,8 @@ fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {
         let at = i * 6;
         let y = fix32::load_words(points, at + 2);
         fix32::store_words(points, at + 2, y + GROUND_LIFT);
-        let mut axis = 0u16;
-        while axis < 6 {
-            let x = live_pose::position(points, at + axis, axis);
-            fix32::store_words(points, at + axis, x);
-            axis += 2;
-        }
+        let mapped = live_pose::part_position(points, at);
+        vec3::store_words(points, at, mapped);
         i += 1;
     }
     let mut low = vec3::load_words(points, 0);
@@ -178,7 +176,6 @@ fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {
         let at = start + 64 + i * 6;
         data[at] = x | (y << 10);
         data[at + 1] = (y >> 6) | (z << 4);
-        data[at + 3] = 8176;
         i += 1;
     }
 }

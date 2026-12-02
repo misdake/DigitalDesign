@@ -143,8 +143,8 @@ impl Renderer {
     pub fn draw(&mut self, scene: &live_fx::Frame, view: Ptr,
                 dirty: Array<u16>, sparks: Array<u16>) -> fix32 {
         let saved = enter_render_heap();
-        let matrix = world::view_matrix(unsafe { view.as_u16_array() });
-        let mask = self.world.select_prepared_view(matrix);
+        let pose_view = world::view_matrix(unsafe { view.as_u16_array() });
+        let mask = self.world.select_prepared_view(pose_view);
         self.props.select(self.world.route_segment());
         let changed = self.atlas.select(mask, &self.world);
         let map_limit = dynamic::map_link_limit(self.props.segment_count());
@@ -159,9 +159,34 @@ impl Renderer {
         dynamic::record_map_prefix(
             &mut cb, &mut self.world, &self.atlas, &self.props, &targets,
         );
+        let mut pending = self.active;
+        if pending && self.gpu.try_wait_list() {
+            self.display.set_next_swap(self.completed);
+            pending = false;
+        }
+        let shadows = self.shadows.prepare(scene, self.odd);
+        // Map selection has finished with the group scratch for this frame.
+        let track_models = unsafe { map_stage::groups_scratch().as_u16_array() };
+        if !gpu_window_asset_read(track_models, LIVE_TRACK_DATA.first_sector, 0, LIVE_TRACK_SLOT_WORDS) {
+            halt(0x7e59);
+        }
+        let car_phases: Buf<u16, 8> = Buf::new([65535; 8]);
+        self.models.clear();
+        self.publish_cars(scene, &pose_view, track_models, car_phases.as_array());
+        let mut progress = live_scene::Publication::new();
+        if pending {
+            if self.gpu.try_wait_list() {
+                self.display.set_next_swap(self.completed);
+                pending = false;
+            } else {
+                live_scene::publish(
+                    &mut self.scene, &mut self.models, scene, &pose_view, &mut progress, false,
+                );
+            }
+        }
         // Persistent meshlets, shield texels and prop Worlds are shared between slots.
         // The displayed color can switch while the CPU prepares the dynamic tail.
-        if self.active {
+        if pending {
             self.gpu.wait_list();
             self.display.set_next_swap(self.completed);
         }
@@ -171,17 +196,15 @@ impl Renderer {
             state.lifetime.records, !self.props_synced,
         );
         self.props_synced = true;
-        self.models.clear();
-        let camera = self.world.camera();
-        let pose_view = camera.view();
-        self.publish_cars(scene, &pose_view);
-        let flocks = live_scene::publish(&mut self.scene, &mut self.models, scene, &pose_view);
+        self.update_car_meshes(scene, track_models, car_phases.as_array());
+        let flocks = live_scene::publish(
+            &mut self.scene, &mut self.models, scene, &pose_view, &mut progress, true,
+        );
         live_fx::publish(&mut self.particles, &mut self.models, scene, &pose_view);
         live_scene::publish_flocks(&mut self.scene, &mut self.models, flocks, &pose_view);
         self.publish_sparks(sparks, &pose_view);
         self.models.sort_live_depth_writers(&pose_view);
         self.models.sort_live_alpha(&pose_view);
-        let shadows = self.shadows.prepare(scene);
         let mut tail = dynamic::record_units(
             cb, &mut self.world, &self.atlas, &mut self.models, &targets, &shadows,
         );
@@ -214,17 +237,13 @@ impl Renderer {
         }
     }
 
-    fn publish_cars(&mut self, scene: &live_fx::Frame, view: &Mat3x4) {
-        let row: Buf<u16, 16> = Buf::new([0; 16]);
-        let words = row.as_array();
+    fn publish_cars(
+        &mut self, scene: &live_fx::Frame, view: &Mat3x4,
+        track_models: Array<u16>, mut phases: Array<u16>,
+    ) {
         let state = &scene.state[0u16];
         let cars = state.cars;
         let sine = scene.player[0u16].sine;
-        // The map selection has retired its group scratch for this frame.
-        let track_models = unsafe { map_stage::groups_scratch().as_u16_array() };
-        if !gpu_window_asset_read(track_models, LIVE_TRACK_DATA.first_sector, 0, LIVE_TRACK_SLOT_WORDS) {
-            halt(0x7e59);
-        }
         let saved = read_dseg_page(3);
         unsafe { write_dseg_page(3, scene.effects_page) };
         let mut owner = 0u16;
@@ -241,12 +260,12 @@ impl Renderer {
                 let styling = shade | if shell { SHELL_PART } else { 0 };
                 let first_model = LIVE_CAR_MODELS[car.slot];
                 let deform = LIVE_PLAYER_MESH != 65535 && car.slot == 0;
-                let remap = unsafe {
-                    track_models.as_ptr().add(LIVE_TRACK_SLOT_WORDS as i16).as_u16_array()
-                };
-                if deform {
-                    self.player_mesh.update(car, remap);
-                }
+                // Capture each visible owner's phase at the original advance boundary.
+                // The finish owner can share a slot with the car it replaces.
+                let travel = car.slot * 4;
+                let left = (self.track_travel[travel + 1] >> 1) % 40;
+                let right = (self.track_travel[travel + 3] >> 1) % 40;
+                phases[owner] = left | (right << 6);
                 let mut part = 0u16;
                 while part < 7 {
                     let mut pose = car.attitude.as_ptr().add(18);
@@ -265,24 +284,49 @@ impl Renderer {
                     if deform && part < 3 {
                         model = LIVE_PLAYER_MESH + part;
                     } else if part == 2 && car.slot != 0 {
-                        model = self.opponent_guns.model(car, remap);
+                        model = self.opponent_guns.model(car.slot);
                     } else if part == 3 || part == 4 {
-                        model = self.update_track(car.slot * 2 + part - 3, track_models);
+                        model = track_models[(car.slot * 2 + part - 3) * 3];
                     }
-                    live_pose::part_words(
-                        words,
-                        unsafe { pose.as_u16_array() },
-                        model | styling,
-                    );
+                    let source = unsafe { pose.as_u16_array() };
                     if shell && part == 0 {
-                        self.models.set_shell_center(words, view);
+                        self.models.set_shell_center(live_pose::part_position(source, 18), view);
                     }
-                    self.models.publish_live(words, view);
+                    self.models.publish_live_columns(source, 0, 18, model | styling, view);
                     part += 1;
                 }
                 if LIVE_PLAYER_AERIAL != 65535 && car.slot == 0 {
-                    self.publish_player_aerial(car, words, LIVE_PLAYER_AERIAL | styling, sine, view);
+                    self.publish_player_aerial(car, LIVE_PLAYER_AERIAL | styling, sine, view);
                 }
+            }
+            owner += 1;
+        }
+        unsafe { write_dseg_page(3, saved) };
+    }
+
+    fn update_car_meshes(
+        &mut self, scene: &live_fx::Frame, track_models: Array<u16>, phases: Array<u16>,
+    ) {
+        let state = &scene.state[0u16];
+        let cars = state.cars;
+        let remap = unsafe {
+            track_models.as_ptr().add(LIVE_TRACK_SLOT_WORDS as i16).as_u16_array()
+        };
+        let saved = read_dseg_page(3);
+        unsafe { write_dseg_page(3, scene.effects_page) };
+        let mut owner = 0u16;
+        while owner < state.car_count {
+            let phase = phases[owner];
+            if phase != 65535 {
+                let car = &cars[owner];
+                if LIVE_PLAYER_MESH != 65535 && car.slot == 0 {
+                    self.player_mesh.update(car, remap);
+                } else if car.slot != 0 {
+                    self.opponent_guns.update(car, remap);
+                }
+                let side = car.slot * 2;
+                self.update_track(side, phase & 63, track_models);
+                self.update_track(side + 1, phase >> 6, track_models);
             }
             owner += 1;
         }
@@ -310,12 +354,11 @@ impl Renderer {
         fix32::store_words(travel, at + 2, right + speed + turn);
     }
 
-    fn update_track(&mut self, side: u16, tracks: Array<u16>) -> u16 {
-        let phase = (self.track_travel[side * 2 + 1] >> 1) % 40;
+    fn update_track(&mut self, side: u16, phase: u16, tracks: Array<u16>) {
         let model = side * 3;
         let previous = self.track_phase[side];
         if phase == previous {
-            return tracks[model];
+            return;
         }
         let patch = tracks[model + 2];
         let data = unsafe { tracks.as_ptr().add(LIVE_TRACK_SLOT_WORDS as i16).as_u16_array() };
@@ -349,11 +392,10 @@ impl Renderer {
         }
         unsafe { write_dseg_page(3, saved) };
         self.track_phase[side] = phase;
-        tracks[model]
     }
 
     fn publish_player_aerial(
-        &mut self, car: &driving::Car, row: Array<u16>, model: u16,
+        &mut self, car: &driving::Car, model: u16,
         sine: Array<i16>, view: &Mat3x4,
     ) {
         let scratch: Buf<u16, 24> = Buf::new([0; 24]);
@@ -374,8 +416,7 @@ impl Renderer {
         while link < 4 {
             attitude::rotate(pose, 0, 0, pitch, sine);
             attitude::rotate(pose, 0, 2, roll, sine);
-            live_pose::part_words(row, pose, model);
-            self.models.publish_live(row, view);
+            self.models.publish_live_columns(pose, 0, 18, model, view);
             pitch = integer::trunc_shift(fmul_lo32(pitch, decay), 10);
             roll = integer::trunc_shift(fmul_lo32(roll, decay), 10);
             let mut axis = 0u16;

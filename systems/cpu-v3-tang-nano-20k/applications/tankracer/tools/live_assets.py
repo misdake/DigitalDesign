@@ -447,8 +447,14 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
     surface_keys = {obj: i for i, (obj, _, _) in enumerate(surfaces)}
     if any(not 0 <= index < object_limit for index in placed):
         raise ValueError('live scene role is outside the authored world')
-    rows = [(0x8000 | surface_keys[i]) if i in surface_keys else
-            link_model[placed[i]] if i in placed else 65535 for i in range(object_limit)]
+    rows = [65535] * object_limit
+    # A broken placeable may still have a fragment mesh or a pickup parachute.
+    for obj in {obj for obj, _, _ in fragments} | set(range(186, 216)):
+        rows[obj] = 65534
+    for obj, model in placed.items():
+        rows[obj] = link_model[model]
+    for obj, key in surface_keys.items():
+        rows[obj] = 0x8000 | key
     assets.bytes('LIVE_PLACED_MODELS', struct.pack(f'<{object_limit + len(flock)}H', *rows, *flock))
     car_rows = [link_model[roles['vehicle_parts'][index][0]] for index in roles['slots']]
     if any(link_model[m] != car_rows[slot] + part for slot, row in enumerate(roles['slots'])

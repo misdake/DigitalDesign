@@ -95,19 +95,23 @@ impl OpponentGuns {
         self.ready = 0;
     }
 
-    pub fn model(&mut self, car: &driving::Car, scratch: Array<u16>) -> u16 {
+    pub fn model(&self, slot: u16) -> u16 {
+        let slots = unsafe { self.slots.as_u16_array() };
+        slots[slot * 3]
+    }
+
+    pub fn update(&mut self, car: &driving::Car, scratch: Array<u16>) {
         let slot = car.slot;
         let at = slot * 3;
         let slots = unsafe { self.slots.as_u16_array() };
-        let model = slots[at];
-        if model == 65535 {
-            return model;
+        if slots[at] == 65535 {
+            return;
         }
         // The game translates the four tip vertices by the same integer Z offset.
         let tip = car.gun[LIVE_GUN_TIP_Z];
         let bit = 1u16 << slot;
         if self.ready & bit != 0 && self.tip_z[slot] == tip {
-            return model;
+            return;
         }
         let count = slots[at + 2];
         if !gpu_window_asset_read(scratch, LIVE_GUN_MAP.first_sector, slots[at + 1], count)
@@ -127,7 +131,6 @@ impl OpponentGuns {
         unsafe { write_dseg_page(3, saved) };
         self.tip_z[slot] = tip;
         self.ready |= bit;
-        model
     }
 }
 

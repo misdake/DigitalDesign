@@ -1,7 +1,7 @@
 //! Publish camera-facing sprites directly from the live weapon and smoke owners.
 use crate::dsl_rt::*;
 use crate::{
-    attitude, collision, deform_contact, effect_pool, explosion, explosion_blasts, integer, ordered, pickup_light,
+    attitude, deform_contact, effect_pool, explosion, explosion_blasts, integer, ordered, pickup_light,
     player_world, prefix, projectile, quad_pool, random, scene_creation, scene_parent,
     smoker, trig_lookup, vehicle_pose,
 };
@@ -130,10 +130,15 @@ fn sprite_model(defs: Array<u16>, source: Array<u16>) -> u16 {
     }
     let tiles = defs[at + 1];
     let size = defs[at + 2];
-    let x = (source[16u16] & 255) / size;
-    let y = (source[16u16] >> 8) / size;
-    if x >= tiles || y >= tiles {
-        return 65535;
+    let uv = source[16u16];
+    let mut tile = 0u16;
+    if tiles == 1 {
+        if (uv & 255) >= size || (uv >> 8) >= size { return 65535; }
+    } else {
+        let x = (uv & 255) / size;
+        let y = (uv >> 8) / size;
+        if x >= tiles || y >= tiles { return 65535; }
+        tile = y * tiles + x;
     }
     let mut light = source[18u16] & 255;
     let green = source[18u16] >> 8;
@@ -154,7 +159,7 @@ fn sprite_model(defs: Array<u16>, source: Array<u16>) -> u16 {
     if source[8u16] == 0 && source[9u16] == 0 {
         shade >>= 1;
     }
-    first + (y * tiles + x) * 4 + shade
+    first + tile * 4 + shade
 }
 
 fn sprite(models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>) {
@@ -162,7 +167,47 @@ fn sprite(models: &mut Models, sprites: &Sprites, source: Array<u16>, position: 
     if model == 65535 {
         return;
     }
+    if model != LIVE_TILED_SPRITE && source[0u16] != LIVE_BLAST_MATERIAL
+        && fix32::load_words(source, 10) == fix32::zero() {
+        flat_sprite(models, sprites, source, position, model);
+        return;
+    }
     sprite_mesh(models, sprites, source, position, model, 0);
+}
+
+fn flat_sprite(models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>, model: u16) {
+    let width = fmul_lo32(fix32::load_words(source, 12), fix32::from_words(8, 0));
+    let height = fmul_lo32(fix32::load_words(source, 14), fix32::from_words(8, 0));
+    if width <= fix32::zero() || height <= fix32::zero() { return; }
+    let pose = models.flat_sprite_pose(model, live_pose::sprite_position(position), &sprites.view);
+    if pose.addr() == 0 { return; }
+
+    let angle = source[20u16] >> 2;
+    let trig = trig_lookup::pair(sprites.sine, angle, 4096 + angle);
+    let sn = trig.lo_bits() as i16;
+    let cs = trig.hi_bits() as i16;
+    let s = fix32::from_words((sn as u16) << 4, (sn >> 12) as u16);
+    let c = fix32::from_words((cs as u16) << 4, (cs >> 12) as u16);
+    let a = sprites.view.row0;
+    let b = sprites.view.row1;
+    let right = vec3::new(-a.x, -a.y, -a.z);
+    let up = vec3::new(b.x, b.y, b.z);
+    let x = (right * c - up * s) * width;
+    let y = (right * s + up * c) * height;
+    store_card_axes(unsafe { pose.as_u16_array() }, 0, x, y);
+}
+
+fn store_card_axes(mut row: Array<u16>, base: u16, x: vec3, y: vec3) {
+    let u = x * fix!(0.0625);
+    let v = y * fix!(0.0625);
+    row[base] = u.x().lo_bits();
+    row[base + 1] = u.y().lo_bits();
+    row[base + 2] = u.z().lo_bits();
+    row[base + 3] = v.x().lo_bits();
+    row[base + 4] = v.y().lo_bits();
+    row[base + 5] = v.z().lo_bits();
+    fix32::store_words(row, base + 6, fix32::zero());
+    row[base + 8] = 0;
 }
 
 fn sprite_mesh(
@@ -174,6 +219,42 @@ fn sprite_mesh(
     if width <= fix32::zero() || height <= fix32::zero() {
         return;
     }
+    let mut center = live_pose::sprite_position(position);
+    let source_center = center;
+    let smoke = model == LIVE_TILED_SPRITE && (source[0u16] == SMKE2 || source[0u16] == SMOKE2);
+    let wide_smoke = smoke && face == 0;
+    let mut factor = fix32::one();
+    let mut correction = fix32::zero();
+    let world_scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let bias = fmul_lo32(fix32::load_words(source, 10), fix32::from_words(16384, 0)) * world_scale;
+    let r = sprites.view.row2;
+    let depth = -fdot(vec3::new(r.x, r.y, r.z), center) - r.w;
+    let mut shifted = depth;
+    let biased = bias != fix32::zero() && depth > fix32::zero();
+    if biased {
+        shifted = depth + bias;
+        let minimum = EFFECT_NEAR_DEPTH * world_scale;
+        if shifted < minimum {
+            shifted = minimum;
+        }
+        factor = shifted * frcp(depth);
+        correction = depth - shifted;
+    }
+    let mut pose = 65535u16;
+    let mut wide_scale = fix32::zero();
+    let mut wide_center = vec3::zero();
+    if wide_smoke {
+        wide_scale = wide_card_scale(&r, source_center, depth, shifted, bias, factor);
+        wide_center = wide_card_center(sprites, source_center, wide_scale, biased);
+        pose = models.reserve_sprite(model, wide_center * fix!(0.0625), &sprites.view);
+        if pose == 65535 {
+            return;
+        }
+    }
+    if biased {
+        let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
+        center = eye + (center - eye) * factor;
+    }
     let angle = source[20u16] >> 2;
     let trig = trig_lookup::pair(sprites.sine, angle, 4096 + angle);
     let sn = trig.lo_bits() as i16;
@@ -184,30 +265,6 @@ fn sprite_mesh(
     let b = sprites.view.row1;
     let right = vec3::new(-a.x, -a.y, -a.z);
     let up = vec3::new(b.x, b.y, b.z);
-    let mut center = vec3::new(
-        live_pose::sprite_position(position, 0),
-        live_pose::sprite_position(position, 2),
-        live_pose::sprite_position(position, 4),
-    );
-    let source_center = center;
-    let mut factor = fix32::one();
-    let mut correction = fix32::zero();
-    let world_scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-    let bias = fmul_lo32(fix32::load_words(source, 10), fix32::from_words(16384, 0)) * world_scale;
-    let r = sprites.view.row2;
-    let depth = -fdot(vec3::new(r.x, r.y, r.z), center) - r.w;
-    let mut shifted = depth;
-    if bias != fix32::zero() && depth > fix32::zero() {
-        shifted = depth + bias;
-        let minimum = EFFECT_NEAR_DEPTH * world_scale;
-        if shifted < minimum {
-            shifted = minimum;
-        }
-        factor = shifted * frcp(depth);
-        correction = depth - shifted;
-        let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
-        center = eye + (center - eye) * factor;
-    }
     let mut x = (right * c - up * s) * (width * factor);
     let mut y = (right * s + up * c) * (height * factor);
     let blast = source[0u16] == LIVE_BLAST_MATERIAL;
@@ -217,33 +274,25 @@ fn sprite_mesh(
     let edge = blast && !split_blast
         && shifted >= EFFECT_NEAR_DEPTH
         && crosses_view(&sprites.view, center, x, y, shifted);
-    let smoke = model == LIVE_TILED_SPRITE && (source[0u16] == SMKE2 || source[0u16] == SMOKE2);
-    let local_card = smoke && face == 0 && shifted > EFFECT_NEAR_DEPTH * fix!(2)
+    let local_card = wide_smoke && shifted > EFFECT_NEAR_DEPTH * fix!(2)
         && shifted < fix32::from_words(MAP_FAR_LOW, MAP_FAR_HIGH) - fix!(1)
         // The rasterizer bounds coverage to the viewport. Keep near-plane and
         // very large cards on the clipped path so projected coordinates stay bounded.
         && !crosses_view(&sprites.view, center, x, y, shifted * fix!(2));
     let native_blast = has_pages && !edge;
-    let wide = (smoke && face == 0) || native_blast;
+    let wide = wide_smoke || native_blast;
     if edge || wide {
         // Keep the low bits through rotation and depth bias. Clipped vertices
         // can land close to a native position-grid half step.
-        let mut scale = factor * fix!(16);
-        if shifted < depth {
-            let mut from = depth;
-            let mut to = shifted;
-            if wide {
-                let forward = vec3::new(-r.x, -r.y, -r.z);
-                let depth_q20 = fdot(forward, source_center * fix!(16)) - r.w * fix!(16);
-                if depth_q20 > fix32::zero() {
-                    from = depth_q20;
-                    to = depth_q20 + bias * fix!(16);
-                    let minimum = EFFECT_NEAR_DEPTH * world_scale * fix!(16);
-                    if to < minimum { to = minimum; }
-                }
-            }
-            scale = depth_ratio_wide(to, from);
-        }
+        let scale = if wide_smoke {
+            wide_scale
+        } else if wide {
+            wide_card_scale(&r, source_center, depth, shifted, bias, factor)
+        } else if shifted < depth {
+            depth_ratio_wide(shifted, depth)
+        } else {
+            factor * fix!(16)
+        };
         let w = width * scale;
         let h = height * scale;
         let right_wide = vec3::load_words(sprites.wide_basis, 0);
@@ -251,46 +300,21 @@ fn sprite_mesh(
         let shift = if wide { 4 } else { 8 };
         x = round_columns(right_wide * (c * w) - up_wide * (s * w), shift);
         y = round_columns(right_wide * (s * h) + up_wide * (c * h), shift);
-        if bias != fix32::zero() && depth > fix32::zero() {
+        if wide {
+            center = if wide_smoke { wide_center } else { wide_card_center(sprites, source_center, scale, biased) };
+        } else if biased {
             let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
-            let offset = (source_center - eye) * scale;
-            center = if wide {
-                // Carry the discarded eye fraction through the same ray bias.
-                let eye_fraction = vec3::new(sprites.eye_fraction_x, sprites.eye_fraction_y, sprites.eye_fraction_z);
-                let residual = eye_fraction * (fix!(16) - scale);
-                eye * fix!(16) + offset + round_columns(residual, 4)
-            } else {
-                eye + round_columns(offset, 4)
-            };
-        } else if wide {
-            center = source_center * fix!(16);
+            center = eye + round_columns((source_center - eye) * scale, 4);
         }
     }
     let mut row = sprites.row;
     row[0u16] = model;
-    row[1u16] = q12(x.x());
-    row[2u16] = q12(x.y());
-    row[3u16] = q12(x.z());
-    row[4u16] = q12(y.x());
-    row[5u16] = q12(y.y());
-    row[6u16] = q12(y.z());
-    row[7u16] = 0;
-    row[8u16] = 0;
-    row[9u16] = 0;
-    if face != 0 || edge {
-        // The card has no local Z. Keep the low bits of each in-plane column there.
-        row[7u16] = (x.x().lo_bits() & 15) | ((x.y().lo_bits() & 15) << 4) | ((x.z().lo_bits() & 15) << 8);
-        row[8u16] = (y.x().lo_bits() & 15) | ((y.y().lo_bits() & 15) << 4) | ((y.z().lo_bits() & 15) << 8);
-    }
-    if edge {
-        row[9u16] = model - LIVE_BLAST;
-    }
     if wide {
         let frame = if native_blast { model - LIVE_BLAST } else { 0 };
         // The unused local Z column carries eight fraction bits per X/Y
         // component. Translation fractions and the blast frame share a word.
-        let x_high = vec3::new(integer::sar(x.x(), 8), integer::sar(x.y(), 8), integer::sar(x.z(), 8));
-        let y_high = vec3::new(integer::sar(y.x(), 8), integer::sar(y.y(), 8), integer::sar(y.z(), 8));
+        let x_high = x * fix!(0.00390625);
+        let y_high = y * fix!(0.00390625);
         row[1u16] = x_high.x().lo_bits();
         row[2u16] = x_high.y().lo_bits();
         row[3u16] = x_high.z().lo_bits();
@@ -302,7 +326,17 @@ fn sprite_mesh(
         row[9u16] = (x.z().lo_bits() & 255) | (y.z().lo_bits() << 8);
         row[16u16] = (center.x().lo_bits() & 15) | ((center.y().lo_bits() & 15) << 4)
             | ((center.z().lo_bits() & 15) << 8) | (frame << 12);
-        center = vec3::new(integer::sar(center.x(), 4), integer::sar(center.y(), 4), integer::sar(center.z(), 4));
+        center = center * fix!(0.0625);
+    } else {
+        store_card_axes(row, 1, x, y);
+        if face != 0 || edge {
+            // The card has no local Z. Keep the low bits of each in-plane column there.
+            row[7u16] = (x.x().lo_bits() & 15) | ((x.y().lo_bits() & 15) << 4) | ((x.z().lo_bits() & 15) << 8);
+            row[8u16] = (y.x().lo_bits() & 15) | ((y.y().lo_bits() & 15) << 4) | ((y.z().lo_bits() & 15) << 8);
+        }
+        if edge {
+            row[9u16] = model - LIVE_BLAST;
+        }
     }
     fix32::store_words(row, 10, center.x());
     fix32::store_words(row, 12, center.y());
@@ -333,7 +367,42 @@ fn sprite_mesh(
     }
     // Both native halves use one physical atlas and one sort key. Recording
     // them as a single card keeps their clipped shared edge on the same grid.
-    models.publish_sprite(row, &sprites.view, correction, texture_pair, options);
+    if wide_smoke {
+        models.finish_sprite(pose, row, correction, texture_pair, options);
+    } else {
+        models.publish_sprite(row, &sprites.view, correction, texture_pair, options);
+    }
+}
+
+fn wide_card_scale(r: &Vec4, source_center: vec3, depth: fix32,
+                   shifted: fix32, bias: fix32, factor: fix32) -> fix32 {
+    if shifted >= depth {
+        return factor * fix!(16);
+    }
+    let forward = vec3::new(-r.x, -r.y, -r.z);
+    let depth_q20 = fdot(forward, source_center * fix!(16)) - r.w * fix!(16);
+    if depth_q20 <= fix32::zero() {
+        return depth_ratio_wide(shifted, depth);
+    }
+    let mut to = depth_q20 + bias * fix!(16);
+    let world_scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let minimum = EFFECT_NEAR_DEPTH * world_scale * fix!(16);
+    if to < minimum {
+        to = minimum;
+    }
+    depth_ratio_wide(to, depth_q20)
+}
+
+fn wide_card_center(sprites: &Sprites, source_center: vec3, scale: fix32, biased: bool) -> vec3 {
+    if !biased {
+        return source_center * fix!(16);
+    }
+    // Carry the discarded eye fraction through the same ray bias.
+    let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
+    let offset = (source_center - eye) * scale;
+    let eye_fraction = vec3::new(sprites.eye_fraction_x, sprites.eye_fraction_y, sprites.eye_fraction_z);
+    let residual = eye_fraction * (fix!(16) - scale);
+    eye * fix!(16) + offset + round_columns(residual, 4)
 }
 
 fn crosses_view(view: &Mat3x4, center: vec3, x: vec3, y: vec3, depth: fix32) -> bool {
@@ -512,9 +581,7 @@ fn chimney_card(models: &mut Models, sprites: &Sprites, puff: Array<u16>, positi
     row[7u16] = 0;
     row[8u16] = 0;
     row[9u16] = 0;
-    fix32::store_words(row, 10, live_pose::sprite_position(position, 0));
-    fix32::store_words(row, 12, live_pose::sprite_position(position, 2));
-    fix32::store_words(row, 14, live_pose::sprite_position(position, 4));
+    vec3::store_words(row, 10, live_pose::sprite_position(position));
     models.publish_live(row, &sprites.view);
 }
 
@@ -775,28 +842,95 @@ fn color_level(value: u16) -> u16 {
     value >> 3
 }
 
-// Source light styling checks any corner before the native draw clips the quad.
+#[inline]
+fn camera_component(delta: vec3, basis: Array<u16>, at: u16) -> fix32 {
+    let dot = fmul_lo32(delta.x(), fix32::load_words(basis, at))
+        + fmul_lo32(delta.y(), fix32::load_words(basis, at + 2))
+        + fmul_lo32(delta.z(), fix32::load_words(basis, at + 4));
+    dot * fix32::from_words(16, 0)
+}
+
+// The source picks a different tile if any corner crosses a screen edge.
 fn pickup_outside(q: Array<u16>, camera: Array<u16>) -> bool {
-    let temp: Buf<u16, 12> = Buf::new([0; 12]);
-    let delta = temp.as_array();
-    let view = words_at(delta, 6);
     let basis = words_at(camera, 6);
+    let eye = vec3::load_words(camera, 0);
     let mut first = 0u16;
     while first < 24 {
-        let offset = vec3::load_words(q, first) - vec3::load_words(camera, 0);
-        vec3::store_words(delta, 0, offset);
-        collision::transform(view, basis, delta, true);
-        let z = fix32::load_words(view, 4);
-        // The 400x240 reference uses a 512/480 vertical focal scale.
-        if z < integer::from_i16(4)
-            || fix32::load_words(view, 0).abs() > integer::sar(fmul_lo32(z, integer::from_i16(25)), 5)
-            || fix32::load_words(view, 2).abs() > integer::sar(fmul_lo32(z, integer::from_i16(15)), 5)
-        {
+        let delta = vec3::load_words(q, first) - eye;
+        if pickup_point_outside(delta, basis) {
             return true;
         }
         first += 6;
     }
     false
+}
+
+#[inline]
+fn pickup_point_outside(delta: vec3, basis: Array<u16>) -> bool {
+    let z = camera_component(delta, basis, 12);
+    // The 400x240 reference uses a 512/480 vertical focal scale.
+    z < integer::from_i16(4)
+        || camera_component(delta, basis, 0).abs() > fmul_lo32(z, integer::from_i16(25)) * fix!(0.03125)
+        || camera_component(delta, basis, 6).abs() > fmul_lo32(z, integer::from_i16(15)) * fix!(0.03125)
+}
+
+#[inline]
+fn band_coordinate(origin: fix32, a: fix32, b: fix32, u: fix32, v: fix32) -> fix32 {
+    let product = fmul_lo32(a, u) + fmul_lo32(b, v);
+    // Positive power-of-two Q16 products retain the two signed shift stages.
+    let delta = product * fix32::from_words(16, 0);
+    (origin + delta) * fix!(0.125)
+}
+
+fn band_point(origin: vec3, right: vec3, up: vec3, shape: Array<u16>, at: u16) -> vec3 {
+    let u = integer::from_i16(shape[at] as i16);
+    let v = integer::from_i16(shape[at + 1] as i16);
+    vec3::new(
+        band_coordinate(origin.x(), right.x(), up.x(), u, v),
+        band_coordinate(origin.y(), right.y(), up.y(), u, v),
+        band_coordinate(origin.z(), right.z(), up.z(), u, v),
+    )
+}
+
+fn publish_band(models: &mut Models, sprites: &Sprites, band: Array<u16>,
+                shape: Array<u16>, camera: Array<u16>, material: u16) {
+    let origin = vec3::load_words(band, 4);
+    let right = vec3::load_words(camera, 6);
+    let up = vec3::load_words(camera, 12);
+    let eye = vec3::load_words(camera, 0);
+    let basis = words_at(camera, 6);
+    let inner = fix32::load_words(band, 0);
+    let outer = fix32::load_words(band, 2);
+    let flipped = fix32::load_words(band, 14) != fix32::zero();
+    let extra = if flipped { 25 } else { 15 };
+    let alpha = (((outer - inner).lo_bits() >> 8) + extra) & 255;
+    let red = if flipped { 100 } else { alpha };
+    let blue = if flipped { alpha } else { 100 };
+    let tile = blast_tile(material, red, red, blue);
+
+    let quad: Buf<u16, 24> = Buf::new([0; 24]);
+    let q = quad.as_array();
+    let mut previous_inner = band_point(origin, right, up, shape, 0);
+    let mut previous_outer = band_point(origin, right, up, shape, 2);
+    let mut previous_outside = pickup_point_outside(previous_inner - eye, basis)
+        || pickup_point_outside(previous_outer - eye, basis);
+    let mut at = 4u16;
+    while at < 52 {
+        let inner = band_point(origin, right, up, shape, at);
+        let outer = band_point(origin, right, up, shape, at + 2);
+        let outside = pickup_point_outside(inner - eye, basis)
+            || pickup_point_outside(outer - eye, basis);
+        vec3::store_words(q, 0, previous_inner);
+        vec3::store_words(q, 6, previous_outer);
+        vec3::store_words(q, 12, outer);
+        vec3::store_words(q, 18, inner);
+        let variant = if previous_outside || outside { 2 } else { 0 };
+        publish_blast_faces(models, sprites, q, tile + variant);
+        previous_inner = inner;
+        previous_outer = outer;
+        previous_outside = outside;
+        at += 4;
+    }
 }
 
 fn read_band_shape(radius: fix32, out: Array<u16>) -> bool {
@@ -856,10 +990,13 @@ fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
             slot += 1;
             continue;
         }
-        let mut local = unsafe { Ptr::from_addr(0).as_u16_array() };
         if ring == 0 && read_band_shape(fix32::load_words(state.bands, index * 40), band.as_array()) {
-            local = band.as_array();
+            publish_band(models, sprites, words_at(state.bands, index * 40),
+                         band.as_array(), frame.camera_pose, resources[2u16]);
+            slot += 1;
+            continue;
         }
+        let local = unsafe { Ptr::from_addr(0).as_u16_array() };
         let count = explosion_blasts::project_slot(&state, &ctx, scratch, slot, local);
         let mut quad = 0u16;
         while quad < count {
@@ -872,12 +1009,8 @@ fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
     }
 }
 
-fn publish_blast_quad(models: &mut Models, sprites: &Sprites, q: Array<u16>, camera: Array<u16>) {
-    let r = q[26u16] >> 8;
-    let g = q[27u16] & 255;
-    let b = q[27u16] >> 8;
+fn blast_tile(material: u16, r: u16, g: u16, b: u16) -> u16 {
     // Each color level has two source triangle tiles in each clip variant.
-    let material = q[24u16];
     let mut tile: u16 = 180;
     if material == 24 {
         tile = if r == 100 { 36 + (color_level(b) - 3) * 4 }
@@ -889,9 +1022,21 @@ fn publish_blast_quad(models: &mut Models, sprites: &Sprites, q: Array<u16>, cam
     } else if material == 19 {
         tile = 148 + color_level(r) * 4;
     }
+    tile
+}
+
+fn publish_blast_quad(models: &mut Models, sprites: &Sprites, q: Array<u16>, camera: Array<u16>) {
+    let r = q[26u16] >> 8;
+    let g = q[27u16] & 255;
+    let b = q[27u16] >> 8;
+    let mut tile = blast_tile(q[24u16], r, g, b);
     if pickup_outside(q, camera) {
         tile += 2;
     }
+    publish_blast_faces(models, sprites, q, tile);
+}
+
+fn publish_blast_faces(models: &mut Models, sprites: &Sprites, q: Array<u16>, tile: u16) {
     if tile >= 180 {
         halt(0x7e35);
     }
@@ -909,11 +1054,11 @@ fn publish_blast_quad(models: &mut Models, sprites: &Sprites, q: Array<u16>, cam
 }
 
 fn snap_quad(q: Array<u16>) {
+    // Q10 to the pool's Q7 grid. Each lane uses the signed arithmetic shift.
     let mut word = 0u16;
     while word < 24 {
-        let v = integer::sar(fix32::load_words(q, word), 3);
-        fix32::store_words(q, word, v);
-        word += 2;
+        vec4::store_words(q, word, vec4::load_words(q, word) * fix!(0.125));
+        word += 8;
     }
 }
 
