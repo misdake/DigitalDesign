@@ -107,10 +107,11 @@ pub fn load_collider(r: &Routes, world: &scene_world::World, id: u16, out: Array
     found
 }
 pub fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
-    if entities::handle_kind(ids, entity) != 1 {
+    let binding = entities::binding(ids, entity);
+    if binding.kind != 1 {
         return n(-4);
     }
-    let id = entities::handle(ids, entity);
+    let id = binding.index;
     if id.hi_bits() != 0 || id.lo_bits() >= r.count {
         return n(-4);
     }
@@ -140,7 +141,7 @@ pub fn next(r: &Routes, id: u16, side: u16) -> fix32 {
     }
     n(-5)
 }
-fn successor(r: &Routes, ids: &entities::State, s: Array<u16>, look: bool) -> fix32 {
+pub fn successor(r: &Routes, ids: &entities::State, s: Array<u16>, look: bool) -> fix32 {
     let mut index = 9u16;
     let mut side = 12u16;
     if look {
@@ -300,7 +301,7 @@ pub fn xz(out: Array<u16>, matrix: Array<u16>, x: fix32, z: fix32, inverse: bool
         ((integer::mul(x, g(matrix, b)) + integer::mul(z, g(matrix, 8))) * SHIFT_12),
     );
 }
-fn angle(out: Array<u16>, table: Array<i16>, x: fix32, z: fix32) -> fix32 {
+pub fn angle(out: Array<u16>, table: Array<i16>, x: fix32, z: fix32) -> fix32 {
     let mut a = x;
     let mut b = z;
     let mut steps = 0u16;

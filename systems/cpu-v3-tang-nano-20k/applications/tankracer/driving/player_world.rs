@@ -541,10 +541,13 @@ pub fn load(
 }
 // Raw race time advances once before any entity, including hidden-player frames.
 pub fn clock(state: &scene_parent::State, player: &mut Player, frame: Array<u16>) -> fix32 {
+    let raw = g(frame, 0);
+    // Blast eviction uses the session's accumulated 10 ms ticks. Zero marks a free slot.
+    let blast_stamp = at(player.explosion_params.as_array(), 42);
+    p(blast_stamp, 0, g(blast_stamp, 0) + integer::div(raw, n(10)));
     let packed = g(frame, 29);
     if player.clock_enabled {
         let clock = player.clock.as_array();
-        let raw = g(frame, 0);
         let running = g(clock, 0) == n(0);
         let launch = player_route::clock_time(clock, raw);
         let mut slot = 0u16;

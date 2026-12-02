@@ -357,8 +357,16 @@ pub fn tick(
                     complete,
                     &mut actors[own],
                     c,
-                    data,
-                    &mut state.map,
+                    &car_runtime::InactiveFrame {
+                        input: data,
+                        primary: state.slots[0u16],
+                        identities: view_of(&mut state.lifetime.identities),
+                        opponent_rows: player.opponent_state,
+                        finishing: player.finish_stage != 0 && own == 2,
+                        effects_page: player.weapons.effect_page,
+                        ground: view_of(&mut state.map),
+                    },
+                    scenery,
                     effects,
                 );
                 if status != fix32::zero() {

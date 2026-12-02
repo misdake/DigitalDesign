@@ -209,18 +209,23 @@ fn power(state: &State, c: Array<u16>, dt: fix32) {
     }
     p(angular, 1, g(angular, 1) + correction);
 }
-// The original kind-4 recovery requires an AI route owner. Non-AI vehicles
-// return -1 there, after reflection and before integration, preserving writes.
+// Without an AI route owner the boundary response stops after reflection.
 pub fn step(
-    state: &State,
-    input: &Input,
-    world: &mut ground::World,
-    prepared: &prefix::Shared,
-    shared: &mut car_effects::Shared,
-    context: &mut impact::Context,
+    state: &State, input: &Input, world: &mut ground::World,
+    prepared: &prefix::Shared, shared: &mut car_effects::Shared, context: &mut impact::Context,
+) -> fix32 {
+    let status = ground_step(state, input, world, prepared, context);
+    if status == n(1) { return n(-1); }
+    if status != n(0) { return status; }
+    integrate(state, input, shared, context)
+}
+
+// One requests AI waypoint realignment before integrating the reflected velocity.
+pub fn ground_step(
+    state: &State, input: &Input, world: &mut ground::World,
+    prepared: &prefix::Shared, context: &mut impact::Context,
 ) -> fix32 {
     let core = state.core;
-    let pose = state.pose_config;
     let sample = state.sample;
     let dt = input.dt;
     let player = input.player;
@@ -387,8 +392,18 @@ pub fn step(
         }
         copy(at(sample, 24), response.as_array(), 6);
         copy(state.velocity, at(response.as_array(), 6), 6);
-        return n(-1);
+        return n(1);
     }
+    n(0)
+}
+
+pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
+                 context: &mut impact::Context) -> fix32 {
+    let core = state.core;
+    let pose = state.pose_config;
+    let sample = state.sample;
+    let player = input.player;
+    let dt = input.dt;
     vec3::store_words(
         state.previous,
         0,

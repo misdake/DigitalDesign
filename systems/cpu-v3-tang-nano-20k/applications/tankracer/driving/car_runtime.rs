@@ -82,14 +82,26 @@ pub fn bind(
 }
 // Select the same effects owner as the full tail. Terrain temporarily borrows
 // this page and restores it before any following vehicle/effect field access.
+pub struct InactiveFrame {
+    pub input: Array<u16>,
+    pub primary: u16,
+    pub identities: Array<entities::State>,
+    pub opponent_rows: Array<u16>,
+    pub finishing: bool,
+    pub effects_page: u16,
+    pub ground: Array<ground::World>,
+}
+
 pub fn inactive(
     state: &mut State,
     car: &mut driving::Car,
     config: &driving::Config,
-    frame: Array<u16>,
-    world: &mut ground::World,
+    race: &InactiveFrame,
+    scenery: &scene_world::World,
     context: &mut impact::Context,
 ) -> fix32 {
+    let frame = race.input;
+    let mut ground = race.ground;
     let saved = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, state.page);
@@ -153,28 +165,28 @@ pub fn inactive(
     p(sub(state.hit_fields, car.owner * 24 + 20), 0, g(core, 8));
     p(sub(state.hit_fields, car.owner * 24 + 20), 1, g(core, 9));
     state.smoke_live.as_array()[car.owner] = vehicle_smoke::MASK_UNKNOWN;
-    let status = vehicle_inactive::step(
-        &live,
-        &vehicle_inactive::Input {
-            entity: car.entity,
-            player: car.player,
-            drive: config.drive,
-            hull: sub(metadata, 16),
-            pickup: ptr(0xc000 + 10322),
-            light_offset: sub(b, 938),
-            light_material: g(sub(b, 944), 0),
-            numerics: config.attitude[4u16],
-            dt: g(frame, 0),
-            number: g(frame, 26),
-            mode: g(frame, 1),
-            throttle: g(frame, 19),
-            brake: g(frame, 20),
-        },
-        world,
-        &state.prepared[0u16],
-        &mut state.shared,
-        context,
-    );
+    let input = vehicle_inactive::Input {
+        entity: car.entity,
+        player: car.player,
+        drive: config.drive,
+        hull: sub(metadata, 16),
+        pickup: ptr(0xc000 + 10322),
+        light_offset: sub(b, 938),
+        light_material: g(sub(b, 944), 0),
+        numerics: config.attitude[4u16],
+        dt: g(frame, 0),
+        number: g(frame, 26),
+        mode: g(frame, 1),
+        throttle: g(frame, 19),
+        brake: g(frame, 20),
+    };
+    let mut status = vehicle_inactive::ground_step(&live, &input, &mut ground[0u16], &state.prepared[0u16], context);
+    if status == fix32::from_words(1, 0) {
+        status = finish_driver::realign_inactive(&live, car.owner, race, scenery, context);
+    }
+    if status == fix32::zero() {
+        status = vehicle_inactive::integrate(&live, &input, &mut state.shared, context);
+    }
     // These two aliases expose the live prefix timer to the complete snapshot.
     // The inactive branch leaves pose_input.timer and blast protection alone.
     p(sub(b, 952), 0, g(core, 4));

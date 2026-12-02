@@ -437,6 +437,50 @@ pub const HOT_TUNING_WORDS: u16 = 60;
 const OPPONENT_WORDS: u16 = 60;
 const RANKS_WORD: u16 = 7 * OPPONENT_WORDS;
 
+// Boundary reflection uses the look route's successor and the physical position.
+pub fn realign_inactive(
+    live: &vehicle_inactive::State, owner: u16, race: &car_runtime::InactiveFrame,
+    world: &scene_world::World, context: &impact::Context,
+) -> fix32 {
+    let ids = &race.identities[0u16];
+    let primary = race.primary;
+    let finishing = race.finishing;
+    if !finishing && (!DRIVING_LIVE_OPPONENTS || owner == primary || owner == 0) {
+        return n(-1);
+    }
+    let saved2 = read_dseg_page(2);
+    let saved3 = read_dseg_page(3);
+    unsafe {
+        write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8);
+        write_dseg_page(3, race.effects_page);
+    }
+    let row = if finishing { ai() } else { opponent_row(race.opponent_rows, owner) };
+    let route = routes(saved2);
+    let entity = finish_drive::successor(&route, ids, row, true);
+    let id = if entity >= n(0) { finish_drive::point(&route, ids, entity) } else { entity };
+    unsafe {
+        write_dseg_page(2, saved2);
+        write_dseg_page(3, saved3);
+    }
+    if id < n(0) { return id; }
+    let point: Buf<u16, 7> = Buf::new([0; 7]);
+    let p = point.as_array();
+    if !scene_world::load_collider_placement(world, id.lo_bits(), p) { return n(-4); }
+    let body = live.poses.body_basis;
+    let own = live.poses.physical_position;
+    finish_drive::xz(p, body, g(p, 0) - g(own, 0), g(p, 2) - g(own, 2), true);
+    let status = finish_drive::angle(p, context.angle, g(p, 0), g(p, 1));
+    if status != n(0) { return status; }
+    attitude::rotate(body, 0, 1, -g(p, 0), context.sine);
+    collision::transform(p, live.poses.reference, at(live.sample, 24), true);
+    attitude::put(p, 2, n(0));
+    collision::transform(p, live.poses.reference, p, false);
+    let push = fix32::from_words(32, 0);
+    attitude::put(live.velocity, 0, g(live.velocity, 0) + fmul_lo32(g(p, 0), push));
+    attitude::put(live.velocity, 2, g(live.velocity, 2) + fmul_lo32(g(p, 2), push));
+    n(0)
+}
+
 pub fn opponent_row(rows: Array<u16>, owner: u16) -> Array<u16> {
     at(rows, ((owner - 1) * OPPONENT_WORDS) as i16)
 }
