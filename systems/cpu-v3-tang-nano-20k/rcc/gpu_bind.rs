@@ -315,6 +315,14 @@ fn gpu_bind_plan_fields(
     plan[GPU_BIND_PLAN_CODE_WORDS] = commands;
     true
 }
+fn gpu_bind_plan_scene(slot: u16, mut native: Array<u16>, plan: Array<u16>) -> bool {
+    if !gpu_bind_prepare_scene(slot, native) {
+        return false;
+    }
+    native[GPU_SCRATCH_WORLD_MODE] = 1;
+    gpu_bind_plan_fields(slot, native, native, plan, true)
+}
+
 fn gpu_bind_plan(slot: u16, native: Array<u16>, model: Array<u16>, plan: Array<u16>) -> bool {
     gpu_bind_plan_fields(slot, native, model, plan, false)
 }

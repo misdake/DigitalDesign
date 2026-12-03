@@ -397,6 +397,7 @@ fn gpu_mesh_draw_position_run(
     native: Array<u16>,
     entry: Array<u16>,
     positions: Array<u16>,
+    indices: Ptr,
     count: u16,
 ) -> PositionRunResult {
     let mut used = c[GPU_RECORD_COMMAND_USED];
@@ -412,7 +413,12 @@ fn gpu_mesh_draw_position_run(
     while i < count {
         let pose = unsafe { positions.as_ptr().add((i * 24) as i16).as_u16_array() };
         gpu_bind_world_prepare(pose, native, true);
-        if !gpu_mesh_write_position(c, native, entry, used, offset) {
+        let mut selected = entry;
+        if indices.addr() != 0 {
+            let at = unsafe { indices.read(i as i16) };
+            selected = unsafe { entry.as_ptr().add((at * 2) as i16).as_u16_array() };
+        }
+        if !gpu_mesh_write_position(c, native, selected, used, offset) {
             return PositionRunResult::WriteFailed;
         }
         used += 8;

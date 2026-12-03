@@ -585,15 +585,8 @@ fn gpu_group_part_append(slot: u16, owner: u16) -> bool {
     let native = gpu_native_scratch();
     let mut plan: Buf<u16, 7> = Buf::new([0; 7]);
     plan[GPU_BIND_PLAN_PUSH_END] = c[GPU_RECORD_PUSH_USED];
-    if !gpu_bind_scene_current(slot) {
-        if !gpu_bind_prepare_scene(slot, native) {
-            return false;
-        }
-        let mut native = native;
-        native[GPU_SCRATCH_WORLD_MODE] = 1;
-        if !gpu_bind_plan_fields(slot, native, native, plan.as_array(), true) {
-            return false;
-        }
+    if !gpu_bind_scene_current(slot) && !gpu_bind_plan_scene(slot, native, plan.as_array()) {
+        return false;
     }
     let pad = (16 - ((c[GPU_RECORD_COMMAND_USED] + plan[GPU_BIND_PLAN_CODE_WORDS]) & 15)) & 15;
     if !gpu_record_preflight(

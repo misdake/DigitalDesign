@@ -499,6 +499,7 @@ impl Gpu {
         }
         let mut completed = gpu_execute_poll();
         while completed == 0 {
+            gpu_api_watch_busy();
             completed = gpu_execute_poll();
         }
         if completed == 65535 {
@@ -524,8 +525,19 @@ impl Gpu {
                 GPU_EXECUTION.owner,
             );
         }
-        while !gpu_api_poll_list() {}
+        while !gpu_api_poll_list() {
+            gpu_api_watch_busy();
+        }
     }
+}
+// A changed status releases the CPU even when completion races watch setup.
+fn gpu_api_watch_busy() {
+    dev_send(
+        SYSTEM_CONTROL_DEVICE,
+        SYSCTL_WATCH_TARGET,
+        sysctl_watch_target(GPU_DEVICE, GPU_STATUS),
+    );
+    dev_send(SYSTEM_CONTROL_DEVICE, SYSCTL_WATCH_EXPECTED, GPU_STATUS_BUSY);
 }
 fn gpu_api_submit(slot: u16) {
     if !gpu_execute_submit(slot) {
@@ -641,7 +653,7 @@ impl CommandList {
     /// A recorded CB establishes Target and View before the range, and a later
     /// segment ends the batch. The list protects the part until it retires or is dropped.
     pub fn push_prepared_range(&mut self, part: PreparedDrawsPtr, first: u16, end: u16) {
-        gpu_api_list_prepared_range(self.allocation, part, first, end);
+        gpu_api_list_prepared_range(self.allocation, part.data(), first, end);
     }
 }
 impl Drop for CommandList {
@@ -651,11 +663,10 @@ impl Drop for CommandList {
 }
 fn gpu_api_list_prepared_range(
     allocation: u16,
-    part: PreparedDrawsPtr,
+    owner: u16,
     first: u16,
     end: u16,
-) -> u16 {
-    let owner = part.data();
+) {
     let mut data = gpu_arena_data(owner);
     let part_meta = unsafe { Ptr::from_addr(data[GPU_PREPARED_META]).as_u16_array() };
     let mut meta = gpu_api_list_metadata(allocation);
@@ -682,7 +693,6 @@ fn gpu_api_list_prepared_range(
     } else if shared == GPU_GROUP_SHARE_MATERIAL {
         meta[GPU_LIST_SHARED_STATE_VALID] &= 2;
     }
-    shared
 }
 fn gpu_api_list_append(allocation: u16, commands: GpuMemory, first: u16, length: u16, owner: u16) {
     let mut meta = gpu_api_list_metadata(allocation);
@@ -915,27 +925,45 @@ impl CommandBuffer {
         self.link_prepared(part, first, end, true);
     }
 
-    fn link_prepared(&mut self, part: PreparedDrawsPtr, first: u16, end: u16, setup: bool) {
-        let allocation = GPU_CB_LISTS[self.slot * 2];
-        let mut c = gpu_record_data(self.slot);
-        gpu_api_checked(
-            allocation != 0
-                && c[GPU_RECORD_PHASE] == RecordPhase::Ready as u16
-                && c[GPU_RECORD_TARGET_WORD] != 0
-                && c[GPU_CB_VIEW_WORD] != 0
-                && c[GPU_RECORD_VALID] & (1 | GPU_BIND_SCENE_DIRTY) == 1,
-            GpuCheck::Prepared,
-        );
-        let at = c[GPU_RECORD_COMMAND_USED] >> 1;
-        let previous = GPU_CB_LISTS[self.slot * 2 + 1];
-        if at != previous {
-            let memory = GpuMemory {
-                first_sector: c[GPU_RECORD_COMMAND_BASE],
-                sector_count: c[GPU_RECORD_COMMAND_CAPACITY] >> 6,
-            };
-            gpu_api_list_append(allocation, memory, previous, at - previous, 0);
-            GPU_CB_LISTS[self.slot * 2 + 1] = at;
+    /// Link a sequence of marked Prepared ranges with one recording boundary.
+    /// Each pair encodes the owner index in the high four bits of its first word,
+    /// the start in the low twelve bits and the exclusive end in the second word.
+    ///
+    /// # Safety
+    /// The caller supplies part_count readable owners and count readable pairs.
+    pub unsafe fn link_prepared_ranges(
+        &mut self,
+        parts: Array<PreparedDrawsPtr>,
+        part_count: u16,
+        links: Array<u16>,
+        count: u16,
+    ) {
+        if count == 0 {
+            return;
         }
+        gpu_api_checked(count < GPU_LIST_MAX_SEGMENTS, GpuCheck::Prepared);
+        let allocation = self.begin_prepared_links();
+        self.set_prepared_link_state(allocation);
+        let mut entry = 0u16;
+        let mut prior_page = 65535u16;
+        let mut owner = 0u16;
+        while entry < count * 2 {
+            let start = links[entry];
+            let page = start >> 12;
+            if page != prior_page {
+                gpu_api_checked(page < part_count, GpuCheck::Prepared);
+                owner = parts[page].data();
+                prior_page = page;
+            }
+            gpu_api_list_prepared_range(allocation, owner, start & 4095, links[entry + 1]);
+            entry += 2;
+        }
+        self.end_prepared_links(allocation);
+    }
+
+    fn link_prepared(&mut self, part: PreparedDrawsPtr, first: u16, end: u16, setup: bool) {
+        let allocation = self.begin_prepared_links();
+        let mut c = gpu_record_data(self.slot);
         if setup {
             let data = gpu_arena_data(part.data());
             gpu_api_checked(
@@ -957,17 +985,48 @@ impl CommandBuffer {
             c[GPU_RECORD_VALID] = (c[GPU_RECORD_VALID] | 2 | GPU_BIND_RESPONSE_VALID)
                 & (65535 ^ GPU_BIND_TEMPLATE_VALID);
         }
+        self.set_prepared_link_state(allocation);
+        gpu_api_list_prepared_range(allocation, part.data(), first, end);
+        self.end_prepared_links(allocation);
+    }
+
+    fn begin_prepared_links(&mut self) -> u16 {
+        let allocation = GPU_CB_LISTS[self.slot * 2];
+        let c = gpu_record_data(self.slot);
+        gpu_api_checked(
+            allocation != 0
+                && c[GPU_RECORD_PHASE] == RecordPhase::Ready as u16
+                && c[GPU_RECORD_TARGET_WORD] != 0
+                && c[GPU_CB_VIEW_WORD] != 0
+                && c[GPU_RECORD_VALID] & (1 | GPU_BIND_SCENE_DIRTY) == 1,
+            GpuCheck::Prepared,
+        );
+        let at = c[GPU_RECORD_COMMAND_USED] >> 1;
+        let previous = GPU_CB_LISTS[self.slot * 2 + 1];
+        if at != previous {
+            let memory = GpuMemory {
+                first_sector: c[GPU_RECORD_COMMAND_BASE],
+                sector_count: c[GPU_RECORD_COMMAND_CAPACITY] >> 6,
+            };
+            gpu_api_list_append(allocation, memory, previous, at - previous, 0);
+            GPU_CB_LISTS[self.slot * 2 + 1] = at;
+        }
+        allocation
+    }
+
+    fn set_prepared_link_state(&mut self, allocation: u16) {
+        let c = gpu_record_data(self.slot);
         let mut meta = gpu_api_list_metadata(allocation);
         meta[GPU_LIST_SCENE_SLOT] = self.slot + 1;
         meta[GPU_LIST_SHARED_STATE_VALID] = c[GPU_RECORD_VALID] & (2 | GPU_BIND_RESPONSE_VALID);
-        let shared = gpu_api_list_prepared_range(allocation, part, first, end);
+    }
+
+    fn end_prepared_links(&mut self, allocation: u16) {
+        let mut c = gpu_record_data(self.slot);
+        let meta = gpu_api_list_metadata(allocation);
         gpu_unlit_end(self.slot);
-        c[GPU_RECORD_VALID] &= 65535 ^ 4;
-        if shared == 0 {
-            c[GPU_RECORD_VALID] &= 65535 ^ (2 | GPU_BIND_RESPONSE_VALID);
-        } else if shared == GPU_GROUP_SHARE_MATERIAL {
-            c[GPU_RECORD_VALID] &= 65535 ^ GPU_BIND_RESPONSE_VALID;
-        }
+        c[GPU_RECORD_VALID] = (c[GPU_RECORD_VALID] & (65535 ^ (4 | 2 | GPU_BIND_RESPONSE_VALID)))
+            | meta[GPU_LIST_SHARED_STATE_VALID];
         c[GPU_RECORD_INSTANCE_WORD] = 0;
         c[GPU_RECORD_UI_CLEAN] = 0;
         // Linked draws execute after the last dynamic pass's terminal fence.
@@ -1171,6 +1230,34 @@ impl Drop for CommandBuffer {
     }
 }
 impl Pass {
+    /// Publish the camera and scene for a linked part when this pass has no draw.
+    /// Call after setting camera and render state on the list's target.
+    pub fn prepare_list_scene(&mut self) {
+        let slot = self.slot;
+        let c = gpu_record_data(slot);
+        gpu_api_checked(
+            GPU_CB_LISTS[slot * 2] != 0
+                && c[GPU_RECORD_TARGET_WORD] != 0
+                && c[GPU_RECORD_PHASE] == RecordPhase::PassOpen as u16
+                && c[GPU_RECORD_VALID] & 24 == 24,
+            GpuCheck::Prepared,
+        );
+        if !gpu_bind_scene_current(slot) {
+            let native = gpu_native_scratch();
+            let plan: Buf<u16, 7> = Buf::new([0; 7]);
+            gpu_api_checked(
+                gpu_bind_plan_scene(slot, native, plan.as_array())
+                    && gpu_record_preflight(
+                        slot,
+                        plan[GPU_BIND_PLAN_CODE_WORDS],
+                        plan[GPU_BIND_PLAN_PUSH_END],
+                    )
+                    && gpu_bind_emit(slot, native, plan.as_array()),
+                GpuCheck::Prepared,
+            );
+        }
+    }
+
     /// Close a pass inside a command list. The final segment still fences and
     /// flushes at seal time. Intermediate draws keep their normal dependencies.
     pub fn end_for_list(self) {
@@ -1241,6 +1328,30 @@ impl Pass {
             ba,
         };
         gpu_api_draw_unlit_material(self.slot, transform.data(), mesh.data(), material, &draw);
+    }
+
+    /// Record one unlit draw with borrowed 24-word Q16.16 World data.
+    /// The recorder can update the scratch Transform on the general path.
+    ///
+    /// # Safety
+    /// Supply 24 readable position words for the duration of the call.
+    pub unsafe fn draw_unlit_material_at_world(
+        &mut self,
+        scratch: &mut Transform,
+        mesh: MeshPtr,
+        template: &UnlitMaterial,
+        draw: &UnlitTint,
+        position: Array<u16>,
+    ) {
+        if mesh.count == 0 {
+            return;
+        }
+        let slot = self.slot;
+        gpu_api_begin_unlit_draws(slot);
+        let model = gpu_api_stage_unlit_world(slot, scratch, position);
+        let material = unsafe { template.words.as_ptr().as_u16_array() };
+        let row = UnlitDraw { first: mesh.first, length: mesh.count, rg: draw.rg, ba: draw.ba };
+        gpu_api_draw_unlit_material(slot, model, mesh.data(), material, &row);
     }
 
     /// Record consecutive five-word draws (first, count, material, RG, BA)
@@ -1371,16 +1482,7 @@ impl Pass {
         }
         let slot = self.slot;
         gpu_api_begin_unlit_draws(slot);
-        let model = gpu_arena_data(scratch.slot);
-        if GPU_NATIVE_TEMPLATE_READY[0u16] == 1 && gpu_mesh_template_ready(gpu_record_data(slot)) {
-            let native = unsafe {
-                Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array()
-            };
-            gpu_bind_world_prepare(position, native, true);
-            GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_POSITION;
-        } else {
-            gpu_api_model_set_unlit_world(model, position);
-        }
+        let model = gpu_api_stage_unlit_world(slot, scratch, position);
         let backing = gpu_arena_data(mesh.slot);
         let source = UnlitRowsMesh {
             data: backing.as_ptr().addr(),
@@ -1429,7 +1531,7 @@ impl Pass {
             let native = unsafe {
                 Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array()
             };
-            let result = gpu_mesh_draw_position_run(c, native, entry, run.following, run.more);
+            let result = gpu_mesh_draw_position_run(c, native, entry, run.following, Ptr::from_addr(0), run.more);
             if result != PositionRunResult::NoRoom {
                 gpu_api_checked(result == PositionRunResult::Recorded, GpuCheck::Mesh);
                 return;
@@ -1443,6 +1545,54 @@ impl Pass {
             unsafe {
                 self.draw_unlit_asset_batch_at_world(scratch, mesh, materials, batch, pose);
             }
+            i += 1;
+        }
+    }
+
+    /// Record meshlets in order, each with its own World and a shared material.
+    ///
+    /// # Safety
+    /// The arrays contain one meshlet index per draw and 24 words per World.
+    /// The first World is separate; the following Worlds use consecutive slots.
+    pub unsafe fn draw_unlit_material_positions(
+        &mut self, transform: &mut Transform, mesh: MeshPtr,
+        material: &UnlitMaterial, run: &UnlitMeshletPositions,
+    ) {
+        let more = run.worlds.more;
+        gpu_api_checked(more < 8, GpuCheck::Mesh);
+        let mut i = 0u16;
+        while i <= more {
+            gpu_api_checked(run.meshlets[i] < mesh.count, GpuCheck::Mesh);
+            i += 1;
+        }
+        let tint = UnlitTint { rg: 65535, ba: 65535 };
+        let first = mesh.slice(run.meshlets[0u16], 1);
+        unsafe {
+            self.draw_unlit_material_at_world(transform, first, material, &tint, run.worlds.first);
+        }
+        if more == 0 { return; }
+        let c = gpu_record_data(self.slot);
+        if GPU_NATIVE_TEMPLATE_READY[0u16] == GPU_NATIVE_TEMPLATE_WORLD && gpu_mesh_template_ready(c)
+            && mesh.first == 0
+        {
+            let data = mesh.data();
+            let directory = unsafe { Ptr::from_addr(data[GPU_MESH_DIRECTORY_CACHE]).as_u16_array() };
+            let native = unsafe {
+                Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array()
+            };
+            let result = gpu_mesh_draw_position_run(
+                c, native, directory, run.worlds.following, run.meshlets.as_ptr().add(1), more,
+            );
+            if result != PositionRunResult::NoRoom {
+                gpu_api_checked(result == PositionRunResult::Recorded, GpuCheck::Mesh);
+                return;
+            }
+        }
+        i = 0;
+        while i < more {
+            let pose = unsafe { run.worlds.following.as_ptr().add((i * 24) as i16).as_u16_array() };
+            let range = mesh.slice(run.meshlets[i + 1], 1);
+            unsafe { self.draw_unlit_material_at_world(transform, range, material, &tint, pose); }
             i += 1;
         }
     }
@@ -2437,6 +2587,27 @@ fn gpu_api_begin_unlit_draws(slot: u16) {
     }
 }
 
+#[inline]
+fn gpu_api_stage_unlit_world(slot: u16, scratch: &mut Transform, position: Array<u16>) -> Array<u16> {
+    let model = gpu_arena_data(scratch.slot);
+    if GPU_NATIVE_TEMPLATE_READY[0u16] == 1 && gpu_mesh_template_ready(gpu_record_data(slot)) {
+        let native = unsafe {
+            Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array()
+        };
+        gpu_bind_world_prepare(position, native, true);
+        GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_POSITION;
+    } else {
+        gpu_api_model_set_unlit_world(model, position);
+    }
+    model
+}
+
+/// Runtime modulation for a fixed unlit material.
+pub struct UnlitTint {
+    pub rg: u16,
+    pub ba: u16,
+}
+
 /// Immutable asset records for one unlit draw batch.
 pub struct UnlitAssetDraws {
     pub asset: AssetBytes,
@@ -2449,6 +2620,11 @@ pub struct UnlitPositions {
     pub first: Array<u16>,
     pub following: Array<u16>,
     pub more: u16,
+}
+
+pub struct UnlitMeshletPositions {
+    pub worlds: UnlitPositions,
+    pub meshlets: Array<u16>,
 }
 
 struct UnlitRowsMesh {
