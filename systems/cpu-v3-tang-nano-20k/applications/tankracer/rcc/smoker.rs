@@ -57,7 +57,15 @@ pub fn tick(state: &State, position: Array<u16>, camera: Array<u16>, dt: fix32) 
     if !visible {
         return;
     }
-    let delta = integer::sar(dt, 4);
+    let delta = dt * fix32::from_words(4096, 0);
+    let growth = dt * fix32::from_words(16384, 0);
+    let growth = vec2::new(growth, growth);
+    // Repeat the first four entries so a live particle can consume five
+    // consecutive values across the sequence seam without remapping a cursor.
+    let padded: Buf<u16, 14> = Buf::new([6, 8, 3, 5, 9, 1, 4, 2, 0, 7, 6, 8, 3, 5]);
+    let values = padded.as_array();
+    let mut sequence = state.sequence;
+    let mut cursor = sequence[0u16];
     let mut available = 65535u16;
     let mut index = 0u16;
     while index < 16 {
@@ -76,28 +84,24 @@ pub fn tick(state: &State, position: Array<u16>, camera: Array<u16>, dt: fix32) 
                     spin = -spin;
                 }
                 p(row, 6, fix32::from_words((g(row, 6) + spin).lo_bits(), 0));
-                let mut axis = 0u16;
-                while axis < 2 {
-                    p(
-                        row,
-                        4 + axis,
-                        g(row, 4 + axis) + next(state.sequence) + integer::sar(dt, 2),
-                    );
-                    axis += 1;
-                }
-                axis = 0;
-                while axis < 3 {
-                    let mut noise = next(state.sequence);
-                    if axis != 1 {
-                        noise = -noise;
-                    }
-                    p(
-                        row,
-                        7 + axis,
-                        g(row, 7 + axis) + integer::mul(g(row, 1 + axis), dt) + noise,
-                    );
-                    axis += 1;
-                }
+                let size_noise = vec2::new(
+                    fix32::from_words(values[cursor], 0),
+                    fix32::from_words(values[cursor + 1], 0),
+                );
+                let position_noise = vec3::new(
+                    -fix32::from_words(values[cursor + 2], 0),
+                    fix32::from_words(values[cursor + 3], 0),
+                    -fix32::from_words(values[cursor + 4], 0),
+                );
+                let velocity = vec3::load_words(row, 2);
+                let motion = vec3::new(
+                    fmul_lo32(velocity.x(), dt),
+                    fmul_lo32(velocity.y(), dt),
+                    fmul_lo32(velocity.z(), dt),
+                );
+                vec2::store_words(row, 8, vec2::load_words(row, 8) + size_noise + growth);
+                vec3::store_words(row, 14, vec3::load_words(row, 14) + motion + position_noise);
+                if cursor < 5 { cursor += 5; } else { cursor -= 5; }
                 index += 1;
                 continue;
             }
@@ -105,6 +109,8 @@ pub fn tick(state: &State, position: Array<u16>, camera: Array<u16>, dt: fix32) 
         available = index;
         index += 1;
     }
+    // The spawn path continues from the same cursor as the original next calls.
+    sequence[0u16] = cursor;
     if g(state.header, 2) < dt {
         if available != 65535 {
             let row = at(state.particles, available * 26);

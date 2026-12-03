@@ -13,7 +13,8 @@
   "smoker": 433,
   "weapons": {
     "mine": 367,
-    "homing": 945
+    "homing": 945,
+    "ufo_beam": 1428
   },
   "vehicle_parts": [
     [
@@ -253,12 +254,24 @@
       18,
       2
     ],
+    "field": [
+      20,
+      0
+    ],
     "gate": [
       21,
       2
     ],
+    "ghouse": [
+      23,
+      0
+    ],
     "hut": [
       27,
+      0
+    ],
+    "office": [
+      28,
       0
     ]
   },

@@ -8,16 +8,6 @@ use crate::{
 fn at(data: Array<u16>, offset: u16) -> Array<u16> {
     unsafe { data.as_ptr().add(offset as i16).as_u16_array() }
 }
-pub fn find(data: Array<u16>, object: u16) -> u16 {
-    let mut i = 0u16;
-    while i < data[2u16] {
-        if data[8 + i * 26] == object {
-            return i;
-        }
-        i += 1;
-    }
-    65535
-}
 pub fn actor(
     row: Array<u16>,
     components: &scenery_contact::Components,

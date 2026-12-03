@@ -139,22 +139,17 @@ pub fn tick(
     if state.car_count == 0 || state.car_count > DRIVING_CAR_LIMIT {
         return n(-4);
     }
-    let header: Buf<u16, 56> = Buf::new([0; 56]);
+    // Only the tail of the context header is needed during the tick.
+    let header: Buf<u16, 24> = Buf::new([0; 24]);
     let h = header.as_array();
-    read(h, player.context, fix32::zero(), 56);
-    let resources: Buf<u16, 6> = Buf::new([0; 6]);
-    let r = resources.as_array();
-    read(
-        r,
-        player.context,
-        fix32::from_words(h[38u16] + h[48u16], 0),
-        6,
-    );
+    read(h, player.context, n(32), 24);
+    let height: Buf<u16, 2> = Buf::new([0; 2]);
+    read(height.as_array(), player.context, fix32::from_words(h[6u16] + h[16u16] + 4, 0), 2);
     let bounds: Buf<u16, 28> = Buf::new([0; 28]);
     read(
         bounds.as_array(),
         player.context,
-        fix32::from_words(h[32u16], 0),
+        fix32::from_words(h[0u16], 0),
         28,
     );
     let index = scene_lifecycle::object(&state.lifetime, entity);
@@ -181,24 +176,31 @@ pub fn tick(
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
     }
-    let travel: Buf<u16, 64> = Buf::new([0; 64]);
+    // Transfer methods address one target. The overlap scan needs only each
+    // peer's position, so it does not need an array of complete pose bindings.
+    let mut owner = 0u16;
+    if entities::handle_kind(&state.lifetime.identities, target) == 2 {
+        let handle = entities::handle(&state.lifetime.identities, target);
+        if handle.hi_bits() == 0 && handle.lo_bits() < state.car_count {
+            owner = handle.lo_bits();
+        }
+    }
+    let travel: Buf<u16, 8> = Buf::new([0; 8]);
     let t = travel.as_array();
     let car_info: Buf<u16, 64> = Buf::new([0; 64]);
     let info = car_info.as_array();
-    let first = transfer_car(&state.cars[0u16], player, t, 0);
-    let cars: Buf<scene_vehicle_transfer::Car, 8> = Buf::new([first; 8]);
-    let mut rows = cars.as_array();
+    let position_rows: Buf<u16, 8> = Buf::new([0; 8]);
+    let mut positions = position_rows.as_array();
+    let mut transfer = transfer_car(&state.cars[owner], player, t, owner);
+    let mut point = 0u16;
+    while point < 4 {
+        p(t, point, g(state.cars[owner].suspension, point * 6 + 3));
+        point += 1;
+    }
     let mut i = 0u16;
     while i < state.car_count {
         let car = &state.cars[i];
-        if i != 0 {
-            rows[i] = transfer_car(car, player, at(t, (i * 8) as i16), i);
-        }
-        let mut point = 0u16;
-        while point < 4 {
-            p(t, i * 4 + point, g(car.suspension, point * 6 + 3));
-            point += 1;
-        }
+        positions[i] = at(car.motion, 18).as_ptr().addr();
         p(info, i * 4, car.entity);
         let mut player_flag = n(0);
         if car.player {
@@ -218,11 +220,11 @@ pub fn tick(
     let routes: Buf<vehicle_transfer::Routes, 1> = Buf::new([vehicle_transfer::Routes {
         order: ordered::List {
             items: ptr(0xc000 + ORDER_WORD),
-            count: h[52u16],
+            count: h[20u16],
             capacity: 128,
         },
         points: ptr(0xc000 + POINT_WORD),
-        count: h[51u16],
+        count: h[19u16],
         occupied: ordered::List {
             items: ptr(0xc000 + OCCUPIED_WORD),
             count: count[0u16],
@@ -231,8 +233,9 @@ pub fn tick(
     }]);
     let result: Buf<u16, 2> = Buf::new([0; 2]);
     let mut vehicles = scene_vehicle_transfer::View {
-        cars: cars.as_array(),
-        count: state.car_count,
+        cars: view_of(&mut transfer),
+        first: owner,
+        count: 1,
         present: true,
         routes: routes.as_array(),
         sine: player.sine,
@@ -249,14 +252,18 @@ pub fn tick(
         dt: g(frame, 0),
         component_window: 2,
         collision_page: read_dseg_page(2),
-        resources_present: h[47u16] != 0,
-        height: g(r, 2),
+        resources_present: h[15u16] != 0,
+        height: g(height.as_array(), 0),
         vehicles: view_of(&mut vehicles),
         car_info: info,
+        car_positions: positions,
+        car_count: state.car_count,
         racers: state.slots,
         visible: visible.as_array(),
         shape_present,
         overlay: ptr(0xc000 + weapon_world::OVERLAY_WORD),
+        pending_entity: n(0),
+        pending_owner: 65535,
     };
     let status = scene_ufo_transfer::dispatch(
         scene,

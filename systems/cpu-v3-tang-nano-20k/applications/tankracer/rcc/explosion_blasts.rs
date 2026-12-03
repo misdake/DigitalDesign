@@ -2,6 +2,11 @@
 use crate::dsl_rt::*;
 use crate::{attitude, effect_pool, integer, projectile, quad_pool, trig_lookup};
 
+// The driving asset builder fills this array with the original samples at
+// radii 10 and 8. The generic oracle still uses the sine table it is given.
+const PRECOMPUTED_INITIAL_BAND: bool = false;
+static INITIAL_BAND_POINTS: Buf<u16, 52> = Buf::new([0; 52]);
+
 pub struct State {
     // i32: four signed times, two next slots, two unsigned counts, total.
     pub core: Array<u16>,
@@ -256,6 +261,47 @@ fn band_points(out: Array<u16>, row: Array<u16>, initial: bool, ctx: &Context) {
         i += 1;
     }
 }
+
+// Each angle serves the two concentric circles. Both points rotate (r, 0)
+// before the original camera transform, so there is no cross term.
+pub fn project_band_points(out: Array<u16>, row: Array<u16>, ctx: &Context) {
+    let inner = g(row, 0);
+    let outer = inner - integer::sar(inner, 2);
+    let origin = at(row, 4);
+    let mut i = 0u16;
+    while i < 13 {
+        let index = (i * 5461) >> 2;
+        let pair = trig_lookup::pair(ctx.sine, index, 4096 + index);
+        let sine = n(pair.lo_bits() as i16);
+        let cosine = n(pair.hi_bits() as i16);
+        view_point(at(out, i * 12), origin,
+                   integer::trunc_shift(fmul_lo32(inner, cosine), 12),
+                   integer::trunc_shift(fmul_lo32(inner, sine), 12), ctx);
+        view_point(at(out, i * 12 + 6), origin,
+                   integer::trunc_shift(fmul_lo32(outer, cosine), 12),
+                   integer::trunc_shift(fmul_lo32(outer, sine), 12), ctx);
+        i += 1;
+    }
+}
+fn initial_band_points(out: Array<u16>, row: Array<u16>, ctx: &Context) {
+    if !PRECOMPUTED_INITIAL_BAND {
+        band_points(out, row, true, ctx);
+        return;
+    }
+    let local = INITIAL_BAND_POINTS.as_array();
+    let origin = at(row, 4);
+    let mut i = 0u16;
+    while i < 26 {
+        view_point(
+            at(out, i * 6),
+            origin,
+            n(local[i * 2] as i16),
+            n(local[i * 2 + 1] as i16),
+            ctx,
+        );
+        i += 1;
+    }
+}
 fn band_quad(
     mut out: Array<u16>,
     row: Array<u16>,
@@ -371,7 +417,7 @@ pub fn band(
     }
     let quad: Buf<u16, 32> = Buf::new([0; 32]);
     let points: Buf<u16, 156> = Buf::new([0; 156]);
-    band_points(points.as_array(), row, true, ctx);
+    initial_band_points(points.as_array(), row, ctx);
     let mut cursor = 0u16;
     i = 0;
     while i < 12 {

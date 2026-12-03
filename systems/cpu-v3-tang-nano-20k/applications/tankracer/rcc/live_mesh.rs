@@ -209,7 +209,11 @@ impl SurfaceMeshes {
                 i += 1;
             }
             unsafe { write_dseg_page(3, saved) };
-            if model == LIVE_PROFILE_ROLLS0 || model == LIVE_PROFILE_ROLLS1 {
+            let rolls = model == LIVE_PROFILE_ROLLS0 || model == LIVE_PROFILE_ROLLS1;
+            let reuse = rolls && self.ready & bit != 0 && LIVE_PROFILE_ROLLS_VERTEX_WORDS <= 320;
+            let changed: Buf<u16, 20> = Buf::new([0; 20]);
+            let mut changed_vertices = changed.as_array();
+            if rolls {
                 let offset = if model == LIVE_PROFILE_ROLLS0 { 0 } else { LIVE_PROFILE_ROLLS_VERTEX_WORDS };
                 let bank = LIVE_SHIELD_FOLDED_BANK.first_sector() >> 8;
                 unsafe { write_dseg_page(3, bank) };
@@ -217,8 +221,17 @@ impl SurfaceMeshes {
                 let mut retained = unsafe { base.as_u16_array() };
                 i = 0;
                 while i < LIVE_PROFILE_ROLLS_VERTEX_WORDS {
-                    retained[i] = vertices[i];
-                    i += 1;
+                    let x = vertices[i];
+                    let y = vertices[i + 1];
+                    let z = vertices[i + 2];
+                    if reuse && (retained[i] != x || retained[i + 1] != y || retained[i + 2] != z) {
+                        // The native remap names each XYZ triple by its first word.
+                        changed_vertices[i >> 4] |= 1u16 << (i & 15);
+                    }
+                    retained[i] = x;
+                    retained[i + 1] = y;
+                    retained[i + 2] = z;
+                    i += 3;
                 }
                 unsafe { write_dseg_page(3, saved) };
             }
@@ -232,12 +245,18 @@ impl SurfaceMeshes {
                     halt(0x7e3a);
                 }
                 let grid = surface_grid(vertices, ranges, shape[0u16]);
+                // All meshlets in this material draw use the same grid. A
+                // changed grid invalidates even meshlets with identical XYZ.
+                let same_grid = reuse && shape[0u16] != 0
+                    && existing_grid(DYN_MESH_BYTES.first_sector + ranges[0u16], saved) == grid;
                 let mut part = 0u16;
                 let mut start = 0u16;
                 while part < shape[0u16] {
                     let count = ranges[start + 1];
                     let ids = unsafe { ranges.as_ptr().add((start + 2) as i16).as_u16_array() };
-                    write_meshlet(vertices, ids, DYN_MESH_BYTES.first_sector + ranges[start], count, grid);
+                    if !same_grid || meshlet_changed(changed_vertices, ids, count) {
+                        write_meshlet(vertices, ids, DYN_MESH_BYTES.first_sector + ranges[start], count, grid);
+                    }
                     start += count + 2;
                     part += 1;
                 }
@@ -251,12 +270,37 @@ impl SurfaceMeshes {
     }
 }
 
+fn existing_grid(sector: u16, saved: u16) -> u16 {
+    let header = Ptr::from_addr(0xc000 + ((sector & 255) << 6));
+    let step = unsafe {
+        write_dseg_page(3, sector >> 8);
+        let step = header.read(14);
+        write_dseg_page(3, saved);
+        step
+    };
+    step - 6
+}
+
+fn meshlet_changed(changed: Array<u16>, ids: Array<u16>, count: u16) -> bool {
+    let mut i = 0u16;
+    while i < count {
+        let vertex = ids[i];
+        if changed[vertex >> 4] & (1u16 << (vertex & 15)) != 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 // The archived model exporter uses one absolute position grid per material draw.
 fn surface_grid(vertices: Array<u16>, ranges: Array<u16>, meshlets: u16) -> u16 {
-    let minimum: Buf<i16, 3> = Buf::new([32767; 3]);
-    let maximum: Buf<i16, 3> = Buf::new([-32768; 3]);
-    let mut low = minimum.as_array();
-    let mut high = maximum.as_array();
+    let mut min_x = 32767i16;
+    let mut min_y = 32767i16;
+    let mut min_z = 32767i16;
+    let mut max_x = -32768i16;
+    let mut max_y = -32768i16;
+    let mut max_z = -32768i16;
     let mut part = 0u16;
     let mut at = 0u16;
     while part < meshlets {
@@ -264,34 +308,29 @@ fn surface_grid(vertices: Array<u16>, ranges: Array<u16>, meshlets: u16) -> u16 
         at += 2;
         while at < stop {
             let offset = ranges[at];
-            let mut axis = 0u16;
-            while axis < 3 {
-                let point = vertices[offset + axis] as i16;
-                if point < low[axis] {
-                    low[axis] = point;
-                }
-                if point > high[axis] {
-                    high[axis] = point;
-                }
-                axis += 1;
-            }
+            let point = unsafe { vertices.as_ptr().add(offset as i16).as_u16_array() };
+            let x = point[0u16] as i16;
+            let y = point[1u16] as i16;
+            let z = point[2u16] as i16;
+            min_x = if x < min_x { x } else { min_x };
+            min_y = if y < min_y { y } else { min_y };
+            min_z = if z < min_z { z } else { min_z };
+            max_x = if x > max_x { x } else { max_x };
+            max_y = if y > max_y { y } else { max_y };
+            max_z = if z > max_z { z } else { max_z };
             at += 1;
         }
         part += 1;
     }
-    position_shift(low, high)
+    position_shift(max_x as u16 - min_x as u16,
+                   max_y as u16 - min_y as u16,
+                   max_z as u16 - min_z as u16)
 }
 
-fn position_shift(low: Array<i16>, high: Array<i16>) -> u16 {
-    let mut span = 0u16;
-    let mut axis = 0u16;
-    while axis < 3 {
-        let extent = high[axis] as u16 - low[axis] as u16;
-        if extent > span {
-            span = extent;
-        }
-        axis += 1;
-    }
+fn position_shift(x: u16, y: u16, z: u16) -> u16 {
+    let mut span = x;
+    if y > span { span = y; }
+    if z > span { span = z; }
     let mut shift = 0u16;
     while shift < 7 && span > (1023u16 << shift) {
         shift += 1;
@@ -299,27 +338,11 @@ fn position_shift(low: Array<i16>, high: Array<i16>) -> u16 {
     shift
 }
 
-fn snap(point: u16, shift: u16) -> u16 {
-    if shift == 0 {
-        return point;
-    }
-    let half = 1u16 << (shift - 1);
-    let base = point >> shift;
-    let remainder = point & ((half << 1) - 1);
-    let round = remainder > half || (remainder == half && base & 1 != 0);
-    (base + round as u16) << shift
-}
-
-fn delta(point: u16, origin: i16, shift: u16) -> u16 {
-    let distance = point - origin as u16;
-    if shift == 0 {
-        return distance;
-    }
-    let base = distance >> shift;
-    let half = 1u16 << (shift - 1);
-    let remainder = distance & ((half << 1) - 1);
-    // The offline native encoder uses round-to-nearest-even.
-    base + (remainder > half || (remainder == half && base & 1 != 0)) as u16
+#[inline]
+fn absolute_delta(point: u16, origin: i16, shift: u16, bias: u16) -> u16 {
+    // The origin is already on the material grid. Tie parity remains absolute.
+    let parity = (point >> shift) & 1;
+    (point - origin as u16 + bias + parity) >> shift
 }
 
 pub fn update_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16) {
@@ -327,50 +350,60 @@ pub fn update_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count:
 }
 
 fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16, grid: u16) {
-    let minimum: Buf<i16, 3> = Buf::new([32767; 3]);
-    let maximum: Buf<i16, 3> = Buf::new([-32768; 3]);
-    let mut low = minimum.as_array();
-    let mut high = maximum.as_array();
+    let mut min_x = 32767i16;
+    let mut min_y = 32767i16;
+    let mut min_z = 32767i16;
+    let mut max_x = -32768i16;
+    let mut max_y = -32768i16;
+    let mut max_z = -32768i16;
     let mut i = 0u16;
     while i < count {
         let start = ids[i];
-        let mut axis = 0u16;
-        while axis < 3 {
-            let point = vertices[start + axis] as i16;
-            if point < low[axis] {
-                low[axis] = point;
-            }
-            if point > high[axis] {
-                high[axis] = point;
-            }
-            axis += 1;
+        let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };
+        let x = point[0u16] as i16;
+        let y = point[1u16] as i16;
+        let z = point[2u16] as i16;
+        min_x = if x < min_x { x } else { min_x };
+        min_y = if y < min_y { y } else { min_y };
+        min_z = if z < min_z { z } else { min_z };
+        if grid == 65535 {
+            max_x = if x > max_x { x } else { max_x };
+            max_y = if y > max_y { y } else { max_y };
+            max_z = if z > max_z { z } else { max_z };
         }
         i += 1;
     }
-    let shift = if grid == 65535 { position_shift(low, high) } else { grid };
+    let shift = if grid == 65535 {
+        position_shift(max_x as u16 - min_x as u16,
+                       max_y as u16 - min_y as u16,
+                       max_z as u16 - min_z as u16)
+    } else {
+        grid
+    };
     let absolute = grid != 65535 && shift != 0;
-    let mut axis = 0u16;
+    let round = (shift != 0) as u16;
+    let step = 1u16 << shift;
+    let mask = step - 1;
+    let bias = (step >> 1) - round;
     if absolute {
-        while axis < 3 {
-            low[axis] = snap(low[axis] as u16, shift) as i16;
-            axis += 1;
-        }
+        min_x = (absolute_delta(min_x as u16, 0, shift, bias) << shift) as i16;
+        min_y = (absolute_delta(min_y as u16, 0, shift, bias) << shift) as i16;
+        min_z = (absolute_delta(min_z as u16, 0, shift, bias) << shift) as i16;
     }
     let first_page = sector >> 8;
     let first_word = (sector & 255) << 6;
     let base = Ptr::from_addr(0xc000);
     unsafe { write_dseg_page(3, first_page) };
     let header = base.add(first_word as i16);
-    axis = 0;
-    while axis < 3 {
-        let point = low[axis];
-        unsafe {
-            header.write(8 + axis as i16 * 2, (point as u16) << 6);
-            header.write(9 + axis as i16 * 2, (point >> 10) as u16);
-        }
-        axis += 1;
+    unsafe {
+        header.write(8, (min_x as u16) << 6);
+        header.write(9, (min_x >> 10) as u16);
+        header.write(10, (min_y as u16) << 6);
+        header.write(11, (min_y >> 10) as u16);
+        header.write(12, (min_z as u16) << 6);
+        header.write(13, (min_z >> 10) as u16);
+        header.write(14, 6 + shift);
     }
-    unsafe { header.write(14, 6 + shift) };
     let mut page = first_page;
     i = 0;
     while i < count {
@@ -381,17 +414,29 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
             page = target;
         }
         let start = ids[i];
-        let mut px = vertices[start];
-        let mut py = vertices[start + 1];
-        let mut pz = vertices[start + 2];
+        let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };
+        let px = point[0u16];
+        let py = point[1u16];
+        let pz = point[2u16];
+        let mut x = 0u16;
+        let mut y = 0u16;
+        let mut z = 0u16;
         if absolute {
-            px = snap(px, shift);
-            py = snap(py, shift);
-            pz = snap(pz, shift);
+            x = absolute_delta(px, min_x, shift, bias);
+            y = absolute_delta(py, min_y, shift, bias);
+            z = absolute_delta(pz, min_z, shift, bias);
+        } else {
+            // Round the remainder, keeping carry out of the unsigned distance.
+            let dx = px - min_x as u16;
+            let dy = py - min_y as u16;
+            let dz = pz - min_z as u16;
+            let bx = dx >> shift;
+            let by = dy >> shift;
+            let bz = dz >> shift;
+            x = bx + (((dx & mask) + bias + (bx & round)) >> shift);
+            y = by + (((dy & mask) + bias + (by & round)) >> shift);
+            z = bz + (((dz & mask) + bias + (bz & round)) >> shift);
         }
-        let x = delta(px, low[0u16], shift);
-        let y = delta(py, low[1u16], shift);
-        let z = delta(pz, low[2u16], shift);
         let position = base.add((word & 16383) as i16);
         unsafe {
             position.write(0, x | (y << 10));

@@ -79,6 +79,27 @@ pub fn initialize(
         i += 1;
     }
 }
+#[inline]
+fn approach(old: fix32, goal: fix32, speed: fix32) -> fix32 {
+    if old < goal {
+        let next = old + speed;
+        if next > goal { goal } else { next }
+    } else if old > goal {
+        let next = old - speed;
+        if next < goal { goal } else { next }
+    } else {
+        old
+    }
+}
+
+#[inline]
+fn advance_axis(dt: fix32, velocity: fix32) -> fix32 {
+    let delta = fmul_lo32(dt, velocity);
+    // The original shift truncates toward zero, with wrapped abs at INT_MIN.
+    let scaled = delta.abs() * fix32::from_words(256, 0);
+    if delta < fix32::zero() { -scaled } else { scaled }
+}
+
 // Zero continues, one requests Stop after publication, negative is a source error.
 pub fn tick(state: &State, frame: &Frame) -> fix32 {
     let f = state.flight;
@@ -152,6 +173,7 @@ pub fn tick(state: &State, frame: &Frame) -> fix32 {
     } else {
         p(f, 2, g(f, 2) - frame.dt);
     }
+    let goal = vec3::load_words(f, 6);
     let mut index = 0u16;
     while index < 8 {
         let bird = at(state.birds, index * 28);
@@ -161,33 +183,25 @@ pub fn tick(state: &State, frame: &Frame) -> fix32 {
             }
         } else {
             let velocity = at(f, 12 + index * 6);
-            let mut axis = 0u16;
-            while axis < 3 {
-                let old = g(velocity, axis);
-                let goal = g(f, 3 + axis);
-                let speed = g(bird, 12);
-                let mut next = old;
-                if old < goal {
-                    next = old + speed;
-                } else if old > goal {
-                    next = old - speed;
-                }
-                if (old < goal && next > goal) || (old > goal && next < goal) {
-                    next = goal;
-                }
-                p(velocity, axis, next);
-                p(
-                    bird,
-                    axis,
-                    g(bird, axis) + integer::trunc_shift(integer::mul(frame.dt, next), 8),
-                );
-                axis += 1;
-            }
-            let yaw = attitude::angle(frame.tables.angle, -g(velocity, 0), g(velocity, 2));
+            let old = vec3::load_words(velocity, 0);
+            let speed = g(bird, 12);
+            let next = vec3::new(
+                approach(old.x(), goal.x(), speed),
+                approach(old.y(), goal.y(), speed),
+                approach(old.z(), goal.z(), speed),
+            );
+            vec3::store_words(velocity, 0, next);
+            let step = vec3::new(
+                advance_axis(frame.dt, next.x()),
+                advance_axis(frame.dt, next.y()),
+                advance_axis(frame.dt, next.z()),
+            );
+            vec3::store_words(bird, 0, vec3::load_words(bird, 0) + step);
+            let yaw = attitude::angle(frame.tables.angle, -next.x(), next.z());
             if yaw == n(-1) {
                 return n(-2);
             }
-            let mut pitch = attitude::angle(frame.tables.angle, g(velocity, 1), g(velocity, 2));
+            let mut pitch = attitude::angle(frame.tables.angle, next.y(), next.z());
             if pitch == n(-1) {
                 return n(-2);
             }

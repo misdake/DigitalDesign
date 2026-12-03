@@ -61,10 +61,11 @@ fn jitter(c: &Context, mask: u16) -> fix32 {
     fix32::from_words(((v.lo_bits() >> 4) | (v.hi_bits() << 12)) & mask, 0)
 }
 fn color(c: &Context, surface: bool, component: u16) -> fix32 {
-    draw(c);
-    draw(c);
-    draw(c);
-    let v = draw(c);
+    // A color uses the fourth LCG value. Compose four steps modulo 2^32
+    // and publish the same seed as the original four calls.
+    let v = fmul_lo32(g(c.seed, 0), fix32::from_words(59281, 2425))
+        + fix32::from_words(21300, 43769);
+    p(c.seed, 0, v);
     let mut factor = n(30);
     let mut mask = 4095u16;
     let mut shift = 8u16;
@@ -115,24 +116,26 @@ pub fn step(state: Array<u16>, owners: &Owners, own: u16, input: &Input, c: &Con
     let vehicle = owner(owners, own);
     let entity = g(vehicle, 0);
     if g(vehicle, 1) != n(0) {
-        let gravity = integer::trunc_shift(integer::mul(input.dt, n(5000)), 8);
+        let dt = input.dt;
+        let shift8 = fix32::from_words(256, 0);
+        let gravity = crate::track_effects::trunc_scale(fmul_lo32(dt, n(5000)), shift8);
+        let floor = g(b, 88);
         let mut active = false;
         let mut i = 0u16;
         while i < 8 {
             let row = at(b, i * 22);
             if g(row, 9) != n(0) {
-                p(row, 1, g(row, 1) - gravity);
-                let mut axis = 0u16;
-                while axis < 3 {
-                    p(
-                        row,
-                        3 + axis,
-                        g(row, 3 + axis)
-                            + integer::trunc_shift(integer::mul(input.dt, g(row, axis)), 8),
-                    );
-                    axis += 1;
-                }
-                if g(row, 4) < g(b, 88) {
+                let velocity = vec3::load_words(row, 0);
+                let vy = velocity.y() - gravity;
+                fix32::store_words(row, 2, vy);
+                let delta = vec3::new(
+                    crate::track_effects::trunc_scale(fmul_lo32(dt, velocity.x()), shift8),
+                    crate::track_effects::trunc_scale(fmul_lo32(dt, vy), shift8),
+                    crate::track_effects::trunc_scale(fmul_lo32(dt, velocity.z()), shift8),
+                );
+                let position = vec3::load_words(row, 6) + delta;
+                vec3::store_words(row, 6, position);
+                if position.y() < floor {
                     p(row, 9, n(0));
                 } else {
                     active = true;
@@ -210,50 +213,41 @@ pub fn step(state: Array<u16>, owners: &Owners, own: u16, input: &Input, c: &Con
             p(vehicle, 1, n(1));
             p(b, 89, n(1));
             p(b, 90, entity);
-            p(b, 88, integer::mul(input.plane_distance, n(-8)));
+            let floor = integer::mul(input.plane_distance, n(-8));
+            p(b, 88, floor);
+            let position = vec3::load_words(input.position, 0);
+            let velocity = vec3::load_words(input.velocity, 0);
+            let vx = integer::trunc_shift(velocity.x(), 7);
+            let vz = integer::trunc_shift(velocity.z(), 7);
+            let negative = -velocity.y();
+            let vertical = if negative < n(0) {
+                -integer::sar(velocity.y(), 7)
+            } else {
+                integer::sar(negative, 7)
+            };
+            let speed_step = fix32::from_words(
+                (speed.lo_bits() >> 8) | (speed.hi_bits() << 8),
+                speed.hi_bits() >> 8,
+            );
+            let vy = speed_step + vertical;
             let mut i = 0u16;
             while i < 8 {
                 let row = at(b, i * 22);
-                side = i & 1;
-                axis = 0;
-                while axis < 3 {
-                    p(row, 6 + axis, color(c, surface[side] != 0, axis));
-                    axis += 1;
-                }
-                p(
-                    row,
-                    3,
-                    g(input.contacts, side * input.contact_stride) + jitter(c, 2047) - n(1024),
-                );
-                p(
-                    row,
-                    5,
-                    g(input.contacts, side * input.contact_stride + 2) + jitter(c, 2047) - n(1024),
-                );
-                p(row, 4, g(b, 88));
-                axis = 0;
-                while axis < 3 {
-                    if axis != 1 {
-                        p(
-                            row,
-                            axis,
-                            integer::trunc_shift(g(input.velocity, axis), 7) + jitter(c, 2047)
-                                - n(1024)
-                                + integer::mul(g(row, 3 + axis) - g(input.position, axis), n(2)),
-                        );
-                    }
-                    axis += 1;
-                }
-                let negative = -g(input.velocity, 1);
-                let mut vertical = integer::sar(negative, 7);
-                if negative < n(0) {
-                    vertical = -integer::sar(g(input.velocity, 1), 7);
-                }
-                let s = fix32::from_words(
-                    (speed.lo_bits() >> 8) | (speed.hi_bits() << 8),
-                    speed.hi_bits() >> 8,
-                );
-                p(row, 1, jitter(c, 1023) + s + vertical);
+                let side = i & 1;
+                let dirt = surface[side] != 0;
+                let r = color(c, dirt, 0);
+                let g = color(c, dirt, 1);
+                let b = color(c, dirt, 2);
+                vec3::store_words(row, 12, vec3::new(r, g, b));
+
+                let contact = at(input.contacts, side * input.contact_stride * 2);
+                let x = fix32::load_words(contact, 0) + jitter(c, 2047) - n(1024);
+                let z = fix32::load_words(contact, 4) + jitter(c, 2047) - n(1024);
+                vec3::store_words(row, 6, vec3::new(x, floor, z));
+                let dx = vx + jitter(c, 2047) - n(1024) + integer::mul(x - position.x(), n(2));
+                let dz = vz + jitter(c, 2047) - n(1024) + integer::mul(z - position.z(), n(2));
+                let dy = jitter(c, 1023) + vy;
+                vec3::store_words(row, 0, vec3::new(dx, dy, dz));
                 p(row, 9, n(1));
                 p(row, 10, jitter(c, 511) + n(500));
                 i += 1;

@@ -39,6 +39,8 @@ const MODEL_CACHE_ROWS: u16 = if LIVE_MATERIALS != 0 {
 const MODEL_CACHE_MASK: u16 = MODEL_CACHE_ROWS - 1;
 const MODEL_CACHE_FOLD_SHIFT: u16 = if MODEL_CACHE_ROWS == 64 { 6 } else { 5 };
 const LIGHT_PART: u16 = 0x8000;
+const VEHICLE_RANGE: u16 = 2;
+const LATE_BEAM: u16 = 4;
 const LIVE_TINT: u16 = 0x4000;
 pub const LIGHT_TEXTURE_TILE: u16 = 0x2000;
 pub const LIGHT_DEPTH_SHIFT: u16 = 1;
@@ -46,9 +48,12 @@ pub const TRIANGLE_ALPHA: u16 = 0x8000;
 const TILED_SPRITE: u16 = 0x1000;
 const SPRITE_PART: u16 = 0x0800;
 const CLIPPED_SPRITE: u16 = 0x0400;
+const PROFILE_LIGHT_AREA: u16 = 1;
+const PROFILE_BLAST_FACE: u16 = 2;
 const REPEATED_SPRITE: u16 = 0x8000; // Sprite draw option in the cutout offset.
 const SPRITE_BIAS_MASK: u16 = 0x07f8; // Signed Q5 bias for a projected card.
 const SPRITE_SMALL_BLAST: u16 = 0x0800;
+pub const SPRITE_ORDINARY_ALPHA: u16 = 0x0800; // Publication only; not retained as a draw option.
 pub const SPRITE_CLIP: u16 = 0x8000;
 pub const SPRITE_VIEW_EDGE: u16 = 0x4000;
 pub const SPRITE_NATIVE_BLAST: u16 = 0x2000;
@@ -59,15 +64,20 @@ const EFFECT_FLAGS: u16 = LIGHT_PART | LIVE_TINT | LIGHT_TEXTURE_TILE
 pub const NO_SPRITE_TILE: u16 = 65535;
 pub const BOOST_GLOW_FIRST_TILE_PAIR: u16 = 512;
 const SHIELD_FOLD_COVERAGE: u16 = 3600;
+const TILED_LIGHT_AREA: fix32 = fix!(0.1706666666666667);
 const SHIELD_FOLD_AREA: fix32 = fix!(0.0375); // 900 of 400 × 240 pixels.
 // Logical shield faces share the alpha order. Only visible faces have a draw row.
-const SHIELD_FACE_FIRST: u16 = 0x3f00;
+const SHIELD_FACE_FIRST: u16 = 0x3e00;
 const SHIELD_FACE_WORDS: u16 = 4;
+const SHIELD_FACE_COUNT: u16 = LIVE_SHIELD_OWNERS * LIVE_SHIELD_SOURCE_FACES;
+const SHIELD_FACES_PER_OWNER: u16 = if LIVE_SHIELD_SOURCE_FACES != 0 { LIVE_SHIELD_SOURCE_FACES } else { 1 };
+const SHIELD_POSE_WORDS: u16 = 15;
 const SHIELD_FOLDED_ALPHA: u16 = 0x8000;
 pub const SHELL_PART: u16 = 0x4000;
 // The source pose already has nine signed Q12 basis words and six Q16
 // translation words. Expand only at the ordinary SDK draw entry point.
 const PART_WORDS: u16 = 23;
+const SPRITE_DRAW_CACHE_ROWS: u16 = 8;
 const PART_POSE: u16 = 6;
 const PART_DEPTH: u16 = 21;
 // These models have no cutout draws. Their unused cutout offset marks
@@ -76,18 +86,53 @@ const PROFILE_PARACHUTE: u16 = 65535;
 const PROFILE_ROLLS0: u16 = 65534;
 const PROFILE_ROLLS1: u16 = 65533;
 const ALL_PARTS: u16 = 0;
-const FAR_ALPHA: u16 = 1;
-const NEAR_ALPHA: u16 = 2;
-const SHELL_COLOR: u16 = 3;
+// Eight racing owners and the finish driver's handoff slot.
+const SHELL_WORDS: u16 = 4;
+const SHELL_CAPACITY: u16 = 9;
+
+// One frame owns the consecutive dim/medium linked GLOW rows. Keep the
+// original catalog bounds while bypassing general phase dispatch for trails.
+pub struct TrailRows {
+    rows: Buf<u16, 16>,
+    status: u16,
+    radius: fix32,
+    far: fix32,
+}
+
+impl TrailRows {
+    pub fn new() -> Self {
+        TrailRows { rows: Buf::new([0; 16]), status: 0, radius: fix32::zero(), far: fix32::zero() }
+    }
+
+    pub fn resolve(&mut self, first: u16) -> bool {
+        if self.status == 0 {
+            self.status = 1;
+            if first == 0 || first >= 8191 || first + 1 >= DYN_MODEL_COUNT { return false; }
+            let rows = self.rows.as_array();
+            if !gpu_window_asset_read(rows, DYN_MODELS.first_sector, first * 8, 16) { halt(0x7c15); }
+            if rows[3u16] == 0 && rows[4u16] == 0 && rows[5u16] == 1
+                && rows[11u16] == 0 && rows[12u16] == 0 && rows[13u16] == 1
+                && rows[6u16] == rows[14u16] && rows[7u16] == rows[15u16]
+            {
+                let radius = rows[6u16];
+                let distance = rows[7u16];
+                self.radius = fix32::from_words(radius << 8, ((radius as i16) >> 8) as u16);
+                self.far = fix32::from_words(distance << 8, ((distance as i16) >> 8) as u16) + self.radius;
+                self.status = 2;
+            }
+        }
+        self.status == 2
+    }
+}
 
 pub struct Models {
     mesh: Mesh,
     parts: Ptr,
-    shield_faces: Ptr,
     next_live: u16,
     live_overflow: u16,
     materials: Ptr,
     model_cache: Ptr,
+    sprite_draw_rows: Ptr,
     // Each phase stores its count followed by part offsets with the half-color bit.
     phase_parts: Ptr,
     transform: Transform,
@@ -98,8 +143,12 @@ pub struct Models {
     effects: Effects,
     pickup: pickup_mesh::Batch,
     shell_color: RenderState,
-    shell_depth: fix32,
-    shell_active: bool,
+    // Far to near: center depth and the owner's contiguous published part range.
+    shells: Ptr,
+    shell_count: u16,
+    next_alpha: u16,
+    profile_work: u16,
+    beam_head: u16,
     live_textures_dirty: bool,
 }
 
@@ -107,6 +156,20 @@ pub struct Models {
 #[inline]
 fn view_dot(axis: &Vec4, position: vec4) -> fix32 {
     fdot(vec4::new(axis.x, axis.y, axis.z, axis.w), position)
+}
+
+// DYN_DRAWS is immutable. Preserve the row across depth-sorted draws
+// and frames while the World and tint are supplied by each instance.
+fn sprite_draw_row(cache: Ptr, word: u16) -> Array<u16> {
+    let key = ((word >> 1) ^ (word >> 5)) & (SPRITE_DRAW_CACHE_ROWS - 1);
+    let mut row = unsafe { cache.add((key * 6) as i16).as_u16_array() };
+    if word == 65535 || row[5u16] != word {
+        if !gpu_window_asset_read(row, DYN_DRAWS.first_sector, word, 5) {
+            halt(0x7c15);
+        }
+        row[5u16] = word;
+    }
+    row
 }
 
 impl Models {
@@ -129,7 +192,10 @@ impl Models {
             init_live_materials(unsafe { materials.as_array::<UnlitMaterial>() });
         }
         if LIVE_PICKUP_STYLE_COUNT != 0
-            && LIVE_ALPHA_WORDS < 1 + DYN_INSTANCES + LIVE_SHIELD_SOURCE_FACES + LIVE_PROJECTED_LIGHT_FACES
+            && (LIVE_ALPHA_WORDS < 1 + DYN_INSTANCES + SHIELD_FACE_COUNT + LIVE_PROJECTED_LIGHT_FACES
+                || LIVE_ALPHA_WORDS > 768
+                || SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + LIVE_SHIELD_OWNERS * SHIELD_POSE_WORDS
+                    > pickup_mesh::SHIELD_ORDER_WORDS)
         {
             halt(0x7c1b);
         }
@@ -151,10 +217,8 @@ impl Models {
             phase_parts: if LIVE_PICKUP_STYLE_COUNT != 0 {
                 malloc(2 * (DYN_INSTANCES + 1))
             } else {
-                malloc(3 * (DYN_INSTANCES + 1) + LIVE_SHIELD_SOURCE_FACES)
+                malloc(3 * (DYN_INSTANCES + 1))
             },
-            shield_faces: if LIVE_SHIELD_SOURCE_FACES == 0 { Ptr::from_addr(0) }
-                else { malloc(LIVE_SHIELD_SOURCE_FACES * SHIELD_FACE_WORDS) },
             effects: Effects::new(),
             pickup: pickup_mesh::Batch::new(),
             transform,
@@ -172,9 +236,26 @@ impl Models {
                     .with_filter(TextureFilter::Bilinear),
             ),
             shell_color,
-            shell_depth: fix32::zero(),
-            shell_active: false,
+            shells: if LIVE_MATERIALS != 0 {
+                malloc(SHELL_CAPACITY * SHELL_WORDS)
+            } else {
+                Ptr::from_addr(0)
+            },
+            shell_count: 0,
+            next_alpha: 1,
+            profile_work: 0,
+            beam_head: 0,
             live_textures_dirty: false,
+            sprite_draw_rows: {
+                let ptr = malloc(SPRITE_DRAW_CACHE_ROWS * 6);
+                let mut cache = unsafe { ptr.as_u16_array() };
+                let mut row = 0u16;
+                while row < SPRITE_DRAW_CACHE_ROWS {
+                    cache[row * 6 + 5] = 65535;
+                    row += 1;
+                }
+                ptr
+            },
         }
     }
 
@@ -248,7 +329,7 @@ impl Models {
     #[inline]
     fn alpha_parts(&self) -> Array<u16> {
         if LIVE_PICKUP_STYLE_COUNT != 0 {
-            return live_alpha_parts();
+            return pickup_mesh::ordered_parts();
         }
         let first = self.phase_parts.add((2 * (DYN_INSTANCES + 1)) as i16);
         unsafe { first.as_u16_array() }
@@ -260,97 +341,123 @@ impl Models {
         self.next_live = 0;
         self.live_overflow = 0;
         self.pickup.clear();
-        self.shell_active = false;
+        self.shell_count = 0;
+        self.next_alpha = 1;
+        self.profile_work = 0;
+        self.beam_head = 0;
         visible[0u16] = 0;
         visible[stride] = 0;
+        let saved = pickup_mesh::bind_order();
         let mut alpha = self.alpha_parts();
         alpha[0u16] = 0;
+        pickup_mesh::restore(saved);
+    }
+
+    #[inline]
+    fn append_alpha(&self, part: u16) {
+        let saved = pickup_mesh::bind_order();
+        self.append_bound_alpha(part);
+        pickup_mesh::restore(saved);
+    }
+
+    #[inline]
+    fn append_bound_alpha(&self, part: u16) {
+        let mut parts = self.alpha_parts();
+        let next = parts[0u16] + 1;
+        parts[next] = part;
+        parts[0u16] = next;
     }
 
     fn publish_position(&mut self, token: u16, point: vec3, item: u16, view: &Mat3x4, flags: u16) -> u16 {
-        let mut records = unsafe { self.parts.as_u16_array() };
-        let mut visible = unsafe { self.phase_parts.as_u16_array() };
-        let stride = DYN_INSTANCES + 1;
+        if token == 65535 {
+            return 65535;
+        }
         let cache = self.model_cache;
-        let at = item * PART_WORDS;
-        if token != 65535 {
-            let id = token & 16383;
-            if id >= DYN_MODEL_COUNT {
-                halt(0x7c11);
+        let id = token & 16383;
+        if id >= DYN_MODEL_COUNT {
+            halt(0x7c11);
+        }
+        let key = (id ^ (id >> MODEL_CACHE_FOLD_SHIFT)) & MODEL_CACHE_MASK;
+        let model = unsafe { cache.add((key * 8) as i16).as_u16_array() };
+        let mut tags = unsafe { cache.add((MODEL_CACHE_ROWS * 8) as i16).as_u16_array() };
+        if tags[key] != id {
+            if DYN_MODEL_COUNT <= 8192 {
+                if !gpu_window_asset_read(model, DYN_MODELS.first_sector, id * 8, 8) {
+                    halt(0x7c15);
+                }
+            } else {
+                let sector = DYN_MODELS.first_sector + (id >> 3);
+                let offset = (id & 7) * 8;
+                if !gpu_window_asset_read(model, sector, offset, 8) {
+                    halt(0x7c15);
+                }
             }
-            let key = (id ^ (id >> MODEL_CACHE_FOLD_SHIFT)) & MODEL_CACHE_MASK;
-            let model = unsafe { cache.add((key * 8) as i16).as_u16_array() };
-            let mut tags = unsafe { cache.add((MODEL_CACHE_ROWS * 8) as i16).as_u16_array() };
-            if tags[key] != id {
-                if DYN_MODEL_COUNT <= 8192 {
-                    if !gpu_window_asset_read(model, DYN_MODELS.first_sector, id * 8, 8) {
-                        halt(0x7c15);
-                    }
-                } else {
-                    let sector = DYN_MODELS.first_sector + (id >> 3);
-                    let offset = (id & 7) * 8;
-                    if !gpu_window_asset_read(model, sector, offset, 8) {
-                        halt(0x7c15);
-                    }
-                }
-                tags[key] = id;
+            tags[key] = id;
+        }
+        let radius_q8 = model[6u16];
+        let distance_q8 = model[7u16];
+        let radius = fix32::from_words(radius_q8 << 8, ((radius_q8 as i16) >> 8) as u16);
+        let distance = if flags & VEHICLE_RANGE != 0 {
+            fix32::from_words(MAP_FAR_LOW, MAP_FAR_HIGH)
+        } else {
+            fix32::from_words(distance_q8 << 8, ((distance_q8 as i16) >> 8) as u16)
+        };
+        // Translation adds an exact Q16 multiple before the FDOT narrows.
+        let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
+        let z = -fdot(vec3::load_words(axes, 16), point) - view.row2.w;
+        if z > -radius
+            && z < distance + radius
+            && (fdot(vec3::load_words(axes, 0), point) + view.row0.w).abs() < z * fix!(0.8) + radius
+            && (fdot(vec3::load_words(axes, 8), point) + view.row1.w).abs() < z * fix!(0.5) + radius
+        {
+            let needed = 1 + (flags & 1);
+            if item + needed > DYN_INSTANCES {
+                self.live_overflow += needed;
+                return 65535;
             }
-            let radius_q8 = model[6u16];
-            let distance_q8 = model[7u16];
-            let radius = fix32::from_words(radius_q8 << 8, ((radius_q8 as i16) >> 8) as u16);
-            let distance = fix32::from_words(distance_q8 << 8, ((distance_q8 as i16) >> 8) as u16);
-            let position = vec4::new(point.x(), point.y(), point.z(), fix32::one());
-            let z = -view_dot(&view.row2, position);
-            if z > -radius
-                && z < distance + radius
-                && view_dot(&view.row0, position).abs() < z * fix!(0.8) + radius
-                && view_dot(&view.row1, position).abs() < z * fix!(0.5) + radius
-            {
-                let needed = 1 + (flags & 1);
-                if item + needed > DYN_INSTANCES {
-                    self.live_overflow += needed;
-                    return 65535;
-                }
-                records[at] = model[0u16];
-                records[at + 1] = if LIVE_PROFILE_FACES != 0 && id == LIVE_PROFILE_MODEL {
-                    PROFILE_PARACHUTE
-                } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS0 {
-                    PROFILE_ROLLS0
-                } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS1 {
-                    PROFILE_ROLLS1
-                } else {
-                    model[1u16]
-                };
-                records[at + 2] = model[2u16];
-                let opaque = model[3u16];
-                let cutout = model[4u16];
-                let alpha = model[5u16];
-                records[at + 3] = opaque;
-                records[at + 4] = cutout;
-                records[at + 5] = alpha | (flags & LIGHT_PART);
-                let mut part = at | (token & 0x8000);
-                if self.shell_active {
-                    part |= token & SHELL_PART;
-                }
-                if opaque != 0 {
-                    let n = visible[0u16] + 1;
-                    visible[n] = part;
-                    visible[0u16] = n;
-                }
-                if cutout != 0 {
-                    let n = visible[stride] + 1;
-                    visible[stride + n] = part;
-                    visible[stride] = n;
-                }
-                if alpha != 0 {
-                    let mut parts = self.alpha_parts();
-                    let n = parts[0u16] + 1;
-                    parts[n] = part;
-                    parts[0u16] = n;
-                }
-                fix32::store_words(records, at + PART_DEPTH, z);
-                return at + PART_POSE;
+            let mut records = unsafe { self.parts.as_u16_array() };
+            let mut visible = unsafe { self.phase_parts.as_u16_array() };
+            let at = item * PART_WORDS;
+            records[at] = model[0u16];
+            records[at + 1] = if LIVE_PROFILE_FACES != 0 && id == LIVE_PROFILE_MODEL {
+                PROFILE_PARACHUTE
+            } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS0 {
+                PROFILE_ROLLS0
+            } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS1 {
+                PROFILE_ROLLS1
+            } else {
+                model[1u16]
+            };
+            records[at + 2] = model[2u16];
+            let opaque = model[3u16];
+            let cutout = model[4u16];
+            let alpha = model[5u16];
+            records[at + 3] = opaque;
+            records[at + 4] = cutout;
+            records[at + 5] = alpha | (flags & LIGHT_PART);
+            let mut part = at | (token & 0x8000);
+            if flags & VEHICLE_RANGE != 0 {
+                part |= token & SHELL_PART;
             }
+            if opaque != 0 {
+                let n = visible[0u16] + 1;
+                visible[n] = part;
+                visible[0u16] = n;
+            }
+            if cutout != 0 {
+                let n = visible[DYN_INSTANCES + 1] + 1;
+                visible[DYN_INSTANCES + 1 + n] = part;
+                visible[DYN_INSTANCES + 1] = n;
+            }
+            if flags & LATE_BEAM != 0 {
+                // The packed beam has only alpha draws, so its unused cutout offset can link the late pass.
+                records[at + 1] = self.beam_head;
+                self.beam_head = at + 1;
+            } else if alpha != 0 {
+                self.append_alpha(part);
+            }
+            fix32::store_words(records, at + PART_DEPTH, z);
+            return at + PART_POSE;
         }
         65535
     }
@@ -385,53 +492,165 @@ impl Models {
         }
     }
 
+    pub fn publish_light_model(&mut self, rows: Array<u16>, view: &Mat3x4) {
+        if self.publish(rows, self.next_live, view, LIGHT_PART) {
+            self.next_live += 1;
+        }
+    }
+
     pub fn publish_live_columns(&mut self, source: Array<u16>, basis: u16, translation: u16,
                                 token: u16, view: &Mat3x4) {
-        let point = live_pose::part_position(source, translation);
+        self.publish_live_columns_at(source, basis, live_pose::part_position(source, translation), token, view);
+    }
+
+    #[inline]
+    pub fn publish_live_columns_at(&mut self, source: Array<u16>, basis: u16, point: vec3,
+                                   token: u16, view: &Mat3x4) {
         let pose = self.publish_position(token, point, self.next_live, view, 0);
+        self.finish_columns(source, basis, point, pose);
+    }
+
+    pub fn publish_ufo_beam(&mut self, source: Array<u16>, basis: u16, view: &Mat3x4) {
+        let point = live_pose::part_position(source, 2);
+        let pose = self.publish_position(LIVE_UFO_BEAM, point, self.next_live, view, LATE_BEAM);
+        self.finish_columns(source, basis, point, pose);
+    }
+
+    pub fn publish_vehicle_part(&mut self, source: Array<u16>, token: u16, view: &Mat3x4) {
+        let point = live_pose::part_position(source, 18);
+        let pose = self.publish_position(token, point, self.next_live, view, VEHICLE_RANGE);
+        self.finish_columns(source, 0, point, pose);
+    }
+
+    #[inline]
+    fn finish_columns(&mut self, source: Array<u16>, basis: u16, point: vec3, pose: u16) {
         if pose != 65535 {
             let mut records = unsafe { self.parts.as_u16_array() };
-            let mut i = 0u16;
-            while i < 9 {
-                records[pose + i] = source[basis + i * 2];
-                i += 1;
-            }
+            // Source columns are widened Q12; the published pose keeps their low words.
+            records[pose] = source[basis];
+            records[pose + 1] = source[basis + 2];
+            records[pose + 2] = source[basis + 4];
+            records[pose + 3] = source[basis + 6];
+            records[pose + 4] = source[basis + 8];
+            records[pose + 5] = source[basis + 10];
+            records[pose + 6] = source[basis + 12];
+            records[pose + 7] = source[basis + 14];
+            records[pose + 8] = source[basis + 16];
             vec3::store_words(records, pose + 9, point);
             self.next_live += 1;
         }
     }
 
-    pub fn set_shell_center(&mut self, center: vec3, view: &Mat3x4) {
-        let p = vec4::new(center.x(), center.y(), center.z(), fix32::one());
-        let v = view.row2;
-        self.shell_depth = -fdot(vec4::new(v.x, v.y, v.z, v.w), p);
-        self.shell_active = true;
+    pub fn part_count(&self) -> u16 {
+        self.next_live
     }
 
-    pub fn publish_shield_face(
-        &mut self, rows: Array<u16>, view: &Mat3x4, depth: fix32, cover: u16, face: u16,
-    ) {
+    pub fn add_vehicle_shell(&mut self, first: u16, center: vec3, view: &Mat3x4) {
+        if first == self.next_live {
+            return;
+        }
+        if self.shell_count >= SHELL_CAPACITY {
+            halt(0x7c11);
+        }
+        let p = vec4::new(center.x(), center.y(), center.z(), fix32::one());
+        let depth = -view_dot(&view.row2, p);
+        let mut rows = unsafe { self.shells.as_u16_array() };
+        let mut at = self.shell_count * SHELL_WORDS;
+        while at != 0 {
+            let prev = at - SHELL_WORDS;
+            if fix32::load_words(rows, prev) >= depth {
+                break;
+            }
+            rows[at] = rows[prev];
+            rows[at + 1] = rows[prev + 1];
+            rows[at + 2] = rows[prev + 2];
+            rows[at + 3] = rows[prev + 3];
+            at = prev;
+        }
+        fix32::store_words(rows, at, depth);
+        rows[at + 2] = first * PART_WORDS;
+        rows[at + 3] = self.next_live * PART_WORDS;
+        self.shell_count += 1;
+    }
+
+    pub fn publish_shield(&mut self, owner: u16, rows: Array<u16>, faces: Array<u16>) {
+        let saved = pickup_mesh::bind_order();
+        let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
+        let mut shield = pickup_mesh::shield_order();
+        vec3::store_words(shield, pose, vec3::load_words(rows, 1));
+        vec3::store_words(shield, pose + 6, vec3::load_words(rows, 7));
+        fix32::store_words(shield, pose + 12, fix32::load_words(rows, 13));
+        shield[pose + 14] = rows[15u16];
+
         let mut visible = self.alpha_parts();
         let next = visible[0u16] + 1;
-        let mut part = 65535u16;
-        if rows[0u16] != 65535 && self.publish(rows, self.next_live, view, LIGHT_PART) {
-            part = visible[next];
-            let records = unsafe { self.parts.as_u16_array() };
-            fix32::store_words(records, (part & 0x3fff) + PART_DEPTH, depth);
-            self.next_live += 1;
+        let first = owner * LIVE_SHIELD_SOURCE_FACES;
+        let mut face = 0u16;
+        while face < LIVE_SHIELD_SOURCE_FACES {
+            let data = vec2::load_words(faces, face * SHIELD_FACE_WORDS);
+            vec2::store_words(shield, (first + face) * SHIELD_FACE_WORDS, data);
+            visible[next + face] = SHIELD_FACE_FIRST + first + face;
+            face += 1;
         }
-        let mut shield = unsafe { self.shield_faces.as_u16_array() };
-        let at = face * SHIELD_FACE_WORDS;
-        fix32::store_words(shield, at, depth);
-        shield[at + 2] = cover;
-        shield[at + 3] = part;
-        visible[next] = SHIELD_FACE_FIRST + face;
-        visible[0u16] = next;
+        visible[0u16] += face;
+        self.profile_work |= PROFILE_LIGHT_AREA;
+        pickup_mesh::restore(saved);
+    }
+
+    pub fn trail_start(&self) -> u16 { self.next_live }
+
+    pub fn trail_pose(&mut self, table: &TrailRows, shade: u16, center: vec3, view: &Mat3x4) -> Ptr {
+        let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
+        let z = -fdot(vec3::load_words(axes, 16), center) - view.row2.w;
+        let radius = table.radius;
+        if !(z > -radius && z < table.far
+            && (fdot(vec3::load_words(axes, 0), center) + view.row0.w).abs() < z * fix!(0.8) + radius
+            && (fdot(vec3::load_words(axes, 8), center) + view.row1.w).abs() < z * fix!(0.5) + radius) {
+            return Ptr::from_addr(0);
+        }
+        if self.next_live >= DYN_INSTANCES {
+            self.live_overflow += 1;
+            return Ptr::from_addr(0);
+        }
+        let mut records = unsafe { self.parts.as_u16_array() };
+        let at = self.next_live * PART_WORDS;
+        let offset = shade * 8;
+        let rows = table.rows.as_array();
+        records[at] = rows[offset];
+        records[at + 1] = 0;
+        records[at + 2] = rows[offset + 2];
+        records[at + 3] = 0;
+        records[at + 4] = 0;
+        let clip = if z < render_settings::EFFECT_NEAR_DEPTH { CLIPPED_SPRITE } else { 0 };
+        records[at + 5] = 1 | LIGHT_PART | SPRITE_PART | clip;
+        fix32::store_words(records, at + PART_DEPTH, z);
+        vec3::store_words(records, at + PART_POSE + 9, center);
+        self.next_live += 1;
+        self.parts.add((at + PART_POSE) as i16)
+    }
+
+    pub fn finish_trails(&self, first: u16) {
+        if first == self.next_live { return; }
+        // The source projectile lives in DSEG3, as does the alpha list.
+        // Append consecutive reserved offsets before any fallback publishes.
+        let saved = pickup_mesh::bind_order();
+        let mut parts = self.alpha_parts();
+        let mut next = parts[0u16] + 1;
+        let mut at = first * PART_WORDS;
+        let tail = self.next_live * PART_WORDS;
+        while at < tail {
+            parts[next] = at;
+            next += 1;
+            at += PART_WORDS;
+        }
+        parts[0u16] = next - 1;
+        pickup_mesh::restore(saved);
     }
 
     // Local cards with the model's own texture need only two World columns.
-    pub fn flat_sprite_pose(&mut self, token: u16, center: vec3, view: &Mat3x4) -> Ptr {
-        let pose = self.publish_position(token, center, self.next_live, view, LIGHT_PART);
+    pub fn flat_sprite_pose(&mut self, token: u16, center: vec3, view: &Mat3x4, light: bool) -> Ptr {
+        let flags = if light { LIGHT_PART } else { 0 };
+        let pose = self.publish_position(token, center, self.next_live, view, flags);
         if pose == 65535 { return Ptr::from_addr(0); }
         let mut records = unsafe { self.parts.as_u16_array() };
         let at = pose - PART_POSE;
@@ -445,6 +664,25 @@ impl Models {
         self.parts.add(pose as i16)
     }
 
+    pub fn flat_tinted_sprite_pose(
+        &mut self, token: u16, center: vec3, view: &Mat3x4, light: bool, tint: fix32,
+    ) -> Ptr {
+        let position = self.flat_sprite_pose(token, center, view, light);
+        if position.addr() != 0 {
+            let at = position.addr() - self.parts.addr() - PART_POSE;
+            self.store_sprite_tint(at, tint);
+        }
+        position
+    }
+
+    fn store_sprite_tint(&self, part: u16, tint: fix32) {
+        let mut records = unsafe { self.parts.as_u16_array() };
+        // Alpha-only cards have no opaque offset or cutout count.
+        records[part] = tint.lo_bits();
+        records[part + 4] = tint.hi_bits();
+        records[part + 5] |= LIVE_TINT;
+    }
+
     // The caller finishes the returned pose before reserving another draw.
     pub fn reserve_sprite(&mut self, token: u16, center: vec3, view: &Mat3x4) -> u16 {
         self.publish_position(token, center, self.next_live, view, LIGHT_PART)
@@ -454,6 +692,19 @@ impl Models {
         &mut self, pose: u16, rows: Array<u16>, correction: fix32, texture_pair: u16, face: u16,
     ) {
         self.store_sampled_pose(pose, rows);
+        let tail = if face & SPRITE_WIDE_POSE != 0 { rows[16u16] } else { 0 };
+        self.finish_sprite_pose(pose, correction, texture_pair, face, tail);
+    }
+
+    // A successful reserve returns the start of the 15-word pose.
+    #[inline]
+    pub fn sprite_pose_ptr(&self, pose: u16) -> Ptr {
+        self.parts.add(pose as i16)
+    }
+
+    pub fn finish_sprite_pose(
+        &mut self, pose: u16, correction: fix32, texture_pair: u16, face: u16, tail: u16,
+    ) {
         let mut records = unsafe { self.parts.as_u16_array() };
         let at = pose - PART_POSE;
         if correction != fix32::zero() {
@@ -465,13 +716,17 @@ impl Models {
         records[at + 1] = face & (3 | SPRITE_LOCAL_CARD | SPRITE_BIAS_MASK | SPRITE_VIEW_EDGE | SPRITE_NATIVE_BLAST | SPRITE_WIDE_POSE);
         if face & SPRITE_WIDE_POSE != 0 {
             // Projected billboards have no opaque phase.
-            records[at + 3] = rows[16u16];
+            records[at + 3] = tail;
+        }
+        if face & (SPRITE_VIEW_EDGE | SPRITE_NATIVE_BLAST) != 0 && face & SPRITE_CLIP == 0 {
+            self.profile_work |= PROFILE_BLAST_FACE;
         }
         if face & SPRITE_CLIP != 0 {
             records[at + 5] |= CLIPPED_SPRITE;
         }
         if texture_pair != NO_SPRITE_TILE {
             records[at + 5] |= TILED_SPRITE;
+            self.profile_work |= PROFILE_LIGHT_AREA;
             records[at] = texture_pair;
         }
         self.next_live += 1;
@@ -483,9 +738,22 @@ impl Models {
     ) {
         let token = rows[0u16];
         if token == 65535 { return; }
-        let pose = self.reserve_sprite(token, vec3::load_words(rows, 10), view);
+        let flags = if face & SPRITE_ORDINARY_ALPHA == 0 { LIGHT_PART } else { 0 };
+        let pose = self.publish_position(token, vec3::load_words(rows, 10), self.next_live, view, flags);
         if pose != 65535 {
             self.finish_sprite(pose, rows, correction, texture_pair, face);
+        }
+    }
+
+    pub fn publish_tinted_sprite(
+        &mut self, rows: Array<u16>, view: &Mat3x4, correction: fix32, face: u16, tint: fix32,
+    ) {
+        let flags = if face & SPRITE_ORDINARY_ALPHA == 0 { LIGHT_PART } else { 0 };
+        let center = vec3::load_words(rows, 10);
+        let pose = self.publish_position(rows[0u16], center, self.next_live, view, flags);
+        if pose != 65535 {
+            self.finish_sprite(pose, rows, correction, NO_SPRITE_TILE, face);
+            self.store_sprite_tint(pose - PART_POSE, tint);
         }
     }
 
@@ -503,11 +771,10 @@ impl Models {
             if self.pickup.sources + 1 + (flags & 1) > LIVE_PROJECTED_LIGHT_FACES {
                 halt(0x7c1b);
             }
-            let part = self.pickup.publish(rows, paint.lo_bits(), depth, fraction);
-            let mut visible = self.alpha_parts();
-            let next = visible[0u16] + 1;
-            visible[next] = part;
-            visible[0u16] = next;
+            let saved = pickup_mesh::bind_order();
+            let part = self.pickup.publish_bound(rows, paint.lo_bits(), depth, fraction);
+            self.append_bound_alpha(part);
+            pickup_mesh::restore(saved);
             return true;
         }
         let light = if flags & TRIANGLE_ALPHA == 0 { LIGHT_PART } else { 0 };
@@ -531,6 +798,16 @@ impl Models {
         true
     }
 
+    pub fn publish_clipped_band(&mut self, points: Array<u16>, metadata: Array<u16>) {
+        if self.pickup.sources + pickup_mesh::BAND_FACE_COUNT > LIVE_PROJECTED_LIGHT_FACES {
+            halt(0x7c1b);
+        }
+        let saved = pickup_mesh::bind_order();
+        let alpha = self.alpha_parts();
+        self.pickup.publish_clipped_band_bound(points, metadata, alpha);
+        pickup_mesh::restore(saved);
+    }
+
     pub fn live_overflow(&self) -> u16 {
         self.live_overflow
     }
@@ -549,17 +826,38 @@ impl Models {
                 let part = parts[item];
                 let at = part & 0x3fff;
                 let depth = fix32::load_words(records, at + PART_DEPTH);
-                let mut slot = item;
-                while slot > 1 {
-                    let previous = parts[slot - 1];
-                    let from = previous & 0x3fff;
+                let last = parts[item - 1] & 0x3fff;
+                let last_depth = fix32::load_words(records, last + PART_DEPTH);
+                if last_depth > depth {
+                    item += 1;
+                    continue;
+                }
+                let fraction = view_depth_tail(records, at, forward);
+                if last_depth == depth && view_depth_tail(records, last, forward) <= fraction {
+                    item += 1;
+                    continue;
+                }
+                // Locate the stable insertion boundary before moving IDs.
+                let mut first = 1u16;
+                let mut end = item - 1;
+                while first < end {
+                    let mid = (first + end) >> 1;
+                    let from = parts[mid] & 0x3fff;
                     let other = fix32::load_words(records, from + PART_DEPTH);
-                    if other > depth || (other == depth
-                        && view_depth_tail(records, from, forward) <= view_depth_tail(records, at, forward))
-                    {
-                        break;
+                    if other > depth || (other == depth && view_depth_tail(records, from, forward) <= fraction) {
+                        first = mid + 1;
+                    } else {
+                        end = mid;
                     }
-                    parts[slot] = previous;
+                }
+                let mut slot = item;
+                while slot - first >= 8 {
+                    slot -= 8;
+                    let ids = vec4::load_words(parts, slot);
+                    vec4::store_words(parts, slot + 1, ids);
+                }
+                while slot > first {
+                    parts[slot] = parts[slot - 1];
                     slot -= 1;
                 }
                 parts[slot] = part;
@@ -570,12 +868,12 @@ impl Models {
     }
 
     pub fn sort_live_alpha(&self, view: &Mat3x4) {
-        let saved = read_dseg_page(3);
+        let saved = pickup_mesh::bind_order();
         if self.pickup.sources != 0 || (LIVE_PICKUP_STYLE_COUNT != 0 && FX_ENABLED == 0) {
             self.pickup.begin(view);
         }
         let records = unsafe { self.parts.as_u16_array() };
-        let shield = unsafe { self.shield_faces.as_u16_array() };
+        let shield = pickup_mesh::shield_order();
         let visible = self.alpha_parts();
         let count = visible[0u16];
         let scratch = map_stage::groups_scratch();
@@ -584,8 +882,44 @@ impl Models {
         } else if count > 1 {
             sort_alpha_parts(records, shield, visible, count);
         }
-        assign_sprite_profiles(records, shield, visible, count, view);
+        if self.profile_work != 0 {
+            assign_sprite_profiles(records, shield, visible, count, view, self.profile_work);
+        }
         pickup_mesh::restore(saved);
+    }
+
+    fn record_beams(&mut self, pass: &mut Pass, camera: CameraPtr) {
+        if self.beam_head == 0 {
+            return;
+        }
+        pass.set_camera(camera);
+        pass.set_state(self.alpha.ptr());
+        let records = unsafe { self.parts.as_u16_array() };
+        let materials = unsafe { self.materials.as_array::<UnlitMaterial>() };
+        let world: Buf<u16, 24> = Buf::new([0; 24]);
+        let position = world.as_array();
+        let mut next = self.beam_head;
+        while next != 0 {
+            let at = next - 1;
+            expand_world(position, records, at + PART_POSE);
+            let world = self.transform.ptr();
+            world.set_unlit_world(position);
+            let mesh = self.mesh.ptr();
+            let mut word = records[at + 2];
+            let mut remaining = records[at + 5];
+            while remaining != 0 {
+                let count = if remaining > 8 { 8 } else { remaining };
+                let batch = UnlitAssetDraws {
+                    asset: DYN_DRAWS, word, count, half_color: false,
+                };
+                unsafe {
+                    pass.draw_unlit_asset_batch(world, mesh, materials, &batch);
+                }
+                remaining -= count;
+                word += count * 5;
+            }
+            next = records[at + 1];
+        }
     }
 
     fn record(&mut self, pass: &mut Pass, phase: u16, camera: CameraPtr, effects: MeshPtr, filter: u16) {
@@ -594,7 +928,7 @@ impl Models {
             self.live_textures_dirty = false;
         }
         let records = unsafe { self.parts.as_u16_array() };
-        let shield = unsafe { self.shield_faces.as_u16_array() };
+        let shield = pickup_mesh::shield_order();
         let materials = if LIVE_MATERIALS != 0 {
             unsafe { self.materials.as_array::<UnlitMaterial>() }
         } else {
@@ -614,13 +948,18 @@ impl Models {
         if phase == 2 {
             state = self.alpha.ptr();
         }
-        if filter == SHELL_COLOR {
+        // A nonzero filter selects the next shell boundary in the alpha phase,
+        // or that shell's own parts in the two depth-writer phases.
+        let shell_color = phase != 2 && filter != ALL_PARTS;
+        if shell_color {
             state = self.shell_color.ptr();
         }
         pass.set_state(state);
         let mut light_state = false;
         let phase_start = self.phase_parts.add((phase * (DYN_INSTANCES + 1)) as i16);
+        let saved = read_dseg_page(3);
         let visible = if phase == 2 {
+            pickup_mesh::bind_order();
             self.alpha_parts()
         } else {
             unsafe { phase_start.as_u16_array() }
@@ -628,15 +967,26 @@ impl Models {
         let count_visible = visible[0u16];
         let raw_world: Buf<u16, 24> = Buf::new([0; 24]);
         let position = raw_world.as_array();
-        let shell_filter = if filter == SHELL_COLOR { SHELL_PART } else { 0 };
-        let mut instance: u16 = 1;
+        let mut shell_first = 0u16;
+        let mut shell_end = 0u16;
+        let mut alpha_min = fix!(-32768);
+        if filter != ALL_PARTS {
+            let shell = unsafe { self.shells.as_u16_array() };
+            let at = (filter - 1) * SHELL_WORDS;
+            if shell_color {
+                shell_first = shell[at + 2];
+                shell_end = shell[at + 3];
+            } else {
+                alpha_min = fix32::load_words(shell, at);
+            }
+        }
+        let mut instance = if phase == 2 { self.next_alpha } else { 1 };
         while instance <= count_visible {
             let mut part = visible[instance];
             if phase == 2 && pickup_face(part) {
                 let z = pickup_mesh::depth(part);
-                if !alpha_in_shell_pass(filter, z, self.shell_depth) {
-                    instance += 1;
-                    continue;
+                if z < alpha_min {
+                    break;
                 }
                 if self.effects.record_until(pass, z, effects) || !light_state {
                     pass.set_state(self.light.ptr());
@@ -653,7 +1003,7 @@ impl Models {
                         }
                         part = visible[instance];
                         if !pickup_face(part)
-                            || !alpha_in_shell_pass(filter, pickup_mesh::depth(part), self.shell_depth)
+                            || pickup_mesh::depth(part) < alpha_min
                             || pickup_mesh::atlas(part) != atlas
                         {
                             break;
@@ -668,18 +1018,40 @@ impl Models {
                 }
                 continue;
             }
-            let mut folded_shield = false;
             if phase == 2 && part & 0x3fff >= SHIELD_FACE_FIRST {
-                let face = (part - SHIELD_FACE_FIRST) * SHIELD_FACE_WORDS;
-                part = shield[face + 3];
-                if part == 65535 {
+                let logical_face = part - SHIELD_FACE_FIRST;
+                let face = logical_face * SHIELD_FACE_WORDS;
+                let meshlet = shield[face + 3];
+                let z = fix32::load_words(shield, face);
+                if z < alpha_min {
+                    break;
+                }
+                if meshlet != 65535 {
+                    if self.effects.record_until(pass, z, effects) || !light_state {
+                        pass.set_state(self.light.ptr());
+                        light_state = true;
+                    }
+                    let owner = logical_face / SHIELD_FACES_PER_OWNER;
+                    let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
+                    expand_world(position, shield, pose);
+                    let world = self.transform.ptr();
+                    world.set_unlit_world(position);
+                    let folded = shield[face + 2] & SHIELD_FOLDED_ALPHA != 0;
+                    let sector = live_shield_texture_sector(owner, folded);
+                    let mesh = self.mesh.ptr();
+                    let range = mesh.slice(meshlet, 1);
+                    draw_light_texture(pass, world, range, sector, 6);
+                }
+                instance += 1;
+                continue;
+            }
+            let at = part & 0x3fff;
+            if shell_color {
+                if at < shell_first || at >= shell_end {
                     instance += 1;
                     continue;
                 }
-                folded_shield = shield[face + 2] & SHIELD_FOLDED_ALPHA != 0;
-            }
-            let at = part & 0x3fff;
-            if part & SHELL_PART != shell_filter {
+            } else if part & SHELL_PART != 0 {
                 instance += 1;
                 continue;
             }
@@ -693,28 +1065,94 @@ impl Models {
                     continue;
                 }
                 let z = fix32::load_words(records, at + PART_DEPTH);
-                if !alpha_in_shell_pass(filter, z, self.shell_depth) {
-                    instance += 1;
-                    continue;
+                if z < alpha_min {
+                    break;
                 }
                 let light = records[at + 5] & LIGHT_PART != 0;
                 if self.effects.record_until(pass, z, effects) || (light as u16) != (light_state as u16) {
                     pass.set_state(if light { self.light.ptr() } else { state });
                     light_state = light;
                 }
-                if is_tiled_smoke(records, at) && records[at + 1] & SPRITE_LOCAL_CARD != 0 {
+                let options = records[at + 1];
+                let local = options & SPRITE_LOCAL_CARD != 0;
+                let smoke = local && is_smoke_card(records, at) && options & SPRITE_WIDE_POSE != 0;
+                // A repeated fireball keeps the existing grouped recording and its shared grid.
+                let blast = local && records[at + 5] & SPRITE_PART != 0
+                    && options & (SPRITE_NATIVE_BLAST | SPRITE_VIEW_EDGE) != 0
+                    && options & (REPEATED_SPRITE | 3) == 0;
+                if smoke || blast {
                     let pose = at + PART_POSE;
-                    expand_wide_sprite_world(position, records, pose);
-                    let mut axis = 0u16;
-                    while axis < 3 {
-                        fix32::store_words(position, axis * 8 + 6, fix32::load_words(records, pose + 9 + axis * 2));
-                        axis += 1;
+                    if options & SPRITE_WIDE_POSE != 0 {
+                        expand_wide_sprite_world(position, records, pose);
+                        copy_card_center(position, records, pose);
+                    } else {
+                        expand_world(position, records, pose);
+                        expand_sprite_fractions(position, records, pose);
                     }
-                    let card = UnlitAssetDraws {
-                        asset: LIVE_SMOKE_DRAWS, word: records[at] * 5, count: 1, half_color: false,
-                    };
-                    unsafe {
-                        pass.draw_unlit_asset_batch_at_world(&mut self.transform, &self.mesh, materials, &card, position);
+                    if options & SPRITE_SMALL_BLAST != 0 {
+                        let frame = if options & SPRITE_NATIVE_BLAST != 0 {
+                            records[at + 3] >> 12
+                        } else {
+                            records[pose + 8]
+                        };
+                        let world = self.transform.ptr();
+                        world.set_unlit_world(position);
+                        let pages = live_blast_pages(frame);
+                        let range_count = if pages & 15 != 0 && pages >> 4 != 0 && pages & 15 != pages >> 4 { 2 } else { 1 };
+                        let mesh = self.mesh.ptr();
+                        let range = mesh.slice(live_small_blast_meshlet(frame), range_count);
+                        let material = live_small_blast_material();
+                        pass.draw_unlit_material(world, range, &material, 65535, 65535);
+                    } else if smoke {
+                        let tile = records[at];
+                        let mesh = self.mesh.ptr();
+                        let material = LIVE_SMOKE_MATERIAL_FIRST + (tile >> 7);
+                        let mut more = 0u16;
+                        let scratch = map_stage::groups_scratch();
+                        let following = unsafe { scratch.as_u16_array() };
+                        let mut list = unsafe { scratch.add(7 * 24).as_u16_array() };
+                        if FX_ENABLED == 0 && GROUP_SCRATCH_WORDS >= 7 * 24 + 8 && scratch.addr() != 0 {
+                            while more < 7 && instance + more < count_visible {
+                                let next = visible[instance + more + 1];
+                                let part_at = next & 0x3fff;
+                                if next & SHELL_PART != 0 || !is_smoke_card(records, part_at)
+                                    || records[part_at] >> 7 != tile >> 7
+                                    || records[part_at + 1] & (SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE | SPRITE_SMALL_BLAST)
+                                        != SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE
+                                    || records[part_at + 5] & LIGHT_PART != records[at + 5] & LIGHT_PART
+                                    || fix32::load_words(records, part_at + PART_DEPTH) < alpha_min
+                                { break; }
+                                let pose_at = part_at + PART_POSE;
+                                let dest = unsafe { scratch.add((more * 24) as i16).as_u16_array() };
+                                expand_wide_sprite_world(dest, records, pose_at);
+                                copy_card_center(dest, records, pose_at);
+                                list[more + 1] = LIVE_SMOKE_MESHLET_FIRST + (records[part_at] & 127);
+                                more += 1;
+                            }
+                        }
+                        let first = LIVE_SMOKE_MESHLET_FIRST + (tile & 127);
+                        if more == 0 {
+                            let range = mesh.slice(first, 1);
+                            let tint = UnlitTint { rg: 65535, ba: 65535 };
+                            unsafe {
+                                pass.draw_unlit_material_at_world(
+                                    &mut self.transform, range, &materials[material], &tint, position,
+                                );
+                            }
+                        } else {
+                            list[0u16] = first;
+                            let run = UnlitMeshletPositions {
+                                worlds: UnlitPositions { first: position, following, more },
+                                meshlets: list,
+                            };
+                            unsafe { pass.draw_unlit_material_positions(&mut self.transform, mesh, &materials[material], &run); }
+                            instance += more;
+                        }
+                    } else {
+                        let card = UnlitAssetDraws { asset: DYN_DRAWS, word, count: 1, half_color: false };
+                        unsafe {
+                            pass.draw_unlit_asset_batch_at_world(&mut self.transform, &self.mesh, materials, &card, position);
+                        }
                     }
                     instance += 1;
                     continue;
@@ -722,7 +1160,7 @@ impl Models {
                 if LIVE_PICKUP_STYLE_COUNT != 0 && FX_ENABLED == 0
                     && self.pickup.smoke_room() && billboard_page(records, at) != 0
                 {
-                    let end = self.record_billboard_run(pass, instance, filter);
+                    let end = self.record_billboard_run(pass, instance, alpha_min);
                     if end > instance {
                         instance = end;
                         continue;
@@ -769,7 +1207,7 @@ impl Models {
                     continue;
                 }
             }
-            if filter == SHELL_COLOR {
+            if shell_color {
                 let world = transform.ptr();
                 world.set_unlit_world(position);
                 let mesh = self.mesh.ptr();
@@ -796,21 +1234,6 @@ impl Models {
                 instance += 1;
                 continue;
             }
-            if folded_shield {
-                let data: Buf<u16, 5> = Buf::new([0; 5]);
-                let draw = data.as_array();
-                if count != 1 || !gpu_window_asset_read(draw, DYN_DRAWS.first_sector, word, 5) {
-                    halt(0x7c15);
-                }
-                let world = transform.ptr();
-                world.set_unlit_world(position);
-                let mesh = self.mesh.ptr();
-                let range = mesh.slice(draw[0u16], draw[1u16]);
-                let material = live_shield_folded_material();
-                pass.draw_unlit_material(world, range, &material, draw[3u16], draw[4u16]);
-                instance += 1;
-                continue;
-            }
             let style = records[at + 5] & (LIVE_TINT | LIGHT_TEXTURE_TILE | TILED_SPRITE);
             let sprite_face = sprite_options & 3;
             if phase == 2 && sprite_options & SPRITE_SMALL_BLAST != 0 {
@@ -834,18 +1257,12 @@ impl Models {
                 continue;
             }
             if phase == 2 && (style != 0 || sprite_face != 0) {
-                let data: Buf<u16, 5> = Buf::new([0; 5]);
-                let draw = data.as_array();
-                if !gpu_window_asset_read(draw, DYN_DRAWS.first_sector, word, 5) {
-                    halt(0x7c15);
-                }
+                let draw = sprite_draw_row(self.sprite_draw_rows, word);
                 if sprite_options & SPRITE_WIDE_POSE != 0 {
                     expand_wide_sprite_world(position, records, at + PART_POSE);
                 } else if sprite_face != 0 {
                     expand_sprite_fractions(position, records, at + PART_POSE);
                 }
-                let world = transform.ptr();
-                world.set_unlit_world(position);
                 let mesh = self.mesh.ptr();
                 let first = draw[0u16];
                 let mut start = first;
@@ -855,6 +1272,19 @@ impl Models {
                     length = 1;
                 }
                 let range = mesh.slice(start, length);
+                if style == LIVE_TINT {
+                    let blue = if records[at + 5] & SPRITE_PART != 0 { at + 4 } else { at + 1 };
+                    let tint = UnlitTint { rg: records[at], ba: (draw[4u16] & 0xff00) | records[blue] };
+                    unsafe {
+                        pass.draw_unlit_material_at_world(
+                            transform, range, &materials[draw[2u16]], &tint, position,
+                        );
+                    }
+                    instance += 1;
+                    continue;
+                }
+                let world = transform.ptr();
+                world.set_unlit_world(position);
                 if style == TILED_SPRITE {
                     let sprite = records[at];
                     let sector = live_sprite_tile_base() + sprite * 8;
@@ -872,11 +1302,6 @@ impl Models {
                     }
                 } else if style == LIGHT_TEXTURE_TILE {
                     draw_light_texture(pass, world, range, records[at], records[at + 1]);
-                } else if style == LIVE_TINT {
-                    pass.draw_unlit_material(
-                        world, range, &materials[draw[2u16]],
-                        records[at], (draw[4u16] & 0xff00) | records[at + 1],
-                    );
                 } else {
                     pass.draw_unlit_material(world, range, &materials[draw[2u16]], draw[3u16], draw[4u16]);
                 }
@@ -885,7 +1310,7 @@ impl Models {
             }
             batch.half_color = part & 32768 != 0;
             if phase == 2 && FX_ENABLED == 0 && GROUP_SCRATCH_WORDS >= 7 * 24
-                && !self.shell_active && count == 1 && sprite_options == 0 && instance < count_visible
+                && self.shell_count == 0 && count == 1 && sprite_options == 0 && instance < count_visible
             {
                 let next = visible[instance + 1];
                 let next_at = next & 0x3fff;
@@ -936,9 +1361,13 @@ impl Models {
             }
             instance += 1;
         }
+        if phase == 2 {
+            self.next_alpha = instance;
+        }
+        pickup_mesh::restore(saved);
     }
 
-    fn record_billboard_run(&mut self, pass: &mut Pass, first: u16, filter: u16) -> u16 {
+    fn record_billboard_run(&mut self, pass: &mut Pass, first: u16, alpha_min: fix32) -> u16 {
         let records = unsafe { self.parts.as_u16_array() };
         let visible = self.alpha_parts();
         let count = visible[0u16];
@@ -956,7 +1385,7 @@ impl Models {
                 continue;
             }
             if part & SHELL_PART != 0 || billboard_page(records, at) != page
-                || !alpha_in_shell_pass(filter, fix32::load_words(records, at + PART_DEPTH), self.shell_depth)
+                || fix32::load_words(records, at + PART_DEPTH) < alpha_min
             {
                 break;
             }
@@ -1021,12 +1450,24 @@ fn same_single_alpha_row(
         && (flags & SPRITE_PART == 0 || records[at + 1] == 0)
 }
 
-fn is_tiled_smoke(records: Array<u16>, at: u16) -> bool {
+fn is_smoke_card(records: Array<u16>, at: u16) -> bool {
     at < pickup_mesh::FIRST_FACE
-        && records[at + 5] & (TILED_SPRITE | SPRITE_PART | CLIPPED_SPRITE | LIGHT_PART)
-            == (TILED_SPRITE | SPRITE_PART | LIGHT_PART)
+        && records[at + 5] & (TILED_SPRITE | SPRITE_PART | CLIPPED_SPRITE) == (TILED_SPRITE | SPRITE_PART)
         && records[at] < BOOST_GLOW_FIRST_TILE_PAIR
         && records[at + 1] & 3 == 0
+}
+
+fn is_tiled_smoke(records: Array<u16>, at: u16) -> bool {
+    is_smoke_card(records, at) && records[at + 5] & LIGHT_PART != 0
+}
+
+fn copy_card_center(mut output: Array<u16>, records: Array<u16>, pose: u16) {
+    let mut axis = 0u16;
+    while axis < 3 {
+        let translation = fix32::load_words(records, pose + 9 + axis * 2);
+        fix32::store_words(output, axis * 8 + 6, translation);
+        axis += 1;
+    }
 }
 
 fn billboard_page(records: Array<u16>, at: u16) -> u16 {
@@ -1058,18 +1499,25 @@ fn wide_sprite_column(records: Array<u16>, pose: u16, shift: u16) -> vec3 {
 }
 
 fn expand_world(mut output: Array<u16>, records: Array<u16>, at: u16) {
-    let mut axis = 0u16;
-    while axis < 3 {
-        let mut column = 0u16;
-        while column < 3 {
-            let value = records[at + axis + column * 3];
-            output[axis * 8 + column * 2] = value << 4;
-            output[axis * 8 + column * 2 + 1] = ((value as i16) >> 12) as u16;
-            column += 1;
-        }
-        output[axis * 8 + 6] = records[at + 9 + axis * 2];
-        output[axis * 8 + 7] = records[at + 10 + axis * 2];
-        axis += 1;
+    // Each World row takes one component from each packed Q12 column.
+    let mut row = 0u16;
+    let mut basis = at;
+    let mut translation = at + 9;
+    while row < 24 {
+        let x = records[basis];
+        output[row] = x << 4;
+        output[row + 1] = ((x as i16) >> 12) as u16;
+        let y = records[basis + 3];
+        output[row + 2] = y << 4;
+        output[row + 3] = ((y as i16) >> 12) as u16;
+        let z = records[basis + 6];
+        output[row + 4] = z << 4;
+        output[row + 5] = ((z as i16) >> 12) as u16;
+        output[row + 6] = records[translation];
+        output[row + 7] = records[translation + 1];
+        row += 8;
+        basis += 1;
+        translation += 2;
     }
 }
 
@@ -1106,7 +1554,7 @@ fn expand_wide_sprite_world(mut output: Array<u16>, records: Array<u16>, pose: u
 }
 
 fn draw_light_texture(pass: &mut Pass, world: TransformPtr, range: MeshPtr, sector: u16, size_log2: u16) {
-    let sectors = if size_log2 == 5 { 16 } else { 4 };
+    let sectors = if size_log2 == 6 { 64 } else if size_log2 == 5 { 16 } else { 4 };
     let memory = unsafe { GpuMemory::from_sectors(sector, sectors) };
     let desc = TextureDesc { memory, size_log2, full_mip: false, format: TextureFormat::Rgba4444 };
     let material = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);
@@ -1134,11 +1582,6 @@ fn draw_single_pickup(pass: &mut Pass, transform: &mut Transform, mesh: MeshPtr,
 }
 
 #[inline]
-fn alpha_in_shell_pass(filter: u16, depth: fix32, shell: fix32) -> bool {
-    (filter != FAR_ALPHA || depth >= shell) && (filter != NEAR_ALPHA || depth < shell)
-}
-
-#[inline]
 fn pickup_face(part: u16) -> bool {
     LIVE_PICKUP_STYLE_COUNT != 0 && part >= pickup_mesh::FIRST_FACE && part < SHIELD_FACE_FIRST
 }
@@ -1160,10 +1603,28 @@ fn sort_cached_alpha(records: Array<u16>, shield: Array<u16>, mut visible: Array
         let part = visible[item];
         let at = part & 0x3fff;
         let row = (item - 1) * 4;
-        fix32::store_words(keys, row, alpha_depth(records, shield, part));
-        keys[row + 2] = light_depth_fraction(records, at);
         keys[row + 3] = part;
-        visible[item] = row | ((alpha_flags(records, at) & LIGHT_PART != 0) as u16);
+        if at >= SHIELD_FACE_FIRST {
+            let source = (at - SHIELD_FACE_FIRST) * SHIELD_FACE_WORDS;
+            keys[row] = shield[source];
+            keys[row + 1] = shield[source + 1];
+            keys[row + 2] = 0;
+            visible[item] = row | 1;
+        } else if LIVE_PICKUP_STYLE_COUNT != 0 && at >= pickup_mesh::FIRST_FACE {
+            fix32::store_words(keys, row, pickup_mesh::depth_mapped(at));
+            keys[row + 2] = pickup_mesh::fraction_mapped(at);
+            visible[item] = row | 1;
+        } else {
+            let flags = records[at + 5];
+            keys[row] = records[at + PART_DEPTH];
+            keys[row + 1] = records[at + PART_DEPTH + 1];
+            keys[row + 2] = if flags & (LIGHT_TEXTURE_TILE | LIVE_TINT) != 0 && flags & SPRITE_PART == 0 {
+                records[at + 4]
+            } else {
+                0
+            };
+            visible[item] = row | ((flags & LIGHT_PART != 0) as u16);
+        }
         item += 1;
     }
     let mut gap = 1u16;
@@ -1282,7 +1743,8 @@ fn light_depth_fraction(records: Array<u16>, at: u16) -> u16 {
     if LIVE_PICKUP_STYLE_COUNT != 0 && at >= pickup_mesh::FIRST_FACE {
         return pickup_mesh::fraction_mapped(at);
     }
-    if records[at + 5] & (LIGHT_TEXTURE_TILE | LIVE_TINT) != 0 {
+    let flags = records[at + 5];
+    if flags & (LIGHT_TEXTURE_TILE | LIVE_TINT) != 0 && flags & SPRITE_PART == 0 {
         return records[at + 4];
     }
     0
@@ -1397,7 +1859,7 @@ fn alpha_planes(planes: Array<u16>, view: &Mat3x4, x: vec3, y: vec3, z: vec3) {
     let forward = vec3::new(-c.x, -c.y, -c.z);
     let horizontal = a.w * fix!(1.28);
     let vertical = b.w * fix!(2.1333333333333333);
-    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
     // Same side planes and 0.1..4000 range as the source view projection.
     alpha_plane(planes, 0, forward + right, -c.w + horizontal, scale);
     alpha_plane(planes, 12, forward - right, -c.w - horizontal, scale);
@@ -1462,13 +1924,48 @@ fn model_alpha_cuts(
     if LIVE_PROFILE_FACES == 0 || count < 2 {
         return;
     }
-    let farthest = alpha_depth(records, shield, visible[1u16]);
-    let nearest = alpha_depth(records, shield, visible[count]);
+    let mut item = 1u16;
+    while item <= count && !profile_mesh(records, visible[item] & 0x3fff) {
+        item += 1;
+    }
+    if item > count { return; }
+
+    // Find the first boundary that the light walker reaches. A profile row
+    // follows an open light here or belongs to a run that has yet to start.
+    let mut first = 2u16;
+    let mut light = alpha_flags(records, visible[1u16] & 0x3fff) & LIGHT_PART != 0;
+    while first <= count {
+        let at = visible[first] & 0x3fff;
+        let next_light = alpha_flags(records, at) & LIGHT_PART != 0;
+        if light && (next_light || profile_mesh(records, at)) { break; }
+        light = next_light;
+        first += 1;
+    }
+    if first > count { return; }
+
+    // Work inward from the other edge. Keep any trailing profile rows up
+    // to the first ordinary row; the light walker observes that run end.
+    let mut end = count;
+    let mut last = 0u16;
+    while end != 0 {
+        let at = visible[end] & 0x3fff;
+        if alpha_flags(records, at) & LIGHT_PART != 0 {
+            if last != 0 { break; }
+            last = end;
+        } else if profile_mesh(records, at) {
+            if last == 0 { last = end; }
+        } else {
+            last = 0;
+        }
+        end -= 1;
+    }
+    let farthest = alpha_depth(records, shield, visible[first - 1]);
+    let nearest = alpha_depth(records, shield, visible[last]);
+    if farthest <= nearest || farthest <= fix32::zero() { return; }
     let scratch = map_stage::groups_scratch();
     let vertices = unsafe { scratch.as_u16_array() };
     let plane_words: Buf<u16, 72> = Buf::new([0; 72]);
     let planes = plane_words.as_array();
-    let mut item = 1u16;
     while item <= count {
         let at = visible[item] & 0x3fff;
         if profile_mesh(records, at) {
@@ -1498,6 +1995,10 @@ fn model_alpha_cuts(
             let local_depth = vec3::new(-fdot(row2, x), -fdot(row2, y), -fdot(row2, z));
             let offset = -fdot(row2, p) - c.w;
             alpha_planes(planes, view, x, y, z);
+            // Once a face covers a sort boundary, the same depth interval
+            // cannot contribute another separator for this model.
+            let mut covered_low = farthest;
+            let mut covered_high = farthest;
             let mut word = 0u16;
             while word < length {
                 let mut span = length - word;
@@ -1522,7 +2023,9 @@ fn model_alpha_cuts(
                                   fix32::load_words(bounds, face + 4))
                     };
                     let depth = fdot(local_depth, local) + offset;
-                    if depth > nearest && depth <= farthest && depth > fix32::zero() {
+                    if depth > nearest && depth <= farthest && depth > fix32::zero()
+                        && (depth <= covered_low || depth > covered_high)
+                    {
                         let center = p + x * local.x() + y * local.y() + z * local.z();
                         let radius = if rolls {
                             rolls_radius(a - local, b - local, c - local)
@@ -1534,6 +2037,9 @@ fn model_alpha_cuts(
                             // Source effect objects precede placed scenery at equal depth.
                             let cut = alpha_cut_index(records, shield, visible, count, depth, true);
                             cuts[cut >> 4] |= 1u16 << (cut & 15);
+                            // Equality selects the boundary after the entire depth tie.
+                            covered_low = alpha_depth(records, shield, visible[cut]);
+                            covered_high = alpha_depth(records, shield, visible[cut - 1]);
                         }
                     }
                     face += stride;
@@ -1546,23 +2052,10 @@ fn model_alpha_cuts(
 }
 
 fn assign_sprite_profiles(
-    mut records: Array<u16>, mut shield: Array<u16>, visible: Array<u16>, count: u16, view: &Mat3x4,
+    mut records: Array<u16>, mut shield: Array<u16>, visible: Array<u16>, count: u16, view: &Mat3x4, work: u16,
 ) {
-    let mut first = 1u16;
-    while first <= count {
-        let at = visible[first] & 0x3fff;
-        if at >= SHIELD_FACE_FIRST || alpha_flags(records, at) & TILED_SPRITE != 0
-            || blast_sprite(records, at)
-        {
-            break;
-        }
-        first += 1;
-    }
-    if first > count {
-        return;
-    }
-    // The native package accepts up to 512 part records, plus the end marker.
-    let breaks: Buf<u16, 33> = Buf::new([0; 33]);
+    // Capacity matches the live alpha directory bound and covers the 512-part replay limit.
+    let breaks: Buf<u16, 48> = Buf::new([0; 48]);
     let cuts = breaks.as_array();
     // In route-PVS mode the map uses baked ordering, including foliage.
     // The moving alpha surfaces still delimit effect intensity runs.
@@ -1571,7 +2064,7 @@ fn assign_sprite_profiles(
     }
     model_alpha_cuts(records, shield, visible, view, cuts);
     let mut fold_pixels_left = SHIELD_FOLD_COVERAGE;
-    first = 1;
+    let mut first = 1u16;
     while first <= count {
         let at = visible[first] & 0x3fff;
         if alpha_flags(records, at) & LIGHT_PART == 0 {
@@ -1580,19 +2073,24 @@ fn assign_sprite_profiles(
         }
         let mut end = first + 1;
         let mut lights = 1u16;
+        let mut has_tile = alpha_flags(records, at) & TILED_SPRITE != 0;
         while end <= count && cuts[end >> 4] & (1u16 << (end & 15)) == 0 {
             let at = visible[end] & 0x3fff;
-            if alpha_flags(records, at) & LIGHT_PART != 0 {
+            let flags = alpha_flags(records, at);
+            if flags & LIGHT_PART != 0 {
+                has_tile = has_tile || flags & TILED_SPRITE != 0;
                 lights += 1;
             } else if !profile_mesh(records, at) {
                 break;
             }
             end += 1;
         }
-        let mut item = first;
-        while item < end {
-            fold_pixels_left = blast_profile(records, visible, item, end, view, fold_pixels_left);
-            item += 1;
+        if work & PROFILE_BLAST_FACE != 0 {
+            let mut item = first;
+            while item < end {
+                fold_pixels_left = blast_profile(records, visible, item, end, view, fold_pixels_left);
+                item += 1;
+            }
         }
         if lights == 1 && at >= SHIELD_FACE_FIRST {
             let face = (at - SHIELD_FACE_FIRST) * SHIELD_FACE_WORDS;
@@ -1604,7 +2102,8 @@ fn assign_sprite_profiles(
             first = end;
             continue;
         }
-        if at >= SHIELD_FACE_FIRST || pickup_face(at) {
+        // Only tiled lights select a texture from the projected area of a run.
+        if !has_tile || at >= SHIELD_FACE_FIRST || pickup_face(at) {
             first = end;
             continue;
         }
@@ -1617,7 +2116,7 @@ fn assign_sprite_profiles(
             sprite_coverage = fold_pixels_left;
         }
         let area = light_run_area(records, visible, first, end, view, &mut sprite_coverage);
-        if area <= fix!(0.1706666666666667) {
+        if area <= TILED_LIGHT_AREA {
             fold_pixels_left -= sprite_coverage;
             let mut item = first;
             while item < end {
@@ -1655,7 +2154,7 @@ fn blast_profile(
     }
     let mut coverage = budget;
     let area = light_run_area(records, visible, item, item + 1, view, &mut coverage);
-    if area > fix!(0.1706666666666667) {
+    if area > TILED_LIGHT_AREA {
         return budget;
     }
     let profile = SPRITE_SMALL_BLAST | if coverage != 0 { REPEATED_SPRITE } else { 0 };
@@ -1673,6 +2172,8 @@ fn light_run_area(
 ) -> fix32 {
     let coverage_limit = *sprite_coverage;
     *sprite_coverage = 0;
+    let stop_on_large = coverage_limit == 0 && end - first >= 4;
+    let mut projected = 0u16;
     let row0 = vec3::new(view.row0.x, view.row0.y, view.row0.z);
     let row1 = vec3::new(view.row1.x, view.row1.y, view.row1.z);
     let row2 = vec3::new(view.row2.x, view.row2.y, view.row2.z);
@@ -1715,6 +2216,18 @@ fn light_run_area(
         if x + w > x1 { x1 = x + w; }
         if y - h < y0 { y0 = y - h; }
         if y + h > y1 { y1 = y + h; }
+        // Beyond the profile cutoff, later cards can only enlarge the
+        // clamped union. The zero-budget path has no coverage output.
+        if stop_on_large {
+            projected += 1;
+            if projected & 3 == 0 && x0 < x1 && y0 < y1 {
+                let area = (unit_screen(x1) - unit_screen(x0))
+                    * (unit_screen(y1) - unit_screen(y0));
+                if area > TILED_LIGHT_AREA {
+                    return fix!(4);
+                }
+            }
+        }
         if coverage_limit != 0 && (unit_screen(x1) - unit_screen(x0)) * (unit_screen(y1) - unit_screen(y0))
             <= SHIELD_FOLD_AREA
         {
@@ -2118,21 +2631,25 @@ fn record_unit_alpha(
     commands: &mut CommandBuffer, models: &mut Models, camera: CameraPtr,
     effects: MeshPtr,
 ) {
-    let mut filter = ALL_PARTS;
-    if models.shell_active {
+    // Resume the same sorted alpha stream at each vehicle center.
+    let mut shell = 1u16;
+    while shell <= models.shell_count {
         {
             let mut pass = commands.continue_list_pass();
-            models.record(&mut pass, 2, camera, effects, FAR_ALPHA);
-            models.effects.record_until(&mut pass, models.shell_depth, effects);
+            models.record(&mut pass, 2, camera, effects, shell);
+            let rows = unsafe { models.shells.as_u16_array() };
+            let depth = fix32::load_words(rows, (shell - 1) * SHELL_WORDS);
+            models.effects.record_until(&mut pass, depth, effects);
         }
         {
             let mut pass = commands.continue_list_pass();
-            models.record(&mut pass, 0, camera, effects, SHELL_COLOR);
-            models.record(&mut pass, 1, camera, effects, SHELL_COLOR);
+            models.record(&mut pass, 0, camera, effects, shell);
+            models.record(&mut pass, 1, camera, effects, shell);
         }
-        filter = NEAR_ALPHA;
+        shell += 1;
     }
     let mut pass = commands.continue_list_pass();
-    models.record(&mut pass, 2, camera, effects, filter);
+    models.record(&mut pass, 2, camera, effects, ALL_PARTS);
     models.effects.record_until(&mut pass, fix!(-32768), effects);
+    models.record_beams(&mut pass, camera);
 }

@@ -69,12 +69,14 @@ fn point(routes: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
 fn load(world: &scene_world::World, id: fix32, row: Array<u16>) -> bool {
     id.hi_bits() == 0 && scene_world::load_collider(world, id.lo_bits(), row)
 }
-pub fn restore(
+#[inline(never)]
+fn restore_placement(
     car: &Car,
     routes: &Routes,
     world: &scene_world::World,
     ids: &entities::State,
     request: &Request,
+    height: Array<u16>,
 ) -> fix32 {
     let limit = request.limit;
     if limit == n(0) {
@@ -218,6 +220,21 @@ pub fn restore(
         return n(-2);
     }
     attitude::rotate(car.pose.body_basis, 0, 1, -yaw, request.sine);
+    p(height, 0, g(position, 1));
+    n(0)
+}
+pub fn restore(
+    car: &Car,
+    routes: &Routes,
+    world: &scene_world::World,
+    ids: &entities::State,
+    request: &Request,
+) -> fix32 {
+    let height: Buf<u16, 2> = Buf::new([0; 2]);
+    let placed = restore_placement(car, routes, world, ids, request, height.as_array());
+    if placed != n(0) {
+        return placed;
+    }
     let env = vehicle_pose::Environment {
         timer: g(car.temporary_timer, 0).lo_bits(),
         values: car.environment,
@@ -235,7 +252,7 @@ pub fn restore(
     if status != n(0) {
         return status;
     }
-    i = 0;
+    let mut i = 0u16;
     while i < 3 {
         p(car.controls, i, n(0));
         p(car.velocity, i, n(0));
@@ -245,6 +262,6 @@ pub fn restore(
     p(car.acceleration, 0, n(0));
     p(car.acceleration, 1, n(0));
     p(car.track_slip, 0, n(0));
-    p(request.height, 0, g(position, 1));
+    p(request.height, 0, g(height.as_array(), 0));
     n(0)
 }

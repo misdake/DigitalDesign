@@ -507,13 +507,13 @@ fn main() {
     let mut case = 0u16;
     let mut serial = 0u16;
     let mut output = frame_output::Renderer::new(1536);
+    // Keep the last sampled buttons across reloads so a held restart only fires once.
+    let mut controls = play_input::Controls::new();
     while case < DRIVING_CASES {
-        let result = level_run::run(&c, &mut scenery, &mut output, case, serial);
-        if result.restart {
+        if level_run::run(&c, &mut scenery, &mut output, &mut controls, case, &mut serial) {
             output.reset();
             serial = 0;
         } else {
-            serial = result.serial;
             case += 1;
         }
     }

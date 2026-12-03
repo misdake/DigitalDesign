@@ -2,18 +2,15 @@
 #![link_cseg = "frame"]
 use super::*;
 
-pub struct Outcome {
-    pub serial: u16,
-    pub restart: bool,
-}
-
 pub fn run(
     c: &driving::Config,
     scenery: &mut scene_world::World,
     output: &mut frame_output::Renderer,
+    live_controls: &mut play_input::Controls,
     asset_set: u16,
-    mut serial: u16,
-) -> Outcome {
+    next_serial: &mut u16,
+) -> bool {
+    let mut serial = *next_serial;
     let finish_routes = finish_world::load(scenery);
     let storage: DrivingStorage = driving_storage();
     let cfg = c.spring;
@@ -725,6 +722,7 @@ pub fn run(
     let race = car_rows::replay();
     if DRIVING_LIVE_OPPONENTS {
         read(race.opponent_state.as_array(), DRIVING_OPPONENT_START, fix32::zero(), finish_driver::AI_WORDS);
+        finish_driver::load_opponent_tuning();
         read(
             player.opponent_tuning.as_array(), DRIVING_OPPONENT_TUNING,
             fix32::from_words(finish_driver::HOT_TUNING_OFFSET, 0), finish_driver::HOT_TUNING_WORDS,
@@ -764,7 +762,7 @@ pub fn run(
         level_init::config_view(c.spring, c.sine, c.angle),
         level_init::config_view(c.spring, c.sine, c.angle),
     ]);
-    let mut chase = frame_output::Chase::new();
+    let mut chase = frame_output::Chase::new(prefix_shared.camera);
     let mut runtime = game_update::Runtime {
         parents: view_of(&mut state),
         players: view_of(&mut player),
@@ -802,7 +800,6 @@ pub fn run(
     let frame_asset = driving_frames(asset_set);
     let surface_asset = driving_surfaces(asset_set);
     let mut frames = meta[20u16];
-    let mut live_controls = play_input::Controls::new();
     let mut paused = false;
     let mut finished = false;
     let mut restart = false;
@@ -864,29 +861,22 @@ pub fn run(
         } else if DRIVING_LIVE_INPUT {
             read(record, frame_asset, fix32::zero(), 60);
             let buttons = live_controls.sample(record, serial);
-            if play_input::quit(buttons) {
-                break;
-            }
             let pressed = live_controls.take_pressed();
-            if finished {
-                if play_input::pause(pressed) || play_input::restart(pressed) {
-                    restart = true;
-                    break;
-                }
-                continue;
+            if play_input::restart(pressed) {
+                restart = true;
+                break;
             }
             if play_input::pause(pressed) {
                 paused = !paused;
+                if paused {
+                    output.show_pause();
+                }
             }
             if paused {
-                if play_input::restart(pressed) {
-                    restart = true;
-                    break;
-                }
                 continue;
             }
             live_controls.advance();
-            camera_rear = play_input::rear(buttons);
+            camera_rear = !finished && play_input::rear(buttons);
         } else if !finish_tick {
             read(
                 record,
@@ -1208,9 +1198,18 @@ pub fn run(
             render_camera = at(record, 24);
         } else if frame_output::LIVE_VIEW {
             let dt = attitude::get(record, 0);
+            let primary = state.slots[0u16];
+            let boost_active = DRIVING_LIVE_INPUT
+                && attitude::get(prefixes.as_array()[primary].boost_control, 3) != fix32::zero();
             let saved = read_dseg_page(3);
             unsafe { write_dseg_page(3, complete.page) };
-            chase.advance(&state.cars[state.slots[0u16]], c, dt, camera_rear, record);
+            chase.advance(
+                &state.cars[primary],
+                c,
+                dt,
+                camera_rear as u16 | ((boost_active as u16) << 1),
+                record,
+            );
             unsafe { write_dseg_page(3, saved) };
             render_view = record.as_ptr();
             render_camera = at(record, 24);
@@ -1220,6 +1219,17 @@ pub fn run(
         }
         if DRIVING_LIVE_OPPONENTS {
             finish_driver::publish_primary_rank(&state, &player);
+            if DRIVING_LIVE_INPUT && !finished {
+                let lap = fix32::load_words(player.fields, state.slots[0u16] * 30 + 24);
+                if lap == integer::from_i16(3) {
+                    if finish_world::start_live(&state, &mut player, &complete, &mut pickups)
+                        != fix32::zero()
+                    {
+                        halt(0x7f98);
+                    }
+                    finished = true;
+                }
+            }
         }
         frame_output::draw(
             output,
@@ -1238,19 +1248,13 @@ pub fn run(
                 boost_delta: prefix_shared.boost[2u16],
                 world_page: scenery.grid.page - 1,
                 effects_page: complete.page,
+                car_decisions: race.commands.as_array(),
+                hud_mode: if finished { 2 } else { 0 },
             },
             render_view,
         );
         if DRIVING_HOST_REPLAY {
             output.checkpoint();
-        }
-        // Apply the Session completion boundary used without a finish owner.
-        if DRIVING_LIVE_INPUT && DRIVING_LIVE_OPPONENTS {
-            let fields = at(player.fields, (state.slots[0u16] * 30) as i16);
-            finished = attitude::get(fields, 12) >= integer::from_i16(3);
-            if finished {
-                output.checkpoint();
-            }
         }
         frame += 1;
         serial += 1;
@@ -1288,7 +1292,8 @@ pub fn run(
     }
     free(deform_data_ptr);
     free(deform_flags_ptr);
-    Outcome { serial, restart }
+    *next_serial = serial;
+    restart
 }
 
 fn host_words(mut destination: Array<u16>, count: u16) {

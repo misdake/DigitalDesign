@@ -59,39 +59,25 @@ pub fn view(data: Array<u16>) -> State {
     }
 }
 pub fn initialize(state: &State, origin: Array<u16>, first: fix32, ctx: &Context) {
-    let s = state.sprite;
-    let mut i = 0u16;
-    while i < 3 {
-        p(s, 1 + i, g(origin, i));
-        i += 1;
-    }
-    p(state.core, 16, fix32::from_words(first.lo_bits() & 1, 0));
-    particle_sprite::rectangle(s, 0, 0, 31, 31);
+    let mut sprite = state.sprite;
+    vec3::store_words(sprite, 2, vec3::load_words(origin, 0));
+    fix32::store_words(state.core, 32, fix32::from_words(first.lo_bits() & 1, 0));
+    sprite[16u16] = 0;
+    sprite[17u16] = 7967;
     let draw = projectile::random_word(ctx.seed);
-    // The product must retain 32 bits before division.
-    p(
-        state.core,
-        2,
-        integer::div(
-            fmul_lo32(
-                fix32::from_words(draw % 40 + 55, 0),
-                fix32::from_words(0xb600, 0),
-            ),
-            n(1000),
-        ),
-    );
-    let mut sprite = s;
-    sprite[20u16] = fmul_lo32(first, n(182)).lo_bits();
-    let mut size = n(3000);
-    if g(ctx.resources, 2) != n(0) {
-        size = n(2000);
-    }
-    p(s, 6, size);
-    p(s, 7, size);
-    p(s, 5, n(-6));
-    particle_sprite::rgb(s, 128, 128, 128);
-    p(s, 4, n(1));
-    p(s, 0, g(ctx.resources, 0));
+    // The Q16 coefficient is rounded down by less than one raw unit.
+    // Times 55..94 this cannot cross the smallest remainder of 32/1000.
+    let spin = fix32::from_words(draw % 40 + 55, 0) * fix32::from_words(38797, 46);
+    fix32::store_words(state.core, 4, spin);
+    sprite[20u16] = first.lo_bits() * 182;
+    let size = if fix32::load_words(ctx.resources, 4) == fix32::zero() { 3000 } else { 2000 };
+    let extent = fix32::from_words(size, 0);
+    vec2::store_words(sprite, 12, vec2::new(extent, extent));
+    fix32::store_words(sprite, 10, fix32::from_words(65530, 65535));
+    sprite[18u16] = 32896;
+    sprite[19u16] = (sprite[19u16] & 65280) | 128;
+    fix32::store_words(sprite, 8, fix32::from_words(1, 0));
+    fix32::store_words(sprite, 0, fix32::load_words(ctx.resources, 0));
 }
 pub fn finish_spawn(state: &State) {
     p(state.core, 3, n(1));
@@ -310,80 +296,28 @@ pub fn begin_tick(state: &State, frame: &Frame, ctx: &Context) -> bool {
 }
 // Shared band/ring updates belong between begin_tick and finish_tick.
 pub fn finish_tick(state: &State, frame: &Frame, ctx: &Context) {
-    let dt = frame.dt;
-    let core = state.core;
-    let count = g(core, 5).lo_bits();
+    let count = fix32::load_words(state.core, 10).lo_bits();
     if count < 10 {
-        let timer = g(core, 4) + dt;
-        p(core, 4, timer);
-        let mut interval = n(97);
-        if g(core, 8) != n(0) {
-            interval = n(65);
-        }
-        if timer >= interval {
-            let a = projectile::random_word(ctx.seed);
-            let b = projectile::random_word(ctx.seed);
-            p(core, 4, n(0));
-            let puff = at(state.smoke, count * 34);
-            if g(core, 8) == n(0) {
-                p(puff, 1, g(frame.origin, 0));
-                p(puff, 2, g(frame.origin, 1) - n(1024));
-                p(puff, 3, g(frame.origin, 2));
-            } else if frame.has_owner_pose {
-                let offset: Buf<u16, 6> = Buf::new([0; 6]);
-                collision::transform(offset.as_array(), frame.owner_basis, at(core, 26), false);
-                let mut i = 0u16;
-                while i < 3 {
-                    p(
-                        puff,
-                        1 + i,
-                        g(offset.as_array(), i) + g(frame.owner_position, i),
-                    );
-                    i += 1;
-                }
-            } else {
-                let mut i = 0u16;
-                while i < 3 {
-                    p(puff, 1 + i, g(frame.origin, i));
-                    i += 1;
-                }
-            }
-            p(puff, 0, g(ctx.resources, 1));
-            particle_sprite::rectangle(puff, 0, 0, 63, 63);
-            p(puff, 4, n(1));
-            p(puff, 6, n(300));
-            p(puff, 7, n(300));
-            p(puff, 5, n(-16));
-            particle_sprite::rgb(puff, 128, 128, 128);
-            let mut words = puff;
-            words[20u16] = 0;
-            p(
-                at(puff, 22),
-                0,
-                integer::sar(fmul_lo32(fix32::from_words(a & 1, 0), n(1024)) - n(1024), 3),
-            );
-            p(
-                at(puff, 22),
-                1,
-                integer::sar(fmul_lo32(fix32::from_words(a % 3 + 2, 0), n(3072)), 4),
-            );
-            p(
-                at(puff, 22),
-                2,
-                integer::sar(fmul_lo32(fix32::from_words(b & 1, 0), n(1024)) - n(1024), 3),
-            );
-            p(
-                at(puff, 30),
-                0,
-                integer::sar(fmul_lo32(fix32::from_words(b % 360, 0) - n(180), n(182)), 2),
-            );
-            words[32u16] = 1;
-            if g(core, 8) == n(0) {
-                p(at(puff, 28), 0, n(1536));
-            }
-            p(core, 5, fix32::from_words((count + 1) & 255, 0));
-        }
+        spawn_smoke(state, frame, ctx, count);
     }
+    if count == 0 && !smoke_available(state.smoke) {
+        return;
+    }
+    update_puffs(state.smoke, frame.dt);
+}
+
+fn smoke_available(smoke: Array<u16>) -> bool {
+    let mut offset = 32u16;
+    while offset < 340 {
+        if smoke[offset] != 0 {
+            return true;
+        }
+        offset += 34;
+    }
+    false
+}
+
+fn update_puffs(smoke: Array<u16>, dt: fix32) {
     let scale = fix32::from_words(256, 0);
     let vector_dt = integer::fits_i16(dt);
     let step = fix32::from_words(0, dt.lo_bits());
@@ -391,9 +325,10 @@ pub fn finish_tick(state: &State, frame: &Frame, ctx: &Context) {
     let gravity = fmul_lo32(dt, fix32::from_words(8, 0));
     let spin_step = fmul_lo32(dt, fix32::from_words(2, 0));
     let fade = dt * fix32::from_words(4096, 0);
-    let mut i = 0u16;
-    while i < 10 {
-        let mut puff = at(state.smoke, i * 34);
+    let mut offset = 0u16;
+    while offset < 340 {
+        let mut puff = at(smoke, offset);
+        offset += 34;
         if puff[32u16] != 0 {
             let lift = fix32::load_words(puff, 28);
             if vector_dt {
@@ -425,10 +360,9 @@ pub fn finish_tick(state: &State, frame: &Frame, ctx: &Context) {
                     },
                 );
             }
-            fix32::store_words(puff, 12, fix32::load_words(puff, 12) + growth);
-            fix32::store_words(puff, 14, fix32::load_words(puff, 14) + growth);
+            vec2::store_words(puff, 12, vec2::load_words(puff, 12) + vec2::new(growth, growth));
             let omega = fix32::load_words(puff, 30);
-            puff[20u16] = puff[20u16] + (fmul_lo32(dt, omega) * scale).lo_bits();
+            puff[20u16] += fmul_shr8(dt, omega).lo_bits();
             let spin = if omega < fix32::from_words(1, 0) {
                 -spin_step
             } else {
@@ -449,8 +383,54 @@ pub fn finish_tick(state: &State, frame: &Frame, ctx: &Context) {
                 puff[32u16] = 0;
             }
         }
-        i += 1;
     }
+}
+
+fn spawn_smoke(state: &State, frame: &Frame, ctx: &Context, count: u16) {
+    let core = state.core;
+    let timer = fix32::load_words(core, 8) + frame.dt;
+    fix32::store_words(core, 8, timer);
+    let attached = fix32::load_words(core, 16) != fix32::zero();
+    let interval = fix32::from_words(if attached { 65 } else { 97 }, 0);
+    if timer < interval {
+        return;
+    }
+    let a = projectile::random_word(ctx.seed);
+    let b = projectile::random_word(ctx.seed);
+    fix32::store_words(core, 8, fix32::zero());
+    let mut puff = at(state.smoke, count * 34);
+    let position = if !attached {
+        let origin = vec3::load_words(frame.origin, 0);
+        vec3::new(origin.x(), origin.y() - fix32::from_words(1024, 0), origin.z())
+    } else if frame.has_owner_pose {
+        let offset: Buf<u16, 6> = Buf::new([0; 6]);
+        collision::transform(offset.as_array(), frame.owner_basis, at(core, 26), false);
+        vec3::load_words(offset.as_array(), 0) + vec3::load_words(frame.owner_position, 0)
+    } else {
+        vec3::load_words(frame.origin, 0)
+    };
+    vec3::store_words(puff, 2, position);
+    fix32::store_words(puff, 0, fix32::load_words(ctx.resources, 2));
+    puff[16u16] = 0;
+    puff[17u16] = 16191;
+    fix32::store_words(puff, 8, fix32::from_words(1, 0));
+    let size = fix32::from_words(300, 0);
+    vec2::store_words(puff, 12, vec2::new(size, size));
+    fix32::store_words(puff, 10, fix32::from_words(65520, 65535));
+    puff[18u16] = 32896;
+    puff[19u16] = (puff[19u16] & 65280) | 128;
+    puff[20u16] = 0;
+    let x = integer::from_i16(((a & 1) as i16 - 1) << 7);
+    let y = fix32::from_words((a % 3 + 2) * 192, 0);
+    let z = integer::from_i16(((b & 1) as i16 - 1) << 7);
+    vec3::store_words(puff, 22, vec3::new(x, y, z));
+    let turn = (((b % 360) as i16 - 180) * 182) >> 2;
+    fix32::store_words(puff, 30, integer::from_i16(turn));
+    puff[32u16] = 1;
+    if !attached {
+        fix32::store_words(puff, 28, fix32::from_words(1536, 0));
+    }
+    fix32::store_words(core, 10, fix32::from_words(count + 1, 0));
 }
 // Public ordinary-explosion kernel: nonempty shared blast references require
 // the scene's middle stage and preserve the original -5 failure prefix.

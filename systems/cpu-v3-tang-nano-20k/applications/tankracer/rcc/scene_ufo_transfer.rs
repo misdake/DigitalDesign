@@ -16,12 +16,18 @@ pub struct Tick {
     pub vehicles: Array<scene_vehicle_transfer::View>,
     // Per vehicle: entity, player, body presence, unsigned body radius (i32 pairs).
     pub car_info: Array<u16>,
+    // Roster-indexed addresses of live positions. Zero denotes an absent car.
+    pub car_positions: Array<u16>,
+    pub car_count: u16,
     pub racers: Array<u16>,
     pub visible: Array<ordered::List>,
     // Live resource-owner result for this UFO's current target mesh.
     pub shape_present: bool,
     // Presence and four byte columns, shared with projectile screen effects.
     pub overlay: Array<u16>,
+    // Slot 10 restores the vehicle pose before we finish the UFO transfer.
+    pub pending_entity: fix32,
+    pub pending_owner: u16,
 }
 fn n(v: i16) -> fix32 {
     integer::from_i16(v)
@@ -83,8 +89,11 @@ fn load_collider(world: &scene_world::World, tick: &Tick, id: u16, row: Array<u1
 fn car_present(tick: &Tick, id: fix32) -> bool {
     tick.vehicles[0u16].present
         && id.hi_bits() == 0
-        && id.lo_bits() < tick.vehicles[0u16].count
-        && tick.vehicles[0u16].cars[id.lo_bits()].present
+        && id.lo_bits() < tick.car_count
+        && tick.car_positions[id.lo_bits()] != 0
+}
+fn car_position(tick: &Tick, owner: u16) -> Array<u16> {
+    unsafe { Ptr::from_addr(tick.car_positions[owner]).as_u16_array() }
 }
 fn position(
     world: &scene_world::World,
@@ -108,10 +117,7 @@ fn position(
         if !car_present(tick, id) {
             return n(-4);
         }
-        let from = tick.vehicles[0u16].cars[id.lo_bits()]
-            .transfer
-            .pose
-            .base_position;
+        let from = car_position(tick, id.lo_bits());
         let mut i = 0u16;
         while i < 3 {
             p(out, i, g(from, i));
@@ -267,7 +273,7 @@ fn overlaps(world: &scene_world::World, tick: &Tick, kind: u16, id: fix32) -> fi
     while slot < 9 {
         let car = tick.racers[slot];
         if car != 65535 {
-            if car >= tick.vehicles[0u16].count || !tick.vehicles[0u16].cars[car].present {
+            if car >= tick.car_count || tick.car_positions[car] == 0 {
                 return n(-4);
             }
             let info = at(tick.car_info, car * 8);
@@ -276,7 +282,7 @@ fn overlaps(world: &scene_world::World, tick: &Tick, kind: u16, id: fix32) -> fi
                     return n(-4);
                 }
                 let limit = fmul_lo32(radius + fix32::from_words(g(info, 3).lo_bits(), 0), n(8));
-                let peer = tick.vehicles[0u16].cars[car].transfer.pose.base_position;
+                let peer = car_position(tick, car);
                 if abs(g(point, 0) - g(peer, 0)) < limit && abs(g(point, 2) - g(peer, 2)) < limit {
                     return n(1);
                 }
@@ -389,6 +395,11 @@ fn update(
                     p(dest, i, g(s, 2 + i));
                     i += 1;
                 }
+                if kind == 2 {
+                    tick.pending_entity = entity;
+                    tick.pending_owner = handle.lo_bits();
+                    return n(0);
+                }
                 call.slot = 10;
                 call.payload = 2;
                 code = target(scene, store, runtime, world, weapons, &call);
@@ -398,28 +409,7 @@ fn update(
                 if !live(weapons, id) {
                     return n(-1);
                 }
-                p(s, 3, g(tick.vehicles[0u16].result, 0));
-                if kind == 2 {
-                    if !car_present(tick, handle) {
-                        return n(-4);
-                    }
-                    let checkpoint = tick.vehicles[0u16].cars[handle.lo_bits()]
-                        .transfer
-                        .checkpoint;
-                    if g(checkpoint, 0) == n(0) {
-                        return n(-4);
-                    }
-                    p(s, 13, n(1));
-                    p(s, 14, g(checkpoint, 1));
-                    let mut owners = tick.vehicles[0u16].routes;
-                    let status = ordered::append(&mut owners[0u16].occupied, g(checkpoint, 1));
-                    if status != 0 {
-                        return error(status);
-                    }
-                }
-                p(s, 10, n(0));
-                set_flags(s, (flags(s) & 65530) | 2);
-                code = visible(runtime, tick, kind, handle, false, store.limit);
+                code = finish_transfer(runtime, tick, s, kind, handle, store.limit);
                 if code != n(0) {
                     return code;
                 }
@@ -612,9 +602,52 @@ fn update(
             }
         }
     }
+    publish(world, weapons, tick, id)
+}
+
+#[inline(never)]
+fn finish_transfer(
+    runtime: &mut scene_world::Runtime,
+    tick: &mut Tick,
+    s: Array<u16>,
+    kind: u16,
+    handle: fix32,
+    limit: fix32,
+) -> fix32 {
+    p(s, 3, g(tick.vehicles[0u16].result, 0));
+    if kind == 2 {
+        if !car_present(tick, handle) {
+            return n(-4);
+        }
+        let view = &tick.vehicles[0u16];
+        let checkpoint = view.cars[handle.lo_bits() - view.first].transfer.checkpoint;
+        if g(checkpoint, 0) == n(0) {
+            return n(-4);
+        }
+        p(s, 13, n(1));
+        p(s, 14, g(checkpoint, 1));
+        let mut owners = view.routes;
+        let status = ordered::append(&mut owners[0u16].occupied, g(checkpoint, 1));
+        if status != 0 {
+            return error(status);
+        }
+    }
+    p(s, 10, n(0));
+    set_flags(s, (flags(s) & 65530) | 2);
+    visible(runtime, tick, kind, handle, false, limit)
+}
+
+#[inline(never)]
+fn publish(
+    world: &mut scene_world::World,
+    weapons: &scene_creation::Weapons,
+    tick: &Tick,
+    id: u16,
+) -> fix32 {
     if !live(weapons, id) {
         return n(-1);
     }
+    let s = state(weapons, id, tick.component_window);
     let sprite = at(s, 34);
     let mut i = 0u16;
     while i < 3 {
@@ -631,7 +664,7 @@ fn update(
             at(row, 8),
             0,
             1,
-            integer::sar(fmul_lo32(n(9085), dt), 8),
+            integer::sar(fmul_lo32(n(9085), tick.dt), 8),
             tick.vehicles[0u16].sine,
         );
         p(at(row, 2), 0, g(s, 5));
@@ -655,6 +688,7 @@ fn update(
     }
     n(0)
 }
+
 pub fn dispatch(
     scene: &scene_query::Scene,
     store: &mut scene_lifecycle::Store,
@@ -703,7 +737,41 @@ pub fn dispatch(
             write_dseg_page(3, page);
         }
     }
-    let code = update(scene, store, runtime, world, weapons, tick);
+    tick.pending_owner = 65535;
+    let mut code = update(scene, store, runtime, world, weapons, tick);
+    if code == n(0) && tick.pending_owner != 65535 {
+        // Keep the original Slot 10 boundary. Placement and complete pose run
+        // after the update frame returns, then visibility and sprite writes
+        // resume on the same tick and only on success.
+        let restore = select_collision(tick.collision_page);
+        code = scene_vehicle_transfer::dispatch(
+            scene,
+            store,
+            runtime,
+            world,
+            &tick.vehicles[0u16],
+            &scene_vehicle_transfer::Call {
+                entity: tick.pending_entity,
+                slot: 10,
+                payload: 2,
+                value: n(0),
+            },
+        );
+        unsafe { write_dseg_page(2, restore) };
+        if code == n(0) {
+            if !live(weapons, id.lo_bits()) {
+                code = n(-1);
+            } else {
+                code = finish_transfer(
+                    runtime, tick, state(weapons, id.lo_bits(), tick.component_window), 2,
+                    fix32::from_words(tick.pending_owner, 0), store.limit,
+                );
+            }
+        }
+        if code == n(0) {
+            code = publish(world, weapons, tick, id.lo_bits());
+        }
+    }
     unsafe {
         if tick.component_window == 2 {
             write_dseg_page(2, previous);

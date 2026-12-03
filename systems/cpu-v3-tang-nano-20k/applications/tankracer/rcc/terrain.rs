@@ -18,6 +18,7 @@ pub struct Hit {
     pub extra3: fix32,
     pub flags: fix32,
 }
+#[derive(Copy, Clone)]
 pub struct ContactHint {
     node: u16,
     // Map-local cell in the upper byte, original face index in the lower.
@@ -102,46 +103,47 @@ fn byte(data: Array<u16>, at: u16, index: u16) -> u16 {
 fn miss_height() -> fix32 {
     fix32::from_words(1, 32768)
 }
-fn inside(x: fix32, z: fix32, data: Array<u16>, a: u16, b: u16, c: u16) -> bool {
-    let ax = signed(data[a]);
-    let az = signed(data[a + 2]);
-    let bx = signed(data[b]);
-    let bz = signed(data[b + 2]);
+fn inside(x: fix32, z: fix32, data: Array<u16>, vertices: u16, face: u16) -> bool {
+    let indices = data[face + 3];
+    let a = vertices + (indices & 255) * 3;
+    let b = vertices + (indices >> 8) * 3;
+    let ax = integer::from_i16(data[a] as i16);
+    let az = integer::from_i16(data[a + 2] as i16);
+    let bx = integer::from_i16(data[b] as i16);
+    let bz = integer::from_i16(data[b + 2] as i16);
     if fmul_lo32(x - ax, bz - az) > fmul_lo32(z - az, bx - ax) {
         return false;
     }
     // Only decode C after AB accepts. Reuse the same signed coordinates on
     // BC and CA, keeping the original wrapped products and short-circuit order.
-    let cx = signed(data[c]);
-    let cz = signed(data[c + 2]);
+    let c = vertices + data[face + 4] * 3;
+    let cx = integer::from_i16(data[c] as i16);
+    let cz = integer::from_i16(data[c + 2] as i16);
     fmul_lo32(x - bx, cz - bz) <= fmul_lo32(z - bz, cx - bx)
         && fmul_lo32(x - cx, az - cz) <= fmul_lo32(z - cz, ax - cx)
 }
 
-#[inline(never)]
-fn on_or_outside(x: fix32, z: fix32, data: Array<u16>, a: u16, b: u16) -> bool {
-    let ax = signed(data[a]);
-    let az = signed(data[a + 2]);
-    let bx = signed(data[b]);
-    let bz = signed(data[b + 2]);
-    fmul_lo32(x - ax, bz - az) >= fmul_lo32(z - az, bx - ax)
-}
-
-// Zero is strict containment. Other values identify the first failed edge.
+// A strict interior keeps the cached face. Return the first crossed edge
+// in the same order used by the authored neighbor table.
 fn outside_edge(x: fix32, z: fix32, data: Array<u16>, mesh: u16, face: u16) -> u16 {
     let vertices = data[mesh + 9];
     let indices = data[face + 3];
     let a = vertices + (indices & 255) * 3;
     let b = vertices + (indices >> 8) * 3;
-    // Retain only the vertex indices when advancing to a neighboring edge.
-    if on_or_outside(x, z, data, a, b) {
+    let ax = integer::from_i16(data[a] as i16);
+    let az = integer::from_i16(data[a + 2] as i16);
+    let bx = integer::from_i16(data[b] as i16);
+    let bz = integer::from_i16(data[b + 2] as i16);
+    if fmul_lo32(x - ax, bz - az) >= fmul_lo32(z - az, bx - ax) {
         return 1;
     }
     let c = vertices + data[face + 4] * 3;
-    if on_or_outside(x, z, data, b, c) {
+    let cx = integer::from_i16(data[c] as i16);
+    let cz = integer::from_i16(data[c + 2] as i16);
+    if fmul_lo32(x - bx, cz - bz) >= fmul_lo32(z - bz, cx - bx) {
         return 2;
     }
-    if on_or_outside(x, z, data, c, a) {
+    if fmul_lo32(x - cx, az - cz) >= fmul_lo32(z - cz, ax - cx) {
         return 3;
     }
     0
@@ -288,18 +290,18 @@ impl Terrain {
                 }
                 let list = data[data[node + 1] + bucket.lo_bits()];
                 if list != 65535 {
+                    let end = data[node + 3];
+                    let bucket_faces = data[node + 2];
+                    let faces = data[mesh + 11];
+                    let vertices = data[mesh + 9];
                     let mut offset = list;
-                    while offset < data[node + 3] {
-                        let face_index = byte(data, data[node + 2], offset);
+                    while offset < end {
+                        let face_index = byte(data, bucket_faces, offset);
                         if face_index == 255 {
                             break;
                         }
-                        let face = data[mesh + 11] + face_index * 6;
-                        let vertices = data[mesh + 9];
-                        let a = vertices + (data[face + 3] & 255) * 3;
-                        let b = vertices + (data[face + 3] >> 8) * 3;
-                        let c = vertices + data[face + 4] * 3;
-                        if inside(dx, dz, data, a, b, c) {
+                        let face = faces + face_index * 6;
+                        if inside(dx, dz, data, vertices, face) {
                             selected.status = 1;
                             selected.node = node;
                             selected.mesh = mesh;
@@ -511,6 +513,18 @@ impl Terrain {
 
     pub fn height(&self, x: fix32, z: fix32) -> Plane {
         self.height_cell(self.cell_at(x, z), x, z)
+    }
+
+    pub fn height_cached_scaled(&self, cell: u16, sx: fix32, sz: fix32, hint: &mut ContactHint) -> Plane {
+        let mut selected = empty_selection();
+        self.select_contact(cell, sx, sz, hint, &mut selected);
+        if selected.status != 1 {
+            return Plane {
+                status: selected.status,
+                height: miss_height(),
+            };
+        }
+        plane(&selected, self.data, true)
     }
 
     pub fn height_cell(&self, cell: u16, x: fix32, z: fix32) -> Plane {

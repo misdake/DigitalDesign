@@ -186,54 +186,63 @@ pub fn projection_origin(b: Array<u16>, ctx: &Context, view: Array<u16>) -> Arra
     origin
 }
 
-// Writes the same world-space corners for the game pool and the render view.
-// The ray and ring keep their original material, UVs, and packed style.
-pub fn project_quad(
-    b: Array<u16>, origin: Array<u16>, view: Array<u16>,
-    ctx: &Context, i: u16, mut q: Array<u16>,
-) -> bool {
-    let camera = ctx.camera;
-    let source = if i < 10 {
-        let r = ray(b, i);
-        let a = r[0u16];
-        let c = r[2u16];
-        let dir_a = direction(a, ctx);
-        let dir_c = direction(c, ctx);
-        let inner = fix32::load_words(b, 34);
-        point(q, origin, inner, dir_a, camera);
-        point(at(q, 18), origin, inner, dir_c, camera);
-        // The first far corner reads back the fourth corner just written.
-        let radius = far(a as i16, view, fix32::load_words(q, 18), false);
-        point(at(q, 6), origin, radius, dir_a, camera);
-        let radius = far(c as i16, view, fix32::load_words(q, 6), true);
-        point(at(q, 12), origin, radius, dir_c, camera);
-        at(r, 12)
-    } else {
-        let i = i - 10;
+// Keep each ray's world-space fallback in the same order as the original.
+fn project_ray(b: Array<u16>, origin: Array<u16>, view: Array<u16>, ctx: &Context, i: u16) {
+    let r = ray(b, i);
+    let q = at(r, 12);
+    let a = r[0u16];
+    let c = r[2u16];
+    let dir_a = direction(a, ctx);
+    let dir_c = direction(c, ctx);
+    let inner = fix32::load_words(b, 34);
+    point(q, origin, inner, dir_a, ctx.camera);
+    point(at(q, 18), origin, inner, dir_c, ctx.camera);
+    // The first far corner reads back the fourth corner just written.
+    let radius = far(a as i16, view, fix32::load_words(q, 18), false);
+    point(at(q, 6), origin, radius, dir_a, ctx.camera);
+    let radius = far(c as i16, view, fix32::load_words(q, 6), true);
+    point(at(q, 12), origin, radius, dir_c, ctx.camera);
+}
+
+fn project_rings(b: Array<u16>, origin: Array<u16>, ctx: &Context) {
+    let first = ring(b, 0);
+    let mut previous = at(first, 2);
+    let mut adjacent = false;
+    let inner = fix32::load_words(b, 30);
+    let outer = fix32::load_words(b, 32);
+    let mut i = 0u16;
+    let mut angle = 1820u16;
+    while i < 10 {
         let r = ring(b, i);
-        if fix32::load_words(r, 0) == quad_pool::released() {
-            return false;
+        if fix32::load_words(r, 0) != quad_pool::released() {
+            let q = at(r, 2);
+            // The previous card's end is this card's start.
+            if adjacent {
+                vec3::store_words(q, 12, vec3::load_words(previous, 6));
+                vec3::store_words(q, 18, vec3::load_words(previous, 0));
+            } else {
+                let axes = direction(angle, ctx);
+                point(at(q, 12), origin, outer, axes, ctx.camera);
+                point(at(q, 18), origin, inner, axes, ctx.camera);
+            }
+            if i == 9 && fix32::load_words(first, 0) != quad_pool::released() {
+                let first_quad = at(first, 2);
+                vec3::store_words(q, 0, vec3::load_words(first_quad, 18));
+                vec3::store_words(q, 6, vec3::load_words(first_quad, 12));
+            } else {
+                let next = if i == 9 { 1820 } else { angle + 6552 };
+                let axes = direction(next, ctx);
+                point(q, origin, inner, axes, ctx.camera);
+                point(at(q, 6), origin, outer, axes, ctx.camera);
+            }
+            previous = q;
+            adjacent = true;
+        } else {
+            adjacent = false;
         }
-        let a = 1820 + i * 6552;
-        let c = if i == 9 { 1820 } else { a + 6552 };
-        let dir_a = direction(a, ctx);
-        let dir_c = direction(c, ctx);
-        let inner = fix32::load_words(b, 30);
-        let outer = fix32::load_words(b, 32);
-        point(q, origin, inner, dir_c, camera);
-        point(at(q, 6), origin, outer, dir_c, camera);
-        point(at(q, 12), origin, outer, dir_a, camera);
-        point(at(q, 18), origin, inner, dir_a, camera);
-        at(r, 2)
-    };
-    if q.as_ptr().addr() != source.as_ptr().addr() {
-        let mut word = 24u16;
-        while word < 32 {
-            q[word] = source[word];
-            word += 1;
-        }
+        angle += 6552;
+        i += 1;
     }
-    true
 }
 
 fn geometry(b: Array<u16>, ctx: &Context) {
@@ -241,12 +250,13 @@ fn geometry(b: Array<u16>, ctx: &Context) {
     let view = scratch.as_array();
     let origin = projection_origin(b, ctx, view);
     let mut i = 0u16;
-    while i < 20 {
-        let q = if i < 10 { at(ray(b, i), 12) } else { at(ring(b, i - 10), 2) };
-        project_quad(b, origin, view, ctx, i, q);
+    while i < 10 {
+        project_ray(b, origin, view, ctx, i);
         i += 1;
     }
+    project_rings(b, origin, ctx);
 }
+
 pub fn project(
     state: &State,
     target: fix32,

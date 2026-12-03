@@ -72,7 +72,7 @@ impl Shadows {
         }
     }
 
-    pub fn prepare(&self, frame: &live_fx::Frame, odd: bool) -> ShadowDraw {
+    pub fn prepare(&self, frame: &live_fx::Frame, odd: bool, drawable_cars: u16) -> ShadowDraw {
         let state = &frame.state[0u16];
         let mut terrain = state.map.height_sampler();
         let positions: Buf<u16, 30> = Buf::new([0; 30]);
@@ -82,9 +82,9 @@ impl Shadows {
         let mut count = 0u16;
         while owner < state.car_count && count < CARS {
             let car = &state.cars[owner];
-            if car.visible
+            if drawable_cars & (1u16 << owner) != 0
                 && car.hull[36u16] != 0
-                && project(&mut terrain, car.hull.as_array(), raw)
+                && project(&mut terrain, car.hull.as_array(), raw, &car.ground)
             {
                 let saved = read_dseg_page(3);
                 write_packet(map(), 64 + (first + count) * PACKET_WORDS, raw);
@@ -110,25 +110,30 @@ fn map() -> Array<u16> {
     }
 }
 
-fn project(terrain: &mut ground::World, hull: Array<u16>, points: Array<u16>) -> bool {
+fn project(terrain: &mut ground::World, hull: Array<u16>, points: Array<u16>, ground: &ground::State) -> bool {
     let origin = vec3::load_words(hull, 0);
-    let eight = fix32::from_words(8, 0);
+    // Contact hulls use world axes; the reduced opponent update writes local
+    // corners and its Q12 vehicle basis. Both pass through the same transform.
+    let right = vec3::load_words(hull, 6);
+    let up = vec3::load_words(hull, 12);
+    let forward = vec3::load_words(hull, 18);
     let mut center = vec3::zero();
     let mut i = 0u16;
     while i < 4 {
         let at = 24 + i * 3;
-        let point = origin
-            + vec3::new(
-                fmul_lo32(integer::from_i16(hull[at] as i16), eight),
-                fix32::zero(),
-                fmul_lo32(integer::from_i16(hull[at + 2] as i16), eight),
-            );
+        // A hull vertex spans eight physics units. Scaling its signed local
+        // component by 128 makes the Q16 vector multiply apply 8 / 4096.
+        let scale = fix32::from_words(128, 0);
+        let x = fmul_lo32(integer::from_i16(hull[at] as i16), scale);
+        let y = fmul_lo32(integer::from_i16(hull[at + 1] as i16), scale);
+        let z = fmul_lo32(integer::from_i16(hull[at + 2] as i16), scale);
+        let point = origin + right * x + up * y + forward * z;
         center = center + point;
         vec3::store_words(points, i * 6, point);
         i += 1;
     }
     vec3::store_words(points, 24, center * fix!(0.25));
-    terrain.project_heights(points, 5)
+    terrain.project_heights(points, 5, ground)
 }
 
 fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {

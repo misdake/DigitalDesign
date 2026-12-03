@@ -159,8 +159,12 @@ the six weapon banks and external reservation size stay the same.
 The UFO component updates in DSEG2 beside live vehicle poses and compact route
 data in DSEG3. Nested target methods borrow and restore the collision mapping;
 vehicle spin, collision and race flags retain separate authoritative addresses.
-A 16-byte travel gather per car supplies the complete route-restoration pose
-kernel. Source snapshots cover approach, fade, route restoration/reservation,
+The live transfer binds the complete pose and a 16-byte travel gather for the
+target car. The overlap scan reads the other cars through their position
+addresses. When the target is a vehicle, the UFO update yields at Slot 10 so the
+original route restore and complete pose execute after its frame unwinds. The
+same Tick then reserves the checkpoint, updates visibility and publishes the
+sprite in the original order. Source snapshots cover approach, fade, route restoration/reservation,
 hidden ticks, visibility restoration, overlap-controlled release, departure and
 queued retirement. This continuous entry currently binds racer targets; object
 target methods retain their independent qualification.
@@ -1461,19 +1465,33 @@ fields keep the canonical comparison.
 
 The ordinary ENGLAND entry uses the current player's completed base position
 and attitude for its chase camera. The render View and effect pose come from
-that one sample. Build the world runtime with `--live-input 1 --scope world
+that one sample. The boost update changes the shared pitch, height and distance
+before the chase pose is calculated. The chase camera holds those offsets while
+boost is active and eases back to the authored near settings after it ends.
+Build the world runtime with `--live-input 1 --scope world
 --case 4` to read a digital controller and pace updates at 30 Hz. The race
 clock and update consume 33, 33 and 34 integer milliseconds in sequence.
 Each update schedules its successor from its actual start. A missed display
 interval keeps the previous picture visible and slows race time in wall time.
 Host Replay supplies the original recording's intervals for comparison.
-D-pad steers,
-accelerates and brakes, Cross also accelerates, Square is the handbrake,
-L1/R1 rotate the turret, Circle fires, R2 holds rear view and Select exits.
+D-pad steers, accelerates and brakes. Cross also accelerates, Square is the
+handbrake, L1/R1 rotate the turret, Circle fires, and R2 holds rear view.
+Start toggles pause during countdown, racing and the finish drive. Pause
+presents a banner over the last frame and holds the simulation until Start
+is pressed again. Select or Triangle restarts from the starting grid in any
+of these states, including pause. The game keeps the last controller sample
+across a restart so one press reloads the level once.
+The third-lap crossing records the current position in the standings and the
+sum of all three lap records. The existing primary tank then takes the finish
+AITank route with its current chassis, collision, and effect owners. The tank,
+rivals, scene, and chase view keep updating at the same cadence while the final
+position and time stay fixed.
 The simulator drives that same controller with
 `tankracer-game-flow --ordinary-camera ARTIFACT OUTPUT`. It checks the
 minimum interval between controller samples and compares the submitted
-Views and presented frames with regular timing and with injected delays.
+Views and presented frames with regular timing and with injected delays. It
+also checks the pause overlay, the resumed race sequence, and restart from
+both racing and pause with the restart button held across the reload.
 
 The combined race draws static scenery and foliage from the route and heading
 PVS. It reuses the resolved Prepared links while membership and the prop list
@@ -1487,6 +1505,11 @@ The completed color is queued for display while the CPU records the dynamic
 passes. Submission waits for the old scanout to release its color target.
 In controller mode, the final UI pass draws lap, position, race time, pickup,
 speed and the start or finish signal from the same update as the camera.
+
+After the vehicle and scene constructors finish, the live opponent loader
+places the seven immutable tuning rows in actor-bank words 1088 through 2207.
+The opponent stages read those rows through their existing DSEG2 mapping.
+Level restart reloads the rows after reusing the same space for construction.
 
 Run the CPU instruction simulator and functional GPU/Display through a short recorded
 race clip in the same booted application. The first capture restores the world

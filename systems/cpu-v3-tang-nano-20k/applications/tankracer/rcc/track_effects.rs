@@ -127,22 +127,16 @@ pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
         let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), damping), shift10);
         let vy = fix32::load_words(row, 8) - fix32::from_words(100, 0);
         let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), damping), shift10);
-        fix32::store_words(row, 6, vx);
-        fix32::store_words(row, 8, vy);
-        fix32::store_words(row, 10, vz);
-        fix32::store_words(
-            row,
-            0,
-            fix32::load_words(row, 0) + trunc_scale(fmul_lo32(input.dt, vx), shift8),
-        );
-        let y = fix32::load_words(row, 2) + trunc_scale(fmul_lo32(input.dt, vy), shift8);
+        vec3::store_words(row, 6, vec3::new(vx, vy, vz));
+        let old = vec3::load_words(row, 0);
+        let y = old.y() + trunc_scale(fmul_lo32(input.dt, vy), shift8);
         let floor = fix32::load_words(row, 16);
-        fix32::store_words(row, 2, if y < floor { floor } else { y });
-        fix32::store_words(
-            row,
-            4,
-            fix32::load_words(row, 4) + trunc_scale(fmul_lo32(input.dt, vz), shift8),
+        let next = vec3::new(
+            old.x() + trunc_scale(fmul_lo32(input.dt, vx), shift8),
+            if y < floor { floor } else { y },
+            old.z() + trunc_scale(fmul_lo32(input.dt, vz), shift8),
         );
+        vec3::store_words(row, 0, next);
         let life = (fix32::load_words(row, 12).lo_bits() - life_step) as i16;
         fix32::store_words(row, 12, fix32::from_words(life as u16, (life >> 15) as u16));
         let size = fix32::load_words(row, 14).lo_bits() + size_step;
@@ -189,39 +183,34 @@ pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
         return n(-1);
     }
     let config = style(t, kind);
-    let mut axis = 0u16;
-    while axis < 3 {
-        p(
-            row,
-            axis,
-            g(input.contacts, front * input.contact_stride + axis),
-        );
-        axis += 1;
-    }
-    p(row, 11, side);
-    let local: Buf<u16, 6> = Buf::new([0; 6]);
-    p(
-        local.as_array(),
-        2,
-        -integer::trunc_shift(input.track_speed, 6),
-    );
-    collision::transform(at(row, 6), input.basis, local.as_array(), false);
-    p(
+    vec3::store_words(
         row,
-        3,
-        g(row, 3) + integer::trunc_shift(g(input.velocity, 0), 6),
+        0,
+        vec3::load_words(input.contacts, front * input.contact_stride * 2),
     );
+    p(row, 11, side);
+    // The local launch has only a Z component. Use the third basis row
+    // directly, with the same low-product wrap and arithmetic Q12 shift.
+    let local_z = -integer::trunc_shift(input.track_speed, 6);
+    let basis = vec3::load_words(input.basis, 12);
+    let shift12 = fix32::from_words(16, 0);
+    let shift6 = fix32::from_words(1024, 0);
     let gain = integer::trunc_shift(
         integer::mul(magnitude, g(config, 2)),
         g(config, 3).lo_bits(),
     );
-    p(row, 4, g(row, 4) + gain);
-    p(row, 6, n(2048));
-    p(
+    vec3::store_words(
         row,
-        5,
-        g(row, 5) + integer::trunc_shift(g(input.velocity, 2), 6),
+        6,
+        vec3::new(
+            fmul_lo32(basis.x(), local_z) * shift12
+                + trunc_scale(fix32::load_words(input.velocity, 0), shift6),
+            fmul_lo32(basis.y(), local_z) * shift12 + gain,
+            fmul_lo32(basis.z(), local_z) * shift12
+                + trunc_scale(fix32::load_words(input.velocity, 4), shift6),
+        ),
     );
+    p(row, 6, n(2048));
     p(row, 8, narrow(g(row, 1)));
     p(row, 7, word(g(config, 1) + gain));
     p(s.header, 0, n(0));

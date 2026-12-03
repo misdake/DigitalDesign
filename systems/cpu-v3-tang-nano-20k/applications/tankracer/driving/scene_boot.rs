@@ -9,9 +9,11 @@ pub struct Resources {
     pub surface_count: u16,
     pub inverse_cosine: Array<i16>,
 }
-const INPUT: u16 = 1088;
+pub const SCRATCH_START: u16 = 1088;
+pub const SCRATCH_END: u16 = 2880;
+const INPUT: u16 = SCRATCH_START;
 const OUTPUT: u16 = 1280;
-const CAMERA: u16 = 2880;
+const CAMERA: u16 = SCRATCH_END;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }

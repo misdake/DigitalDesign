@@ -50,15 +50,18 @@ fn rotation(seed: Array<u16>) -> fix32 {
     fix32::from_words((v.lo_bits() >> 4) | (v.hi_bits() << 12), 0)
 }
 fn velocity(row: Array<u16>, input: &Input, rising: bool) {
-    let mut axis = 0u16;
-    while axis < 3 {
-        let mut value = integer::trunc_shift(g(input.velocity, axis), 6);
-        if rising && axis == 1 {
-            value = value + n(800);
-        }
-        p(row, 3 + axis, value);
-        axis += 1;
-    }
+    let speed = vec3::load_words(input.velocity, 0);
+    let shift6 = fix32::from_words(1024, 0);
+    let lift = if rising { n(800) } else { fix32::zero() };
+    vec3::store_words(
+        row,
+        6,
+        vec3::new(
+            trunc_scale(speed.x(), shift6),
+            trunc_scale(speed.y(), shift6) + lift,
+            trunc_scale(speed.z(), shift6),
+        ),
+    );
 }
 fn ordinary(row: Array<u16>, input: &Input, side: u16, life: fix32, seed: Array<u16>) -> bool {
     velocity(row, input, false);
@@ -70,15 +73,11 @@ fn ordinary(row: Array<u16>, input: &Input, side: u16, life: fix32, seed: Array<
     }
     p(row, 6, value);
     p(row, 7, n(8000));
-    let mut axis = 0u16;
-    while axis < 3 {
-        p(
-            row,
-            axis,
-            g(input.contacts, side * 2 * input.contact_stride + axis),
-        );
-        axis += 1;
-    }
+    vec3::store_words(
+        row,
+        0,
+        vec3::load_words(input.contacts, side * input.contact_stride * 4),
+    );
     let mut direction = n(0);
     if side == 0 {
         direction = n(1);
@@ -176,15 +175,13 @@ pub fn step(
         let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), drag), shift10);
         let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), drag), shift10);
         let vy = fix32::load_words(row, 8) + fix32::from_words(20, 0);
-        fix32::store_words(row, 6, vx);
-        fix32::store_words(row, 10, vz);
-        fix32::store_words(row, 8, vy);
-        let x = fix32::load_words(row, 0) + trunc_scale(fmul_lo32(vx, dt), shift8);
-        let y = fix32::load_words(row, 2) + trunc_scale(fmul_lo32(vy, dt), shift8);
-        let z = fix32::load_words(row, 4) + trunc_scale(fmul_lo32(vz, dt), shift8);
-        fix32::store_words(row, 0, x);
-        fix32::store_words(row, 2, y);
-        fix32::store_words(row, 4, z);
+        vec3::store_words(row, 6, vec3::new(vx, vy, vz));
+        let displacement = vec3::new(
+            trunc_scale(fmul_lo32(vx, dt), shift8),
+            trunc_scale(fmul_lo32(vy, dt), shift8),
+            trunc_scale(fmul_lo32(vz, dt), shift8),
+        );
+        vec3::store_words(row, 0, vec3::load_words(row, 0) + displacement);
         let life = (row[12u16] - life_step) as i16;
         p(row, 6, n(life));
         if life <= 0 {
@@ -254,11 +251,11 @@ pub fn step(
                     at(sockets, (body * 18 + socket.lo_bits() * 3) * 2),
                     false,
                 );
-                let mut axis = 0u16;
-                while axis < 3 {
-                    p(row, axis, g(row, axis) + g(pose, 9 + axis));
-                    axis += 1;
-                }
+                vec3::store_words(
+                    row,
+                    0,
+                    vec3::load_words(row, 0) + vec3::load_words(pose, 18),
+                );
                 p(row, 10, n(0));
             } else if free == 65535 {
                 free = slot;

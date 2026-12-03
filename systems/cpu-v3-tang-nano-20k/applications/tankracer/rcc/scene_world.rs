@@ -98,6 +98,15 @@ fn copy_words(mut destination: Array<u16>, source: Array<u16>, count: u16) {
 pub fn load_collider(world: &World, index: u16, out: Array<u16>) -> bool {
     transfer(world, index, out, 0, 60, false)
 }
+// Route targets need the center while the collider bank is mapped.
+pub fn load_collider_position(world: &World, index: u16, out: Array<u16>) -> bool {
+    if index >= world.count { return false; }
+    if index < world.fixed_count {
+        vec3::store_words(out, 0, vec3::load_words(world.colliders, index * 60 + 2));
+        return true;
+    }
+    transfer(world, index, out, 2, 6, false)
+}
 // Snapshot XYZ and the low radius word before switching to the spatial grid.
 pub fn load_collider_placement(world: &World, index: u16, mut out: Array<u16>) -> bool {
     if index >= world.count {

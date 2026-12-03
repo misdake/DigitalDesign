@@ -7,6 +7,7 @@ mod gpu_api;
 use gpu_api::*;
 
 // Compensate for the texture derivative footprint on mipmapped scene materials.
+pub const OPAQUE_MAP_LOD_BIAS: fix32 = fix!(-1.5);
 pub const SCENE_LOD_BIAS: fix32 = fix!(-0.5);
 
 pub const EFFECT_BLEND: BlendMode = BlendMode::SrcOver;

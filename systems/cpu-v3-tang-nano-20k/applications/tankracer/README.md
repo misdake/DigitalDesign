@@ -1,5 +1,65 @@
 # Tank Racer renderer
 
+## Play the ENGLAND race on the host
+
+Reuse a live Tank Racer application snapshot, or build one from the Tank Racer
+reference checkout and open the same window:
+
+```powershell
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --snapshot PATH-TO-LIVE-SNAPSHOT
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --reference PATH-TO-TankRacerCUP/Cargo.toml --static-visibility pvs
+```
+
+The window accepts the keyboard and Windows XInput slot 0. A held keyboard
+control takes priority. Keep the window focused while playing.
+
+| Keyboard | XInput | Action |
+| --- | --- | --- |
+| W / Up | RT | Accelerate |
+| S / Down | LT | Brake / reverse |
+| A, D / Left, Right | Left stick | Steer |
+| F | LB / X | Handbrake |
+| Q, E | Right stick | Turn turret |
+| Space | A / B / RB | Fire |
+| Left Shift | | Horn |
+| Hold R | Hold Y | Rear view |
+| Enter | Menu / Start | Pause / resume |
+| Backspace / T | View / Back | Restart the race |
+
+Both sticks use their horizontal axis. The triggers and sticks feed the race's
+digital input ramp with separate engagement and release thresholds.
+
+Pause and restart are available during the countdown, race and finish drive.
+Restart also works while paused. Escape or closing the window ends the host
+session. The game's 33/33/34 ms
+updates target 30 Hz. The simulator gives Display 60 Hz presentation
+opportunities, and a slow frame plays late without accelerating subsequent
+game updates to catch up. The window title shows the number of vblanks since
+the preceding presentation. `--gpu-mode serial` selects synchronous GPU
+submission, and `--raster-threads N` sets the functional raster pool size in
+either mode. The default `parallel` mode lets the instruction CPU overlap
+GPU work. Use `--seconds N` for a shorter session or `--headless --presents N`
+for a bounded startup check.
+
+When launching an existing CB06 directly with `cpu-v3-display-sim`, add
+`--tankracer --window --keyboard --xinput-slot 0` on Windows to select the same
+controller bindings and title.
+
+Use the actual game update/input path for a fixed-length host A/B:
+
+```powershell
+cargo run --release -p cpu-v3-tang-nano-20k --bin tankracer-game-flow -- --ordinary-gpu-ab PATH-TO-LIVE-SNAPSHOT INPUT.pad 480 8 NEW-OUTPUT-DIRECTORY
+```
+
+The little-endian `.pad` stream supplies an active-high DS2 button word per game
+frame. Both modes run the same CB06 package and controls, with simulated game
+time and immediate vblank for each requested swap. The checker compares the
+entire native RGB565 and D16 storage, six physics banks, display ownership and
+submission count on every frame. Timings exclude the comparison work and host
+sleep. The summary reports cold startup separately from steady frame throughput.
+
+## Recorded rendering
+
 The default scene is `assets/england/scene-grid-atlas.zip`, paired with
 `assets/england/cameras-replay.json.gz`: 60 seconds of actual Rust driving at
 30 samples/s. `--camera` and `--map` select alternative staged inputs.
@@ -29,7 +89,7 @@ separate effect pass in `rcc/effects.rs`, with SrcOver, LessEqual and disabled
 depth writes. `rcc/render_settings.rs` records the selected settings.
 
 This scene uses a 512-square atlas with an 8×8 grid of 64-square sampling cells,
-trilinear filtering and a −0.5-level application LOD bias. All 31 64-square
+trilinear filtering and a −1.5-level LOD bias for opaque map geometry. Cutout and blended map materials use −0.5. All 31 64-square
 sources and seven 128-square sources retain their original resolution. A large
 source occupies four cells and stops at its 2×2 mip; smaller sources stop at
 1×1. Every opaque draw shares the same view and command-ring state. IGATE and

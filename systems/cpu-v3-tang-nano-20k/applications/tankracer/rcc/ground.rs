@@ -201,15 +201,30 @@ impl World {
     }
 
     // A decal stays within one cell in the common case. Restore DSEG3 after the batch.
-    pub fn project_heights(&mut self, points: Array<u16>, count: u16) -> bool {
+    pub fn project_heights(&mut self, points: Array<u16>, count: u16, ground: &State) -> bool {
         let saved = read_dseg_page(3);
+        // Start with this car's certified suspension face. The decal owns the
+        // local cursor as it visits the corners and center in their original order.
+        let mut hint = terrain::no_contact_hint();
+        if self.contact_geometry_proven && ground.hints.as_ptr().addr() != 0 {
+            hint = ground.hints[0u16];
+        }
         let mut i = 0u16;
         while i < count {
             let at = i * 6;
             let x = fix32::load_words(points, at);
             let z = fix32::load_words(points, at + 4);
-            let cell = self.bind(x, z);
-            let plane = self.terrain.height_cell(cell, x, z);
+            let scale = fix32::from_words(8192, 0);
+            let sx = x * scale;
+            let sz = z * scale;
+            let cell = self.terrain.cell_scaled(sx, sz);
+            self.bind_cell(cell);
+            let mut plane = terrain::Plane { status: 0, height: fix32::zero() };
+            if self.contact_geometry_proven {
+                plane = self.terrain.height_cached_scaled(cell, sx, sz, &mut hint);
+            } else {
+                plane = self.terrain.height_cell(cell, x, z);
+            }
             if plane.status != 1 {
                 break;
             }

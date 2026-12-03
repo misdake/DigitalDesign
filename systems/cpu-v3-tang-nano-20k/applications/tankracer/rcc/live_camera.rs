@@ -9,25 +9,33 @@ pub struct Chase {
     pitch: fix32,
     yaw: fix32,
     initialized: bool,
+    displacement: Array<u16>,
 }
 
 impl Chase {
-    pub fn new() -> Self {
+    pub fn new(displacement: Array<u16>) -> Self {
+        if crate::DRIVING_LIVE_INPUT && !crate::DRIVING_HOST_REPLAY {
+            attitude::put(displacement, 0, tuning(3));
+            attitude::put(displacement, 1, tuning(1));
+            attitude::put(displacement, 2, tuning(2));
+        }
         Self {
             pitch: fix32::zero(),
             yaw: fix32::zero(),
             initialized: false,
+            displacement,
         }
     }
 
     /// The first 24 words are the Q16 View. The next 24 are the published
     /// camera position and original Q12 basis consumed by effect geometry.
+    /// Control bits request rear view (0) and hold boost displacement (1).
     pub fn advance(
         &mut self,
         car: &driving::Car,
         config: &driving::Config,
         dt: fix32,
-        rear: bool,
+        controls: u16,
         output: Array<u16>,
     ) {
         let basis = car.attitude;
@@ -42,6 +50,14 @@ impl Chase {
             attitude::get(basis, 8),
         );
         let pitch_bias = tuning(3);
+        let mut camera_pitch = pitch_bias;
+        let mut height = tuning(1);
+        let mut distance = tuning(2);
+        if crate::DRIVING_LIVE_INPUT {
+            camera_pitch = attitude::get(self.displacement, 0);
+            height = attitude::get(self.displacement, 1);
+            distance = attitude::get(self.displacement, 2);
+        }
         if !self.initialized {
             self.pitch = pitch;
             self.yaw = yaw;
@@ -57,9 +73,9 @@ impl Chase {
             let next_pitch = self.pitch + integer::div(rotation, n(-4550));
             self.pitch = settle(pitch, pitch_delta, next_pitch);
         }
-        let mut view_pitch = self.pitch + pitch_bias;
+        let mut view_pitch = self.pitch + camera_pitch;
         let mut view_yaw = self.yaw;
-        if rear {
+        if controls & 1 != 0 {
             view_pitch = pitch_bias - self.pitch;
             view_yaw = view_yaw + n(32760);
         }
@@ -84,14 +100,36 @@ impl Chase {
         let mut i = 0u16;
         while i < 3 {
             let offset = fmul_lo32(attitude::get(pose, 3 + i), tuning(0))
-                + fmul_lo32(attitude::get(pose, 6 + i), tuning(1))
-                + fmul_lo32(attitude::get(pose, 9 + i), tuning(2));
+                + fmul_lo32(attitude::get(pose, 6 + i), height)
+                + fmul_lo32(attitude::get(pose, 9 + i), distance);
             let base = attitude::get(car.motion, 9 + i);
             attitude::put(pose, i, integer::sar(base + integer::sar(offset, 12), 3));
             i += 1;
         }
         publish_view(output, pose);
+        if crate::DRIVING_LIVE_INPUT && controls & 2 == 0 {
+            // The current View still uses the offsets from the completed entity tick.
+            // Restore the authored offsets for the next tick once boost is inactive.
+            attitude::put(self.displacement, 0, restore(camera_pitch, pitch_bias, dt));
+            attitude::put(self.displacement, 1, restore(height, tuning(1), dt));
+            attitude::put(self.displacement, 2, restore(distance, tuning(2), dt));
+        }
     }
+}
+
+fn restore(value: fix32, goal: fix32, dt: fix32) -> fix32 {
+    let amount = n(dt.lo_bits() as i16);
+    let delta = value - goal;
+    if delta >= -amount && delta <= amount {
+        return goal;
+    }
+    let remaining = if delta > amount {
+        delta - amount
+    } else {
+        delta + amount
+    };
+    let factor = fix32::from_words(dt.lo_bits() & 255, 0);
+    goal + remaining - integer::trunc_shift(fmul_lo32(remaining, factor), 9)
 }
 
 fn n(value: i16) -> fix32 {

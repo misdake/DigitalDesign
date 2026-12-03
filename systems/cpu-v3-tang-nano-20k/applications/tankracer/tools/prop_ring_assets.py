@@ -121,7 +121,8 @@ def link_native_materials(assets, path, props, mesh):
     return list(slots), bindings, texture_bytes
 
 
-def build(assets, path, directory, route, origin, scale, scene_sha256, native_materials=False):
+def build(assets, path, directory, route, origin, scale, scene_sha256, native_materials=False,
+          excluded_rows=()):
     with zipfile.ZipFile(path) as archive:
         source = json.loads(archive.read('props.json'))
         if (source['format'], source['scene'], source['scale']) != (
@@ -131,7 +132,8 @@ def build(assets, path, directory, route, origin, scale, scene_sha256, native_ma
             raise ValueError('prop and route assets must come from the same authored scene')
         if len(directory) != route['segment_count'] * SEGMENT_WORDS:
             raise ValueError('invalid prop route directory')
-        props, spans = selection(source['props'], directory, origin, scale, route['camera_corridor'])
+        resident = [p for p in source['props'] if p['id'] - 1 not in excluded_rows]
+        props, spans = selection(resident, directory, origin, scale, route['camera_corridor'])
         if not 0 < len(props) < 256 or len({p['id'] for p in props}) != len(props):
             raise ValueError('invalid prop identities or ring size')
         meshlets = source['meshlets']

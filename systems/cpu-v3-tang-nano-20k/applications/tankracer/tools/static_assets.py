@@ -20,6 +20,7 @@ import range_pvs
 import camera_path
 import dynamic_assets
 import live_assets
+import live_fragment_assets
 import render_stage
 import prop_ring_assets
 
@@ -42,11 +43,12 @@ def add_race_hud(assets):
 
     art = Path(__file__).resolve().parents[1] / 'assets/hud/race-hud.png'
     with Image.open(art) as image:
-        if image.size != (216, 64):
-            raise ValueError('race HUD expects an icon strip, instrument tiles and heading tiles')
+        if image.size != (216, 128):
+            raise ValueError('race HUD expects icon, instrument, heading and banner tiles')
         pixels = image.convert('RGBA').load()
 
-    atlas = ui_font.base_asset('ABCDEFGHIJKLMNOPQRSTUVWXYZ/ : .')
+    atlas = bytearray()
+
     def tile(x, y):
         for row in range(16):
             for col in range(8):
@@ -70,9 +72,24 @@ def add_race_hud(assets):
     for col in range(18):  # pictograms, end cap, slash, clock punctuation and ordinal suffixes
         tile(col * 8, 48)
 
+    start = len(atlas) // 256
+    for signal in range(4):  # 3, 2, 1, GO
+        for row in range(2):
+            for col in range(6):
+                tile(signal * 48 + col * 8, 64 + row * 16)
+
+    finish = len(atlas) // 256
+    pause = finish + 24
+    for banner in range(2):
+        for row in range(2):
+            for col in range(12):
+                tile(banner * 96 + col * 8, 96 + row * 16)
+
     assets.atlas('RACE_FONT', atlas)
-    assets.sources.update((*ui_font.SOURCES, art))
-    for name, first in [('ICONS', icons), ('INSTRUMENT', instrument), ('DIGITS', digits), ('HEADING', heading)]:
+    assets.sources.update((Path(ui_font.__file__), art))
+    for name, first in [('ICONS', icons), ('INSTRUMENT', instrument), ('DIGITS', digits),
+                        ('HEADING', heading), ('START', start), ('FINISH', finish),
+                        ('PAUSE', pause)]:
         assets.declarations.append(f'pub const HUD_{name}:u16={first};\n')
 
 
@@ -684,7 +701,9 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
             props_input = Path(os.environ['TANKRACER_PROP_RING_INPUT'])
         props_code, props_info = prop_ring_assets.build(
             assets, props_input, ring[1], ring[2], origin, scale,
-            route_input[0]['source']['scene_sha256'], native_materials=combined)
+            route_input[0]['source']['scene_sha256'], native_materials=combined,
+            excluded_rows=live_fragment_assets.shatter_objects(fragment_catalog)
+            if combined and fragment_catalog is not None else ())
         extra += props_code
     else:
         extra += prop_ring_assets.disabled()
@@ -869,7 +888,10 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
     else:
         extra += dynamic_assets.disabled(len(cameras))
     extra += word_table('MAP_LIVE_ORIGIN', [word for axis in origin for word in q16(axis * scale)])
-    extra += word_table('MAP_LIVE_SCALE', q16(scale))
+    lo, hi = q16(scale)
+    centered = all(q16(axis * scale) == (0, 0) for axis in origin)
+    extra += f"pub const MAP_SCALE_LO: u16 = {lo};\npub const MAP_SCALE_HI: u16 = {hi};\n"
+    extra += f"pub const MAP_CENTERED: bool = {str(centered).lower()};\n"
     stage = dict(bytes=0)
     if combined:
         fragment_scratch = dynamic_info['fragment_scratch_words']

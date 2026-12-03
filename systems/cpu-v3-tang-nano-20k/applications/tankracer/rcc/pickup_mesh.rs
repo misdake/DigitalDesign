@@ -23,16 +23,24 @@ const EYE: u16 = AXES + 24;
 const SOURCES: u16 = EYE + 6;
 const SOURCE_WORDS: u16 = 19;
 const INTERSECTION_AXES: u16 = SOURCES + LIVE_PROJECTED_LIGHT_FACES * SOURCE_WORDS;
+// The GPU's original mesh extent ends here. The same CPU page has a
+// separate tail for the draw order and the per-owner shield records.
+const GEOMETRY_SECTORS: u16 = 224;
+const ALPHA_WORD: u16 = GEOMETRY_SECTORS * 64;
+const SHIELD_WORD: u16 = ALPHA_WORD + LIVE_ALPHA_WORDS;
+pub const SHIELD_ORDER_WORDS: u16 = 16384 - SHIELD_WORD;
 const DEPTH: u16 = 15;
 const FRACTION: u16 = 17;
 const TEXTURE: u16 = 18;
+const CLIPPED_BAND: u16 = 0x8000;
+pub const BAND_FACE_COUNT: u16 = 24;
 
-pub const FIRST_FACE: u16 = 0x3e80;
+pub const FIRST_FACE: u16 = 0x3d80;
 
 #[static_buffer]
 const PICKUP_GEOMETRY: StaticBuffer = StaticBuffer::new(
     if LIVE_PICKUP_STYLE_COUNT != 0 {
-        28672
+        32768
     } else {
         128
     },
@@ -81,9 +89,9 @@ impl Batch {
         self.sources = 0;
     }
 
-    pub fn publish(&mut self, pose: Array<u16>, sector: u16, depth: fix32, fraction: u16) -> u16 {
-        let saved = read_dseg_page(3);
-        let mut words = map();
+    // The source record and its alpha index share the caller's bound page.
+    pub fn publish_bound(&mut self, pose: Array<u16>, sector: u16, depth: fix32, fraction: u16) -> u16 {
+        let mut words = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
         let first = SOURCES + self.sources * SOURCE_WORDS;
         vec3::store_words(words, first, vec3::load_words(pose, 1));
         vec3::store_words(words, first + 6, vec3::load_words(pose, 7));
@@ -92,10 +100,39 @@ impl Batch {
         fix32::store_words(words, first + DEPTH, depth);
         words[first + FRACTION] = fraction;
         words[first + TEXTURE] = sector;
-        unsafe { write_dseg_page(3, saved) };
         let part = FIRST_FACE + self.sources;
         self.sources += 1;
         part
+    }
+
+    pub fn publish_clipped_band_bound(
+        &mut self, points: Array<u16>, metadata: Array<u16>, mut alpha: Array<u16>,
+    ) {
+        let mut words = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+        let first = SOURCES + self.sources * SOURCE_WORDS;
+        let first_alpha = alpha[0u16] + 1;
+        let mut face = 0u16;
+        while face < BAND_FACE_COUNT {
+            let target = first + face * SOURCE_WORDS;
+            let source = face * 4;
+            words[target + 12] = first;
+            fix32::store_words(words, target + DEPTH, fix32::load_words(metadata, source));
+            words[target + FRACTION] = metadata[source + 2] | CLIPPED_BAND;
+            words[target + TEXTURE] = metadata[source + 3];
+            alpha[first_alpha + face] = FIRST_FACE + self.sources + face;
+            face += 1;
+        }
+        // Two shared points fit in each source record's unused pose fields.
+        // Retain them only for the single-face command-buffer fallback.
+        let mut pair = 0u16;
+        while pair < 13 {
+            let target = first + pair * SOURCE_WORDS;
+            vec3::store_words(words, target, vec3::load_words(points, pair * 12));
+            vec3::store_words(words, target + 6, vec3::load_words(points, pair * 12 + 6));
+            pair += 1;
+        }
+        alpha[0u16] += BAND_FACE_COUNT;
+        self.sources += BAND_FACE_COUNT;
     }
 
     pub fn begin(&self, view: &Mat3x4) {
@@ -136,6 +173,10 @@ impl Batch {
         let saved = read_dseg_page(3);
         let mut words = map();
         let first = source_word(item);
+        if words[first + FRACTION] & CLIPPED_BAND != 0 {
+            restore(saved);
+            return;
+        }
         let sector = words[first + TEXTURE];
         let pose = unsafe { words.as_ptr().add(first as i16).as_u16_array() };
         let mut axis = 0u16;
@@ -356,7 +397,7 @@ impl Batch {
         };
         let material = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);
         // Only the active range needs a directory cache while recording.
-        let backing = GpuMemory::from_buffer(PICKUP_GEOMETRY);
+        let backing = unsafe { GpuMemory::from_sectors(PICKUP_GEOMETRY.first_sector(), GEOMETRY_SECTORS) };
         let desc = MeshDesc::from_memory(backing, 0, SLOTS);
         let mesh = Mesh::from_native(desc.subset(first, length));
         let transform = &self.transform;
@@ -420,7 +461,7 @@ pub fn depth_mapped(item: u16) -> fix32 {
 #[inline]
 pub fn fraction_mapped(item: u16) -> u16 {
     let words = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
-    words[source_word(item) + FRACTION]
+    words[source_word(item) + FRACTION] & !CLIPPED_BAND
 }
 
 pub fn fallback(item: u16, mut pose: Array<u16>) -> u16 {
@@ -428,7 +469,9 @@ pub fn fallback(item: u16, mut pose: Array<u16>) -> u16 {
     let words = map();
     let first = source_word(item);
     let sector = words[first + TEXTURE];
-    if sector != 0 {
+    if words[first + FRACTION] & CLIPPED_BAND != 0 {
+        band_fallback(words, first, pose);
+    } else if sector != 0 {
         let mut i = 0u16;
         while i < 15 {
             pose[i] = words[first + i];
@@ -439,10 +482,58 @@ pub fn fallback(item: u16, mut pose: Array<u16>) -> u16 {
     sector
 }
 
+fn band_fallback(words: Array<u16>, first: u16, mut pose: Array<u16>) {
+    let start = words[first + 12];
+    let face = (first - start) / SOURCE_WORDS;
+    let pair = start + (face >> 1) * SOURCE_WORDS;
+    let corner = pair + SOURCE_WORDS + 6;
+    let second = if face & 1 == 0 { corner } else { pair + 6 };
+    let third = if face & 1 == 0 { corner - 6 } else { corner };
+    let origin = vec3::load_words(words, pair);
+    let x = vec3::load_words(words, second) - origin;
+    let y = vec3::load_words(words, third) - origin;
+    pose[0u16] = quad_edge(x.x());
+    pose[1u16] = quad_edge(x.y());
+    pose[2u16] = quad_edge(x.z());
+    pose[3u16] = quad_edge(y.x());
+    pose[4u16] = quad_edge(y.y());
+    pose[5u16] = quad_edge(y.z());
+    pose[6u16] = 0;
+    pose[7u16] = 0;
+    pose[8u16] = 0;
+    vec3::store_words(pose, 9, origin);
+}
+
+// Convert a Q16.16 render edge divided by four to a signed Q12 basis.
+#[inline]
+pub fn quad_edge(edge: fix32) -> u16 {
+    (edge.lo_bits() >> 6) | (edge.hi_bits() << 10)
+}
+
 pub fn restore(saved: u16) {
     if read_dseg_page(3) != saved {
         unsafe { write_dseg_page(3, saved) };
     }
+}
+
+// Live publishing may be holding a game or palette page. Keep that mapping
+// across the CPU-only list update. Sorting and recording hold this page.
+pub fn bind_order() -> u16 {
+    let saved = read_dseg_page(3);
+    if LIVE_PICKUP_STYLE_COUNT != 0 {
+        map();
+    }
+    saved
+}
+
+#[inline]
+pub fn ordered_parts() -> Array<u16> {
+    unsafe { Ptr::from_addr(0xc000 + ALPHA_WORD).as_u16_array() }
+}
+
+#[inline]
+pub fn shield_order() -> Array<u16> {
+    unsafe { Ptr::from_addr(0xc000 + SHIELD_WORD).as_u16_array() }
 }
 
 fn map() -> Array<u16> {

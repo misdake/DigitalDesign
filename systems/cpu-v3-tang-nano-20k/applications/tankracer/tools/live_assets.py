@@ -4,11 +4,14 @@ import json
 import struct
 import zipfile
 
+from mesh_source import PositionEncoding, Vertex
+
 import alpha_order
 import dynamic_assets
 import live_fragment_assets
 import live_sprite_assets
 import live_track_assets
+import pickup_light_assets
 import spark_assets
 
 
@@ -127,50 +130,39 @@ def surface_models(output, placed):
         models.append((obj, row, points))
     return models
 
-def blast_band_shapes(assets, sine_path):
+def blast_models(sine_path, meshlets, relocations, models, draws, texture):
+    # Tiles 0..79 describe annular bands; tiles 80..179 describe radial streaks.
+    # Four tiles per tint hold the two authored triangles and their edge variants.
     sine = struct.unpack('<20480h', sine_path.read_bytes())
-    # Start at radius 10, grow by 45 per game millisecond and release above 20480.
-    # The 33, 33, 34 ms schedule allows three phases at birth.
-    radii = set()
-    for phase in range(3):
-        age = 0
-        while True:
-            elapsed = (phase + age) * 100 // 3 - phase * 100 // 3
-            inner = 10 + 45 * elapsed
-            if inner > 20480:
-                break
-            radii.add(inner)
-            age += 1
-    radii = sorted(radii)
-
-    def trunc_q12(value):
-        return -(abs(value) >> 12) if value < 0 else value >> 12
-
-    payload = bytearray()
-    for inner in radii:
-        for i in range(13):
-            angle = i * 5461 >> 2
-            for radius in (inner, inner - (inner >> 2)):
-                payload += struct.pack('<hh', trunc_q12(radius * sine[4096 + angle]),
-                                       trunc_q12(radius * sine[angle]))
-    assets.bytes('LIVE_BAND_SHAPES', payload)
-    # Each three-tick period adds 100 ms. Emit the five offsets in that
-    # period as immediates so the replay build needs no resident key table.
-    start = radii[0]
-    period = 45 * 100
-    offsets = [radius - start for radius in radii if radius < start + period]
-    if any(radius != start + period * (i // len(offsets)) + offsets[i % len(offsets)]
-           for i, radius in enumerate(radii)):
-        raise ValueError('blast band radii do not follow the fixed-tick period')
-    source = [f'pub const LIVE_BAND_SHAPE_COUNT:u16={len(radii)};\n',
-              f'pub const LIVE_BAND_RADIUS_START:u16={start};\n',
-              f'pub const LIVE_BAND_RADIUS_PERIOD:u16={period};\n',
-              f'pub const LIVE_BAND_PERIOD_SHAPES:u16={len(offsets)};\n',
-              '#[inline]\npub fn live_band_phase(radius:u16)->u16 {\n']
-    for i, offset in enumerate(offsets):
-        source.append(f'    if radius=={offset} {{return {i};}}\n')
-    source.append('    LIVE_BAND_SHAPE_COUNT\n}\n')
-    return ''.join(source)
+    directions = [(sine[4096 + (i * 5461 >> 2)] / 4096,
+                   sine[i * 5461 >> 2] / 4096) for i in range(13)]
+    band = []
+    for i in range(12):
+        a, b = directions[i:i + 2]
+        band.append(((4 * a[0], 4 * a[1], 0), (3 * a[0], 3 * a[1], 0),
+                     (3 * b[0], 3 * b[1], 0), (4 * b[0], 4 * b[1], 0)))
+    ray = [((4, 4, 0), (4, -4, 0), (-4, -4, 0), (-4, 4, 0))]
+    first = len(models) // 10
+    for tile in range(0, 180, 4):
+        points = []
+        for corners in band if tile < 80 else ray:
+            for face, indices in enumerate(((0, 2, 3), (0, 1, 2))):
+                addr = tile + face
+                u, v = (addr % 16) * 16 + 0.5, (addr // 16) * 16 + 0.5
+                for corner, uv in zip(indices, ((u, v), (u + 15, v), (u, v + 15))):
+                    points.append(Vertex(corners[corner], uv=(uv[0] / 256, uv[1] / 256)))
+        start = len(relocations)
+        for offset in range(0, len(points), 36):
+            chunk = points[offset:offset + 36]
+            faces = [(i, i + 1, i + 2) for i in range(0, len(chunk), 3)]
+            count = live_sprite_assets.append_geometry(
+                meshlets, relocations, len(relocations), chunk, faces,
+                encoding=PositionEncoding((-4, -4, 0), 10), cull_negative=False)
+            if count != 1:
+                raise ValueError("blast template chunk exceeds one meshlet")
+        models.extend(struct.pack('<5H', len(draws), 1, 4, 2048, 16384))
+        draws.append((start, len(relocations) - start, texture, 65535, 65535, 2, 0, 0))
+    return first
 
 
 def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices=None,
@@ -178,7 +170,13 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
     archive = directory / 'dynamic-scene.zip'
     sprites_path = directory / 'live-sprites.zip'
     sprites = live_sprite_assets.manifest(sprites_path)
+    ufo_material, = (row['material'] for row in sprites['textures'] if row['name'] == 'ufo')
     pickup_styles = len(sprites['pickup_lights']['keys'])
+    pickup_presets = ()
+    if fragment_catalog is not None:
+        assets.sources.add(type(archive)(pickup_light_assets.__file__))
+        pickup_presets = tuple(pickup_light_assets.frames(
+            fragment_catalog, scale, sprites['pickup_lights']['keys']))
     roles_path = directory / 'live-models.json'
     roles = json.loads(roles_path.read_bytes())
     if roles['format'] != 'tankracer.live-model-roles.v1':
@@ -198,11 +196,23 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         raise ValueError('live track phase zero must match the base vehicle model')
     track_bases = {side[0] for pair in tracks for side in pair}
     fragments = []
+    shatter_rows, shatter_models = [], []
     if fragment_catalog is not None:
         fragments = live_fragment_assets.read_models(fragment_catalog, roles['fragment_textures'])
+        shatter_rows, shatter_models = live_fragment_assets.read_shatter(
+            fragment_catalog, roles['fragment_textures'])
     fragment_meshlets = sum(len(shape[2]) for _, _, shape in fragments)
+    shatter_meshlets = sum(len(records) for _, _, records in shatter_models)
     # Role keys and prop_rows both index the zero-based world collider table.
     placed = {int(key): value for key, value in roles['placed'].items()}
+    shatter_ids = {obj for obj, *_ in shatter_rows}
+    if shatter_ids:
+        props = directory / 'opaque-props.zip'
+        assets.sources.add(props)
+        with zipfile.ZipFile(props) as package:
+            intact = {row['id'] - 1: roles['prop_models'][row['shape']]
+                      for row in json.loads(package.read('props.json'))['props']}
+        placed.update({obj: intact[obj] for obj in shatter_ids})
     overlap = sorted(placed.keys() & set(prop_rows))
     if overlap:
         raise ValueError(f'world objects assigned to both live models and the prop ring: {overlap}')
@@ -243,6 +253,11 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                 continue
             model_rows.extend(struct.pack('<5H', len(pending), count, mask, radius, distance))
             pending.extend(all_draws[first:first + count])
+        beam_first, beam_count, *_ = original[weapons['ufo_beam']]
+        beam_draws = all_draws[beam_first:beam_first + beam_count]
+        if not beam_draws or any(draw[5] != 2 for draw in beam_draws):
+            raise ValueError('the late UFO beam requires only alpha draws')
+        beam_meshlets = {i for first, count, *_ in beam_draws for i in range(first, first + count)}
         used_meshlets = sorted({index for first, count, *_ in pending
                                 for index in range(first, first + count)})
         player_models = []
@@ -270,7 +285,8 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         if mask != 5:
             raise ValueError('ROLLS needs opaque and ordinary alpha batches')
         rolls_faces = list(alpha_faces(all_draws[start:start + count], mesh, offsets))
-        directory_size = len(used_meshlets) + player_meshlets + track_meshlets + fragment_meshlets + 58
+        directory_size = (len(used_meshlets) + player_meshlets + track_meshlets + fragment_meshlets
+                          + shatter_meshlets + live_sprite_assets.meshlet_capacity(sprites))
         surface_sources = {placed[obj] for obj, _, _ in surfaces}
         surface_users = {obj for obj, _, _ in surfaces}
         if any(model in surface_sources and obj not in surface_users for obj, model in placed.items()):
@@ -282,6 +298,8 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         for model in models:
             first, count, *_ = original[model]
             used = {i for start, n, *_ in all_draws[first:first + count] for i in range(start, start + n)}
+            if model != weapons['ufo_beam'] and beam_meshlets.intersection(used):
+                raise ValueError('UFO beam culling requires private meshlets')
             if model in surface_sources and base_meshlets.intersection(used):
                 raise ValueError('two deformable templates share a native meshlet')
             if model in surface_sources:
@@ -300,8 +318,9 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             first, count, *_ = original[model]
             directory_size += sum(draw[1] for draw in all_draws[first:first + count])
         directory_size += len(track_slots) - 2
-        directory_size += sprites['shield']['faces'] + 16 * sprites['flame']['faces'] - 1
         directory_size += spark_assets.MESHLET_COUNT + live_sprite_assets.SMOKE_PAGE_PAIRS
+        if pickup_presets:
+            directory_size += pickup_light_assets.MESHLET_LIMIT + 65
         if fragment_catalog is not None:
             directory_size += 6
         meshlets = bytearray((directory_size * 4 + 127) & ~127)
@@ -317,12 +336,27 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             struct.pack_into('<HH', meshlets, index * 4, 0, sectors_minus_one)
             relocations.append((index * 4, len(meshlets)))
             meshlets.extend(mesh[offset:end])
+            if original_id in beam_meshlets:
+                # Each panel contains the same triangle in both directions.
+                # Retain its outward face and let the GPU cull it from behind.
+                base = relocations[-1][1]
+                vertices, faces, _, indices = struct.unpack_from('<4B', meshlets, base)
+                index_start = base + 128 + (indices & 127) * 8
+                packed, = struct.unpack_from('<Q', meshlets, index_start)
+                outward, inward = packed & 0x3ffff, (packed >> 18) & 0x3ffff
+                if (vertices, faces, outward, inward) != (3, 2, 0x2040, 0x1080):
+                    raise ValueError('unexpected two-sided UFO beam panel')
+                struct.pack_into('<Q', meshlets, index_start, outward)
+                meshlets[base + 1] = 1
+                meshlets[base + 3] |= 0x80
             compact[original_id] = index
         used_textures = sorted({draw[2] - 1 for draw in pending if draw[2]}
                                | track_textures
                                | set(roles['textures'].values())
                                | {key[0] - 1 for _, _, shape in fragments
-                                  for key, _, _ in shape[2] if key[0]})
+                                  for key, _, _ in shape[2] if key[0]}
+                               | {key[0] - 1 for _, _, records in shatter_models
+                                  for key, _, _ in records if key[0]})
         symbols = [source['textures'][i] for i in used_textures]
         compact_textures = {original_id + 1: index + 1
                             for index, original_id in enumerate(used_textures)}
@@ -428,13 +462,23 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             pending.append((meshlet, span, texture, tint * 257, (ba & 0xff00) | tint, phase, *tail))
         fragment_code, fragment_scratch = live_fragment_assets.append(
             assets, fragments, compact_textures, model_rows, pending, meshlets, relocations)
+        shatter_code = live_fragment_assets.append_shatter(
+            shatter_rows, shatter_models, compact_textures, model_rows, pending, meshlets, relocations)
         meshlet_count, quad_count, abilities, effect_code = live_sprite_assets.append(
             assets, sprites_path, sprites, meshlets, relocations, len(relocations),
-            model_rows, pending, symbols)
+            model_rows, pending, symbols, pickup_presets)
         sparks = spark_assets.append(meshlets, relocations, model_rows, pending, scale)
         meshlet_count += spark_assets.MESHLET_COUNT
-        meshlet_count = live_sprite_assets.append_smoke_templates(
-            assets, meshlets, relocations, meshlet_count, len(symbols) + 1)
+        if pickup_presets:
+            symbols.append('LIVE_BLAST_QUAD_ATLAS')
+        smoke_meshlet_first = meshlet_count
+        meshlet_count = live_sprite_assets.append_smoke_templates(meshlets, relocations, smoke_meshlet_first)
+        abilities['band_preset'] = 65535
+        if pickup_presets:
+            abilities['band_preset'] = blast_models(
+                fragment_catalog / 'sine.i16.bin', meshlets, relocations,
+                model_rows, pending, len(symbols))
+            meshlet_count = len(relocations)
         model_count = len(model_rows) // 10
         packed = b''.join(struct.pack('<8H', *row) for row in pending)
         model_rows, draws = dynamic_assets.phase_layout(
@@ -452,34 +496,45 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
     for obj in {obj for obj, _, _ in fragments} | set(range(186, 216)):
         rows[obj] = 65534
     for obj, model in placed.items():
-        rows[obj] = link_model[model]
+        rows[obj] = link_model[model] | (0x4000 if obj in shatter_ids else 0)
     for obj, key in surface_keys.items():
         rows[obj] = 0x8000 | key
     assets.bytes('LIVE_PLACED_MODELS', struct.pack(f'<{object_limit + len(flock)}H', *rows, *flock))
+    box = [0] * (object_limit // 16)
+    for obj, model in placed.items():
+        if obj in surface_keys or 186 <= obj < 216:
+            continue
+        radius, distance = struct.unpack_from('<2h', model_rows, link_model[model] * 16 + 12)
+        if 0 <= radius <= 512 and 0 <= distance <= 4800:
+            box[obj >> 4] |= 1 << (obj & 15)
     car_rows = [link_model[roles['vehicle_parts'][index][0]] for index in roles['slots']]
     if any(link_model[m] != car_rows[slot] + part for slot, row in enumerate(roles['slots'])
            for part, m in enumerate(roles['vehicle_parts'][row])):
         raise ValueError('live car parts must be contiguous')
+    # 80 pickup, 48 projected blast and up to 64 blast sprite faces.
+    instances, projected_faces = 112, 128
+    alpha_words = 1 + instances + projected_faces + live_sprite_assets.SHIELD_OWNERS * abilities.pop("shield_faces")
     code = ('use gpu_api::UnlitMaterial;\n'
             'pub const DYNAMIC_ENABLED:u16=1;\n'
             'pub const DYN_FIXED_FRAME:u16=65535;\n'
-            'pub const DYN_INSTANCES:u16=112;\n'
-            # 80 pickup, 48 projected blast and up to 64 blast sprite faces.
-            'pub const LIVE_PROJECTED_LIGHT_FACES:u16=128;\n'
-            'pub const LIVE_ALPHA_WORDS:u16=288;\n'
-            'static LIVE_ALPHA_PARTS:Buf<u16,288>=Buf::new([0;288]);\n'
-            'pub fn live_alpha_parts()->Array<u16> { LIVE_ALPHA_PARTS.as_array() }\n'
+            f'pub const DYN_INSTANCES:u16={instances};\n'
+            f'pub const LIVE_PROJECTED_LIGHT_FACES:u16={projected_faces};\n'
+            f'pub const LIVE_ALPHA_WORDS:u16={alpha_words};\n'
             f'pub const DYN_MODEL_COUNT:u16={model_count};\n'
+            f'pub const LIVE_SMOKE_MESHLET_FIRST:u16={smoke_meshlet_first};\n'
+            f'pub const LIVE_SMOKE_MATERIAL_FIRST:u16={len(symbols) + 1};\n'
             f'pub const LIVE_MATERIALS:u16={len(symbols) + 1 + live_sprite_assets.SMOKE_PAGES};\n'
             f'pub const LIVE_BLAST_MATERIAL:u16={sprites["blast"]["material"]};\n'
+            f'pub const LIVE_UFO_MATERIAL:u16={ufo_material};\n'
             f'pub const LIVE_QUAD_COUNT:u16={quad_count};\n'
             f'pub const LIVE_PICKUP_STYLE_COUNT:u16={pickup_styles};\n'
             f'pub const LIVE_SMOKER:u16={smoker};\n'
             f'pub const LIVE_SPARK:u16={sparks};\n'
             f'pub const LIVE_FLOCK:u16={flock_model};\n'
             f'pub const LIVE_FLOCK_WORDS:u16={len(flock)};\n'
+            f'pub static LIVE_PLACED_BOX:Buf<u16,15>=Buf::new({box});\n'
             f'pub const LIVE_TRACK_SLOT_WORDS:u16={len(track_slots) * 6};\n'
-            f'pub const LIVE_TRACK_VERTEX_WORDS:u16={live_track_assets.VERTEX_WORDS};\n'
+            f'pub const LIVE_TRACK_PATCH_WORDS:u16={live_track_assets.PATCH_WORDS};\n'
             f'pub const LIVE_SURFACE_COUNT:u16={len(surfaces)};\n'
             f'pub const LIVE_PROFILE_MODEL:u16={link_model[roles["landed_parachute"]]};\n'
             f'pub const LIVE_PROFILE_FACES:u16={len(alpha_bounds) // 16};\n'
@@ -525,14 +580,14 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
     for role, index in roles['textures'].items():
         code += f'pub const LIVE_{role.upper()}_TEXTURE:TextureDesc={source["textures"][index]};\n'
     rolls_scratch = 300 + min(48, len(rolls_indices) // 2) if rolls_indices else 0
-    band_code = blast_band_shapes(assets, fragment_catalog / 'sine.i16.bin') if fragment_catalog else ''
-    return code + fragment_code + effect_code + band_code + dynamic_assets.effects_disabled(), dict(
+    return code + fragment_code + shatter_code + effect_code + dynamic_assets.effects_disabled(), dict(
         scope='live-scene', model_count=model_count, meshlets=meshlet_count,
         spark_meshlets=spark_assets.MESHLET_COUNT,
         fragment_objects=len(fragments), fragment_meshlets=fragment_meshlets,
+        shatter_objects=len(shatter_rows), shatter_meshlets=shatter_meshlets,
         fragment_scratch_words=fragment_scratch,
         vehicle_scratch_words=len(track_slots) * 6 + max(len(remap), max(gun_slots[2::3]),
-                                                        live_track_assets.VERTEX_WORDS * 2),
+                                                        live_track_assets.PATCH_WORDS),
         alpha_profile_words=max(min(256, len(alpha_bounds) // 2), rolls_scratch),
         surface_scratch_words=surface_scratch, surfaces=len(surfaces),
         texture_count=len(symbols), placed_objects=len(placed),

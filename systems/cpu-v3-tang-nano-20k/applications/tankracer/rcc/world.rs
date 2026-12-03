@@ -193,8 +193,8 @@ impl World {
             range_visibility: RangeVisibility::new(),
         };
         // The derivative estimator has a conservative half-level footprint.
-        // This scene uses the one-pixel footprint while retaining full mips.
-        world.opaque.set_lod_bias(render_settings::SCENE_LOD_BIAS);
+        // Opaque terrain uses a finer mip for detail across oblique surfaces.
+        world.opaque.set_lod_bias(render_settings::OPAQUE_MAP_LOD_BIAS);
         world.cutout.set_lod_bias(render_settings::SCENE_LOD_BIAS);
         world.blended.set_lod_bias(render_settings::SCENE_LOD_BIAS);
         if MAP_PVS_UNITS == 0 {
@@ -558,6 +558,9 @@ impl World {
         );
         pass.set_camera(self.camera.ptr());
         self.draw_range_seed(&mut pass, mesh, seed);
+        if seed.count == 0 {
+            pass.prepare_list_scene();
+        }
         if RANGE_SHARED_CUTOUT != 0 {
             pass.end_for_list();
         } else {

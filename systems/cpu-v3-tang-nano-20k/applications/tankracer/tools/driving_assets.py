@@ -43,11 +43,9 @@ def driving_code_layout(modules, source_dir):
 
     entities_file = modules / 'entities.rs'
     entities = entities_file.read_text()
-    # The frame dispatcher uses this binding repeatedly. Include its two
-    # private readers so it does not fall back across the bank boundary.
-    for name in ('valid', 'row', 'binding'):
-        local = re.sub(r'\b(valid|row|binding)\(', r'\1_for_tick(', function(entities, name))
-        entities += '#[link_cseg = "frame"]\n' + local + '\n'
+    # The dispatcher reads the same identity format in its own code bank.
+    local = function(entities, 'binding').replace('fn binding(', 'fn binding_for_tick(', 1)
+    entities += '#[link_cseg = "frame"]\n' + local + '\n'
     entities_file.write_text(entities)
 
 
@@ -84,6 +82,28 @@ def pack_sine(out):
             raise ValueError(f'Packed sine differs at entry {index}')
     binary(out / 'sine-packed.bin', words)
     return True
+
+
+def initial_band_source(source, sine):
+    pairs = []
+    for sample in range(13):
+        index = ((sample * 5461) & 65532) >> 2
+        pair = []
+        for radius in (10, 8):
+            for direction in (sine[4096 + index], sine[index]):
+                # The original integer::trunc_shift truncates toward zero.
+                magnitude = (radius * abs(direction)) >> 12
+                pair.append(-magnitude if direction < 0 else magnitude)
+        pairs.append('    ' + ', '.join(str(value & 65535) for value in pair) + ',')
+    flag = 'const PRECOMPUTED_INITIAL_BAND: bool = false;'
+    table = 'static INITIAL_BAND_POINTS: Buf<u16, 52> = Buf::new([0; 52]);'
+    if source.count(flag) != 1 or source.count(table) != 1:
+        raise ValueError('Missing initial blast band declarations')
+    return source.replace(flag, flag.replace('false', 'true')).replace(
+        table,
+        'static INITIAL_BAND_POINTS: Buf<u16, 52> = Buf::new([\n'
+        + '\n'.join(pairs) + '\n]);',
+    )
 
 
 def module_directory(output):
@@ -579,7 +599,11 @@ def main():
         (modules / f'{module}.rs').write_text('#![link_cseg = "world"]\n' + (owner.parent / 'rcc' / f'{module}.rs').read_text())
     (modules / 'lifecycle.rs').write_text('#![link_cseg = "frame"]\n' + (owner.parent / 'rcc/lifecycle.rs').read_text())
     for module in ['scene_creation','scene_mines','scene_explosions','scene_fire','scene_laps','scene_player','player_route','player_tail','scene_projectiles','scene_projectile_impact','scene_ufos','tank_hit','projectile','projectile_sweep','projectile_flight','projectile_trail','projectile_ricochet','projectile_marks','explosion','explosion_blasts','mine','particle_sprite']:
-        (modules / f'{module}.rs').write_text('#![link_cseg = "world"]\n' + (owner.parent / 'rcc' / f'{module}.rs').read_text())
+        source = (owner.parent / 'rcc' / f'{module}.rs').read_text()
+        if module == 'explosion_blasts':
+            sine = struct.unpack('<20480h', (out / 'sine.i16.bin').read_bytes())
+            source = initial_band_source(source, sine)
+        (modules / f'{module}.rs').write_text('#![link_cseg = "world"]\n' + source)
     for module in ['powerup','inventory','quad_pool','pickup_light','scene_pickups']:
         (modules/f'{module}.rs').write_text('#![link_cseg = "vehicle"]\n'+(owner.parent/'rcc'/f'{module}.rs').read_text())
     (modules/'vehicle_startup.rs').write_text('#![link_cseg = "vehicle"]\n'+(owner.parent/'rcc/vehicle_startup.rs').read_text())
@@ -634,19 +658,22 @@ pub struct Frame {
     pub boost_delta: u16,
     pub world_page: u16,
     pub effects_page: u16,
+    pub hud_mode: u16,
+    pub car_decisions: Array<u16>,
 }
 pub struct Renderer { reserved: u16 }
 pub const LIVE_VIEW: bool = false;
 pub struct Chase {}
 impl Chase {
-    pub fn new() -> Self { Self {} }
+    pub fn new(displacement: Array<u16>) -> Self { Self {} }
     pub fn advance(&mut self, car: &crate::driving::Car, config: &crate::driving::Config,
-                   dt: fix32, rear: bool, output: Array<u16>) {}
+                   dt: fix32, controls: u16, output: Array<u16>) {}
 }
 impl Renderer {
     pub fn new(arena_bytes:u16)->Self { Self {reserved:0} }
     pub fn close(self) {}
     pub fn checkpoint(&mut self) {}
+    pub fn show_pause(&mut self) {}
     pub fn reset(&mut self) {}
 }
 pub fn draw(renderer: &mut Renderer, frame: u16, sparks: Array<u16>,
@@ -682,9 +709,6 @@ pub fn scene_changed(object: u16) {}
         else:
             declarations.append(f'pub const DRIVING_REPLAY_{symbol}:AssetBytes=AssetBytes'
                                 '{first_sector:0,sector_count:0,byte_len_lo:0,byte_len_hi:0};\n')
-    size = 160 if live_opponents else 0
-    declarations.append(f'pub fn driving_opponent_tuning_scratch()->Buf<u16,{size}>'
-                        f'{{ Buf::new([0;{size}]) }}\n')
     if live_opponents and not cold_start and verify:
         resource_specs.append(('OPPONENT_EXPECTED', 'race-expected-ai.bin', 128))
     else:
@@ -903,6 +927,19 @@ pub fn scene_changed(object: u16) {}
         declarations.append('DRIVING_SCENE\n}\n')
     declarations.append('pub fn driving_deform_ids(case:u16)->AssetBytes {\nif driving_has_player(case) {return DRIVING_PLAYER_DEFORM_IDS;}\nDRIVING_DEFORM_IDS\n}\n')
     declarations.append('pub fn driving_catalog(case:u16)->AssetBytes {\nif driving_has_player(case) {return DRIVING_PLAYER_MESH_CATALOG;}\nDRIVING_MESH_CATALOG\n}\n')
+    # Bind object IDs to the stable actor rows shared by both catalogs.
+    ids = [row['object'] for row in parents]
+    assert len(ids) <= 15 and len(set(ids)) == len(ids)
+    first, last = min(ids), max(ids)
+    slots = [0] * ((last - first) // 4 + 1)
+    for slot, object_id in enumerate(ids, 1):
+        offset = object_id - first
+        slots[offset // 4] |= slot << (4 * (offset % 4))
+    declarations.append(f'static DRIVING_PARENT_SLOTS:Buf<u16,{len(slots)}>=Buf::new({slots});\n'
+                        f'pub fn driving_parent_index(object:u16)->u16 {{\n'
+                        f'    if object < {first} || object > {last} {{ return 65535; }}\n'
+                        f'    let offset = object - {first};\n'
+                        '    ((DRIVING_PARENT_SLOTS[offset >> 2] >> ((offset & 3) << 2)) & 15) - 1\n}\n')
     declarations.append('pub fn driving_parents(case:u16)->AssetBytes {\nif driving_has_player(case) {return DRIVING_PLAYER_PARENTS;}\nDRIVING_PARENTS\n}\n')
     declarations.append('pub fn driving_player_context(case:u16)->AssetBytes {\n')
     for i in player_cases:

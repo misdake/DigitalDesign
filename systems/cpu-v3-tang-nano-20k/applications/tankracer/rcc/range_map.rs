@@ -547,12 +547,11 @@ impl RangeMap {
     }
 
     pub fn link_ranges(&self, commands: &mut CommandBuffer, links: Array<u16>, from: u16, to: u16) {
-        let mut at = 2 + from * 2;
-        let end = 2 + to * 2;
-        while at < end {
-            let start = links[at];
-            commands.link_prepared_range(self.parts[start >> 12], start & 4095, links[at + 1]);
-            at += 2;
+        if from >= to { return; }
+        // resolve_links supplies sorted pairs and the page of each slice.
+        unsafe {
+            let start = links.as_ptr().add((2 + from * 2) as i16).as_u16_array();
+            commands.link_prepared_ranges(self.parts.as_array(), RANGE_PAGES as u16, start, to - from);
         }
     }
 

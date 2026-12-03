@@ -1,22 +1,24 @@
 //! Run the ordinary controller path and inspect the View sent to the GPU.
-use super::{CpuV3SystemSim, Path, Result, StepOutcome, VBlankMode, fs};
+use super::{fs, CpuV3SystemSim, Path, Result, StepOutcome, VBlankMode};
 use cpu_v3_tang_nano_20k::{
-    GPU_COMMAND_COUNT, GPU_COMMAND_START, GPU_DEVICE,
+    host_io::{TankRacerXInput, XInputSample},
     input_device::{ControllerSnapshot, InputMode},
+    GPU_COMMAND_COUNT, GPU_COMMAND_START, GPU_DEVICE,
 };
 use gpu_v2::system::command::abi::DeviceSubmission;
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 const RIGHT: u16 = 1 << 5;
 const THROTTLE: u16 = 1 << 14;
 const REAR: u16 = 1 << 9;
-const QUIT: u16 = 1;
+const RESTART: u16 = 1;
 const START: u16 = 1 << 3;
-const PAUSE_AT: usize = 105;
+const PAUSE_AT: usize = 25;
 const TURN_AT: usize = 112;
 const REAR_AT: usize = 124;
 const FRONT_AT: usize = 127;
 const FRAMES: usize = 130;
+const RESTARTED_FRAMES: usize = 4;
 const INPUT_DEVICE: u8 = 5;
 const INPUT_ACK: u8 = 8;
 
@@ -25,21 +27,36 @@ fn buttons(frame: usize) -> u16 {
         0..TURN_AT => THROTTLE,
         TURN_AT..REAR_AT => THROTTLE | RIGHT,
         REAR_AT..FRONT_AT => THROTTLE | REAR,
-        FRONT_AT..FRAMES => THROTTLE,
-        _ => QUIT,
+        _ => THROTTLE,
     }
 }
 
-fn publish(sim: &mut CpuV3SystemSim, held: u16) {
-    sim.publish_input(Some(ControllerSnapshot {
-        mode: InputMode::Digital,
-        buttons_active_low: !held,
-        left: [128; 2],
-        right: [128; 2],
-    }));
+fn publish(sim: &mut CpuV3SystemSim, held: u16, xbox: Option<&mut TankRacerXInput>) {
+    let snapshot = if let Some(mapper) = xbox {
+        let mut buttons = 0;
+        for (ds2, xinput) in [(START, 0x0010), (RESTART, 0x0020), (REAR, 0x8000)] {
+            if held & ds2 != 0 {
+                buttons |= xinput;
+            }
+        }
+        mapper.map(XInputSample {
+            buttons,
+            right_trigger: if held & THROTTLE != 0 { 255 } else { 0 },
+            left: [if held & RIGHT != 0 { 16_384 } else { 0 }, 0],
+            ..XInputSample::default()
+        })
+    } else {
+        ControllerSnapshot {
+            mode: InputMode::Digital,
+            buttons_active_low: !held,
+            left: [128; 2],
+            right: [128; 2],
+        }
+    };
+    sim.publish_input(Some(snapshot));
 }
 
-fn submitted_forward(memory: &[u16], count: u16, root: u16) -> Result<[i32; 4]> {
+fn submitted_forward(memory: &[u16], count: u16, root: u16) -> Result<Option<[i32; 4]>> {
     let list = DeviceSubmission::from_device_words(count, root)?;
     let base = usize::from(root) * 64;
     let mut spans = Vec::new();
@@ -60,20 +77,20 @@ fn submitted_forward(memory: &[u16], count: u16, root: u16) -> Result<[i32; 4]> 
             if command[1] >> 12 == 1 && command[0] & 1023 == (92 << 3) | (2 << 1) {
                 let sector = ((command[1] & 4095) << 4) | (command[0] >> 12);
                 let start = usize::from(sector) * 64 + 16;
-                return Ok(std::array::from_fn(|i| {
+                return Ok(Some(std::array::from_fn(|i| {
                     i32::from(memory[start + i * 2]) | (i32::from(memory[start + i * 2 + 1]) << 16)
-                }));
+                })));
             }
         }
     }
-    Err("missing View in GPU submission".into())
+    Ok(None)
 }
 
 pub fn run(app: &Path, output: &Path) -> Result<()> {
     fs::create_dir(output)?;
     let bytes = fs::read(app.join("cpu-v3-boot.bin"))?;
-    let on_time = run_schedule(&bytes, Some(output), false)?;
-    let late = run_schedule(&bytes, None, true)?;
+    let on_time = run_schedule(&bytes, output, false)?;
+    let late = run_schedule(&bytes, output, true)?;
     if on_time.views != late.views || on_time.pictures != late.pictures {
         return Err("wall-time stalls changed the fixed-tick View or picture sequence".into());
     }
@@ -113,7 +130,9 @@ pub fn run(app: &Path, output: &Path) -> Result<()> {
         )
         .into());
     }
-    println!("{FRAMES} fixed updates and presents match across on-time, late and paused schedules");
+    println!(
+        "{FRAMES} fixed updates and presents match between raw DS2 and Xbox input, including Y hold and release. Menu pauses and resumes; Select and View restart during racing and pause."
+    );
     Ok(())
 }
 
@@ -123,33 +142,36 @@ struct Run {
     samples: Vec<u64>,
 }
 
-fn run_schedule(bytes: &[u8], output: Option<&Path>, stall: bool) -> Result<Run> {
+fn run_schedule(bytes: &[u8], output: &Path, stall: bool) -> Result<Run> {
     let mut sim =
         CpuV3SystemSim::from_single_flash(bytes, 0xd00d, VBlankMode::Manual)?.with_functional_gpu();
-    publish(&mut sim, buttons(0));
-    let mut views = Vec::with_capacity(FRAMES);
+    let mut xbox = stall.then(TankRacerXInput::default);
+    publish(&mut sim, buttons(0), xbox.as_mut());
+    let total_frames = FRAMES + RESTARTED_FRAMES;
+    let mut views = Vec::with_capacity(total_frames);
     let mut pictures = Vec::new();
-    let mut samples = Vec::with_capacity(FRAMES + 1);
+    let mut samples = Vec::with_capacity(FRAMES);
     let mut count = 0;
     let mut submission = None;
-    let mut halt = None;
+    let mut pending_presents = VecDeque::<bool>::new();
     let mut wall_ms = 0;
     let mut vblank = 1;
     let mut pause = None;
     let mut pause_stage = 0;
     let mut paused_input_samples = 0;
-    for step in 0..300_000_000 {
+    let mut pause_presents = 0;
+    for step in 0..350_000_000 {
         if step % 50_000 == 0 {
             sim.advance_host_time(Duration::from_millis(1));
             wall_ms += 1;
         }
         if let Some(start) = pause {
             if pause_stage == 0 && wall_ms - start >= 90 {
-                publish(&mut sim, buttons(PAUSE_AT));
+                publish(&mut sim, buttons(PAUSE_AT), xbox.as_mut());
                 pause_stage = 1;
             }
             if pause_stage == 1 && wall_ms - start >= 180 {
-                publish(&mut sim, buttons(PAUSE_AT) | START);
+                publish(&mut sim, buttons(PAUSE_AT) | START, xbox.as_mut());
                 pause_stage = 2;
             }
         }
@@ -157,28 +179,53 @@ fn run_schedule(bytes: &[u8], output: Option<&Path>, stall: bool) -> Result<Run>
             vblank += 1;
             if sim.advance_vblank() {
                 let frame = pictures.len();
-                if frame >= views.len() {
-                    return Err("display presented without a submitted View".into());
-                }
+                let world = pending_presents
+                    .pop_front()
+                    .ok_or("display presented without a GPU submission")?;
                 let pixels = sim.render_active_framebuffer();
                 let hash = pixels.iter().fold(0xcbf29ce484222325u64, |h, p| {
                     (h ^ u64::from(*p)).wrapping_mul(0x100000001b3)
                 });
-                pictures.push(hash);
-                if let Some(output) = output
-                    .filter(|_| [1, TURN_AT - 1, REAR_AT - 1, REAR_AT, FRONT_AT].contains(&frame))
-                {
-                    let mut ppm = b"P6\n400 240\n255\n".to_vec();
-                    for pixel in pixels {
-                        ppm.extend_from_slice(&[
-                            (pixel >> 16) as u8,
-                            (pixel >> 8) as u8,
-                            pixel as u8,
-                        ]);
+                if !world {
+                    if !stall || pictures.last() == Some(&hash) {
+                        return Err("pause did not present a distinct overlay".into());
                     }
-                    fs::write(output.join(format!("frame-{frame:03}.ppm")), ppm)?;
+                    pause_presents += 1;
+                    if frame == PAUSE_AT && pause_presents == 1 {
+                        write_picture(&output.join("paused.ppm"), &pixels)?;
+                    } else if frame == FRAMES && pause_presents == 2 {
+                        publish(&mut sim, THROTTLE | RESTART, xbox.as_mut());
+                    } else {
+                        return Err(format!("unexpected pause present after frame {frame}").into());
+                    }
+                    continue;
+                }
+                pictures.push(hash);
+                if stall && frame == PAUSE_AT {
+                    write_picture(&output.join("resumed.ppm"), &pixels)?;
+                } else if !stall && frame >= FRAMES {
+                    write_picture(
+                        &output.join(format!("restarted-{:03}.ppm", frame - FRAMES)),
+                        &pixels,
+                    )?;
+                } else if !stall
+                    && (frame < RESTARTED_FRAMES
+                        || [
+                            PAUSE_AT - 1,
+                            PAUSE_AT,
+                            TURN_AT - 1,
+                            REAR_AT - 1,
+                            REAR_AT,
+                            FRONT_AT,
+                        ]
+                        .contains(&frame))
+                {
+                    write_picture(&output.join(format!("frame-{frame:03}.ppm")), &pixels)?;
                 }
             }
+        }
+        if pictures.len() == total_frames {
+            break;
         }
         let step = sim
             .step_observing(|event, memory| {
@@ -186,7 +233,10 @@ fn run_schedule(bytes: &[u8], output: Option<&Path>, stall: bool) -> Result<Run>
                     count = event.value;
                 } else if event.device == GPU_DEVICE && event.channel == GPU_COMMAND_START {
                     submission = Some(submitted_forward(memory, count, event.value));
-                } else if event.device == INPUT_DEVICE && event.channel == INPUT_ACK {
+                } else if event.device == INPUT_DEVICE
+                    && event.channel == INPUT_ACK
+                    && views.len() < FRAMES
+                {
                     if pause.is_some() && pause_stage < 2 {
                         paused_input_samples += 1;
                     } else {
@@ -197,37 +247,49 @@ fn run_schedule(bytes: &[u8], output: Option<&Path>, stall: bool) -> Result<Run>
             })
             .map_err(|e| format!("{e:?}"))?;
         if let Some(view) = submission.take() {
-            if pause.is_some() && pause_stage < 2 {
+            if let Some(error) = sim.gpu().last_error() {
+                return Err(format!("frame {} GPU error {error:?}", views.len() + 1).into());
+            }
+            let view = view?;
+            pending_presents.push_back(view.is_some());
+            let Some(view) = view else { continue };
+            if (pause.is_some() && pause_stage < 2)
+                || (stall && views.len() >= FRAMES && pause_presents != 2)
+            {
                 return Err("the world submitted another frame while paused".into());
             }
-            views.push(view?);
-            if let Some(error) = sim.gpu().last_error() {
-                return Err(format!("frame {} GPU error {error:?}", views.len()).into());
+            views.push(view);
+            let frame = views.len();
+            let held = match frame {
+                PAUSE_AT if stall => {
+                    pause = Some(wall_ms);
+                    buttons(frame) | START
+                }
+                FRAMES if stall => THROTTLE | START,
+                FRAMES => THROTTLE | RESTART,
+                frame if frame == FRAMES + 1 => THROTTLE | RESTART,
+                frame if frame >= FRAMES => THROTTLE,
+                _ => buttons(frame),
+            };
+            if frame < total_frames {
+                publish(&mut sim, held, xbox.as_mut());
             }
-            let held = buttons(views.len());
-            if stall && views.len() == PAUSE_AT {
-                pause = Some(wall_ms);
-                publish(&mut sim, held | START);
-            } else {
-                publish(&mut sim, held);
-            }
-            if stall && views.len() % 8 == 0 {
+            if stall && frame % 8 == 0 {
                 sim.advance_host_time(Duration::from_millis(75));
                 wall_ms += 75;
             }
         }
         if let Some(StepOutcome::Halted { signal }) = step {
-            halt = Some(signal);
-            break;
+            return Err(format!(
+                "application halted at frame {} with 0x{signal:04x}",
+                views.len()
+            )
+            .into());
         }
     }
-    if halt != Some(0x600d)
-        || views.len() != FRAMES
-        || pictures.len() != FRAMES
-        || samples.len() != FRAMES + 1
-    {
+    if views.len() < total_frames || pictures.len() != total_frames || samples.len() != FRAMES {
         return Err(format!(
-            "halt={halt:?}; {} Views, {} presents, {} input samples",
+            "{} Views, {} presents, {} input samples",
             views.len(),
             pictures.len(),
             samples.len()
@@ -237,6 +299,17 @@ fn run_schedule(bytes: &[u8], output: Option<&Path>, stall: bool) -> Result<Run>
     if stall && (pause_stage != 2 || paused_input_samples != 2) {
         return Err("the pause and resume controller edges were not both observed".into());
     }
+    for i in 0..RESTARTED_FRAMES {
+        let restarted = FRAMES + i;
+        if views[i] != views[restarted] || pictures[i] != pictures[restarted] {
+            return Err(format!(
+                "restart frame {i} differs from the opening race: View {:?} vs {:?}, pixel hash {:016x} vs {:016x}",
+                views[i], views[restarted], pictures[i], pictures[restarted]
+            ).into());
+        }
+    }
+    views.truncate(FRAMES);
+    pictures.truncate(FRAMES);
     for (i, times) in samples.windows(2).enumerate() {
         let spacing = if (i + 2) % 3 == 0 { 34 } else { 33 };
         if times[1] - times[0] < spacing {
@@ -248,4 +321,13 @@ fn run_schedule(bytes: &[u8], output: Option<&Path>, stall: bool) -> Result<Run>
         pictures,
         samples,
     })
+}
+
+fn write_picture(path: &Path, pixels: &[u32]) -> Result<()> {
+    let mut ppm = b"P6\n400 240\n255\n".to_vec();
+    for &pixel in pixels {
+        ppm.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8]);
+    }
+    fs::write(path, ppm)?;
+    Ok(())
 }

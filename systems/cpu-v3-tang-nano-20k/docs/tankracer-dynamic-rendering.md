@@ -259,14 +259,18 @@ reads model transforms and effect parameters from the game state.
 | Vehicle body, turret, gun, tracks and attachments | `vehicles.parts`, `poses`, `visible_vehicles`, `shaded` | `live_renderer` supplies seven part matrices and the ground half-color flag. |
 | Player aerial | `vehicles.poses.aerial` | The recorded build links the reference native mesh and loads the authored socket and height. Live poses use the completed turret, body basis and lean springs. |
 | Player vehicle deformation | Body and turret revisions, gun vertices | The recorded build clones the reference native topology and bindings for these three parts. The live publisher patches local positions from the damage and articulation owners. |
-| Vehicle surface updates | `track_travel` and shadow | Track UV phases and projected shadows require their own inputs. |
+| Vehicle surface updates | `track_travel` and shadow | Track UVs use per-slot travel. The car and its projected shadow share the vehicle visibility decision, including the hidden interval of a UFO transfer. |
 | Resident opaque props | Authored object identity and pose, Prepared route ranges | `race_props` applies an initial snapshot and dirty objects from tick, contact, transfer and terminal events. |
+| Breakable guardhouse and wall inserts | Fragment lifetime and pose | The live publisher switches the intact model to independently moving pieces on impact. The linked barrier uses private face motion. |
 | Other placed objects | `ordinary_objects`, `special_objects`, `objects.pose`, `reference`, `visibility` | `live_scene` reads the ordered lists, lifetime flags and final collider pose. |
 | Pickup body, chute and rigid fragments | `actors.pickup`, `objects.auxiliary_mesh`, `auxiliary_active`, debris and mesh revisions | The body and chute have separate draw bindings. Once fractured, the object publishes its active private mesh with the original material ranges and per-face retirement flags. |
 | Birds and train | `actors.flock.birds`, `actors.train` poses and running state | The flock and train publishers use the actor banks and common View. |
 | Lamp, emitter and background movement | `actors.lamps`, `actors.emitter`, `actors.background` | The capture identifies these producers separately for a live binding. |
-| Projectile, trail and ordinary explosion | `projectiles`, `weapon_glows`, `explosions` | `live_fx` reads the weapon directory, heads, trails and explosion smoke pools. Mines, UFOs and explosion fragments require separate draw bindings. |
-| Chimney and vehicle smoke | `actors.smoker.particles`, vehicle smoke | `live_fx` reads active particles, position, size and roll. |
+| Projectile, trail and ordinary explosion | `projectiles`, `weapon_glows`, `explosions` | `live_fx` reads the weapon directory, heads, trails and explosion smoke pools. `live_scene` submits the homing missile while its head is active. Trail particles retire independently after impact. |
+| UFO transfer | `special_objects`, `ufos.sprite`, `ufos.flags`, `objects.pose` | `live_fx` publishes the live saucer sprite from the UFO material. `live_scene` publishes the authored translucent beam from the collider pose while mask `0x04` is set. |
+| Temporary endpoints and electric mine glow | Vehicle temporary timer/slot, shared endpoint rows, active surface effect and shared orbit rows | `live_fx` submits the six GLOW endpoints and four FLARE3 orbit sprites with the source positions, sizes, RGB and rotation. |
+| Chimney smoke | `actors.smoker.particles`, emitter state | `live_fx` reads active particles, position, size and roll. |
+| Vehicle particles and rear lights | Tire smoke, track spray, landing dirt, brake and reverse inputs | Each near, drawable car publishes its active particles and mirrored rear light sockets. The ground light uses the quad pool and its own UV rectangle. |
 | Pickup light, rings and weapon marks | `pickup_lights`, explosion bands and rings, `quads` | `live_fx` projects pickup and blast state for the current camera. Weapon marks use their stored pool geometry. |
 | Boost, shield, spark and debris particles | `vehicles.boost`, `boost_uv`, `shields`, `lines`, `vehicle_debris` | `live_fx` uses the ability timers, pose and animation inputs. The shared line pool and debris packets require separate draw bindings. |
 | Camera and screen presentation | `camera`, `view`, `overlay` | The frame fixture provides the captured View. Both publishers use it for selection and transparent sorting. |
@@ -295,6 +299,18 @@ Lap-scoped models use the same live ordinary and special lists as other placed
 objects. The ENGLAND telephone booth at collider row 225 uses the native
 two-sided model and RGBA4444 mip chain from the original assets. Its authored
 lifetime shows it on lap two, and its draws use SrcOver with read-only depth.
+
+The ENGLAND guardhouse and two masonry inserts use the same live publisher for
+their intact model and authored rigid debris. The combined prop ring excludes
+those three collider rows. During a shatter, the special list supplies their
+current piece positions and bases, and retired pieces stop drawing. The
+attached barrier keeps its existing private-face publisher and retires under
+its own lifetime. Subsequent laps keep the contact and retirement history.
+
+Reverse and brake ground lights use the live quad pool for every owner. Their
+material 4 binds the same native GLOW texture as pickup material 6 with the
+ground light's own texel rectangle. The authored additive role uses the
+20K bilinear SrcOver light pass with depth writes disabled.
 
 The render heap lives in the map selection bank. The combined application
 keeps material bindings, selection work and replay-only effect scratch off the
@@ -351,6 +367,12 @@ ENGLAND TRR2 recording named in `replay.json`.
 2. Supply vehicle parts, map actors, pickups and private fragment meshes
    from the live world. Reuse the source geometry and material ranges.
    Compare consecutive frames around contact, fracture and expiry.
+   Vehicle meshes and shadows share the live render membership used by UFO
+   transfer. Opponents also follow the active racer slots and the AI's
+   on-rails flag. Recorded updates supply the same flag in their decision
+   rows. The wake and collision flag can clear before the AI goes on rails.
+   Vehicle parts use the View's far plane with their mesh bounds, so the
+   archived model display distance does not truncate live racer draws.
    The 20K renderer uses the reference archive's forty UV phases per track.
    `tools/bake_track_models.py` resolves their source geometry hashes to model
    IDs. Track travel advances on the completed game update using tread speed,

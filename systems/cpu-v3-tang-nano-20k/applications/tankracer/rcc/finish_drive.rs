@@ -106,6 +106,14 @@ pub fn load_collider(r: &Routes, world: &scene_world::World, id: u16, out: Array
     }
     found
 }
+pub fn load_target_position(r: &Routes, world: &scene_world::World, id: u16, out: Array<u16>) -> bool {
+    let saved = read_dseg_page(2);
+    let switch = r.collider_page != 65535 && r.collider_page != saved;
+    if switch { unsafe { write_dseg_page(2, r.collider_page); } }
+    let found = scene_world::load_collider_position(world, id, out);
+    if switch { unsafe { write_dseg_page(2, saved); } }
+    found
+}
 pub fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
     let binding = entities::binding(ids, entity);
     if binding.kind != 1 {
@@ -440,13 +448,13 @@ pub fn steer(
             if target_id < n(0) {
                 return target_id;
             }
-            let next_raw: Buf<u16, 60> = Buf::new([0; 60]);
+            let next_raw: Buf<u16, 6> = Buf::new([0; 6]);
             let next_collider = next_raw.as_array();
-            if !load_collider(r, world, target_id.lo_bits(), next_collider) {
+            if !load_target_position(r, world, target_id.lo_bits(), next_collider) {
                 return n(-4);
             }
-            aim_x = g(next_collider, 1);
-            aim_z = g(next_collider, 3);
+            aim_x = g(next_collider, 0);
+            aim_z = g(next_collider, 2);
         }
         aim_x = aim_x - g(car.state, 4);
         aim_z = aim_z - g(car.state, 6);
@@ -523,13 +531,13 @@ pub fn reverse(
     } else {
         p(car.controls, 0, fix32::from_words(0, 1));
     }
-    let raw: Buf<u16, 60> = Buf::new([0; 60]);
+    let raw: Buf<u16, 6> = Buf::new([0; 6]);
     let collider = raw.as_array();
-    if !load_collider(r, world, id.lo_bits(), collider) {
+    if !load_target_position(r, world, id.lo_bits(), collider) {
         return n(-4);
     }
-    let mut x = g(collider, 1) - g(car.position, 0);
-    let mut z = g(collider, 3) - g(car.position, 2);
+    let mut x = g(collider, 0) - g(car.position, 0);
+    let mut z = g(collider, 2) - g(car.position, 2);
     if backwards {
         x = -x;
         z = -z;

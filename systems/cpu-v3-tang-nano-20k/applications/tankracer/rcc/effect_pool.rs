@@ -114,28 +114,42 @@ fn retain_source(pool: &Pool, source: Array<u16>, count: u16, scratch: Array<u16
     }
     source
 }
-pub fn allocate(pool: &mut Pool, points: Array<u16>, colors: Array<u16>) -> fix32 {
-    if pool.count == n(100) {
-        return n(-1);
+// Search the mapped ordinary slots. Handle 100 is the source overflow alias.
+fn first_free_line(pool: &Pool, first: u16) -> u16 {
+    let mut i = first;
+    while i < 100 {
+        if fix32::load_words(pool.lines, i * 16 + 2) == free() { break; }
+        i += 1;
     }
+    i
+}
+pub fn allocate(pool: &mut Pool, points: Array<u16>, colors: Array<u16>) -> fix32 {
+    if pool.count == n(100) { return n(-1); }
     let coordinates: Buf<u16, 12> = Buf::new([0; 12]);
     let shades: Buf<u16, 4> = Buf::new([0; 4]);
     let points = retain_source(pool, points, 12, coordinates.as_array());
     let colors = retain_source(pool, colors, 4, shades.as_array());
     let saved = select(pool);
-    let mut i = 0u16;
-    while i < 100 {
-        let out = record(pool, fix32::from_words(i, 0));
-        if attitude::get(out, 1) == free() {
-            pool.count = pool.count + n(1);
-            write(out, points, colors);
-            restore(saved);
-            return fix32::from_words(i, 0);
-        }
-        i += 1;
+    let i = first_free_line(pool, 0);
+    if i < 100 {
+        pool.count = pool.count + n(1);
+        let out = unsafe { pool.lines.as_ptr().add((i * 16) as i16).as_u16_array() };
+        write(out, points, colors);
     }
     restore(saved);
-    n(100)
+    fix32::from_words(i, 0)
+}
+// Inputs are register values, so selecting the pool bank cannot hide a source.
+pub fn allocate_endpoints(pool: &mut Pool, first: u16, start: vec3, end: vec3, colors: vec2) -> fix32 {
+    if pool.count == n(100) { return n(-1); }
+    let saved = select(pool);
+    let i = first_free_line(pool, first);
+    if i < 100 {
+        pool.count = pool.count + n(1);
+        update_mapped_endpoints(pool, i, start, end, colors);
+    }
+    restore(saved);
+    fix32::from_words(i, 0)
 }
 pub fn update(pool: &mut Pool, handle: fix32, points: Array<u16>, colors: Array<u16>) -> u16 {
     if !valid(handle) {

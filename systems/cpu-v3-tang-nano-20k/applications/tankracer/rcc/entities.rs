@@ -79,27 +79,24 @@ pub struct Binding {
 
 // One resident identity lookup for callers that need both columns.
 pub fn binding(state: &State, id: fix32) -> Binding {
-    let mut result = Binding {
-        kind: 0,
-        index: fix32::zero(),
-    };
-    if !valid(state, id) {
-        return result;
-    }
-    let r = row(state, id);
-    let flags = r[0u16];
-    if flags & 1 == 0 {
-        return result;
-    }
-    result.kind = (flags >> 2) & 7;
-    if result.kind == 1 || result.kind == 2 {
-        if state.row_words == PACKED_ROWS {
-            result.index = fix32::from_words(r[1u16], 0);
-        } else {
-            result.index = attitude::get(r, 1);
+    let mut kind = 0u16;
+    let mut index = fix32::zero();
+    if id.hi_bits() == 0 && id.lo_bits() < state.header[0u16] {
+        let stride = state.row_words;
+        let r = unsafe { state.rows.as_ptr().add((id.lo_bits() * stride) as i16).as_u16_array() };
+        let flags = r[0u16];
+        if flags & 1 != 0 {
+            kind = (flags >> 2) & 7;
+            if kind == 1 || kind == 2 {
+                if stride == PACKED_ROWS {
+                    index = fix32::from_words(r[1u16], 0);
+                } else {
+                    index = fix32::load_words(r, 2);
+                }
+            }
         }
     }
-    result
+    Binding { kind, index }
 }
 
 pub fn handle(state: &State, id: fix32) -> fix32 {

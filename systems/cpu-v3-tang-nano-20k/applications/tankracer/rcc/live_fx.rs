@@ -1,7 +1,8 @@
 //! Publish camera-facing sprites directly from the live weapon and smoke owners.
 use crate::dsl_rt::*;
 use crate::{
-    attitude, deform_contact, effect_pool, explosion, explosion_blasts, integer, ordered, pickup_light,
+    attitude, collision, deform_contact, effect_pool, explosion, explosion_blasts, integer, ordered,
+    particle_sprite,
     player_world, prefix, projectile, quad_pool, random, scene_creation, scene_parent,
     smoker, trig_lookup, vehicle_pose,
 };
@@ -12,24 +13,32 @@ mod live_flame;
 mod live_pose;
 mod live_shield;
 mod map_stage;
+mod pickup_mesh;
 mod render_settings;
 use boot_resources::*;
-use dynamic::{Models, BOOST_GLOW_FIRST_TILE_PAIR, LIGHT_DEPTH_SHIFT, LIGHT_TEXTURE_TILE, NO_SPRITE_TILE, SPRITE_CLIP, SPRITE_LOCAL_CARD, SPRITE_NATIVE_BLAST, SPRITE_VIEW_EDGE, SPRITE_WIDE_POSE, TRIANGLE_ALPHA};
+use dynamic::{Models, TrailRows, BOOST_GLOW_FIRST_TILE_PAIR, LIGHT_DEPTH_SHIFT, LIGHT_TEXTURE_TILE, NO_SPRITE_TILE, SPRITE_CLIP, SPRITE_LOCAL_CARD, SPRITE_NATIVE_BLAST, SPRITE_ORDINARY_ALPHA, SPRITE_VIEW_EDGE, SPRITE_WIDE_POSE, TRIANGLE_ALPHA};
 use gpu_window::gpu_window_asset_read;
+use pickup_mesh::quad_edge;
 use render_settings::EFFECT_NEAR_DEPTH;
 
 // Both effect states follow the object header, as in the scene update.
 const WEAPON_EFFECT_WORD: u16 = 30;
 const QUAD_SECOND_TRIANGLE: u16 = 1;
 const QUAD_RESERVE_PAIR: u16 = 2;
+const QUAD_BAND_POINTS: u16 = 4;
+const SPRITE_VERTEX_TINT: u16 = 4;
 const FIREBALL: u16 = 16;
 const SMKE2: u16 = 19;
 const SMOKE2: u16 = 20;
+const GLOW: u16 = 6;
+const FILTH: u16 = 26;
+const CRAP: u16 = 27;
+const SPLASH2: u16 = 28;
+const FILTH_LIGHT: u16 = 29;
 
 pub struct Particles {
     definitions: Ptr,
     quads: Ptr,
-    pickup_keys: Array<u16>,
     shield: live_shield::Shield,
 }
 
@@ -53,13 +62,7 @@ impl Particles {
         ) {
             halt(0x7e32);
         }
-        let pickup_keys = unsafe { malloc(LIVE_PICKUP_STYLE_COUNT).as_u16_array() };
-        if !gpu_window_asset_read(
-            pickup_keys, LIVE_PICKUP_LIGHT_KEYS.first_sector, 0, LIVE_PICKUP_STYLE_COUNT,
-        ) {
-            halt(0x7e33);
-        }
-        Self { definitions, quads, pickup_keys, shield: live_shield::Shield::new() }
+        Self { definitions, quads, shield: live_shield::Shield::new() }
     }
 }
 
@@ -76,13 +79,16 @@ pub struct Frame {
     pub boost_delta: u16,
     pub world_page: u16,
     pub effects_page: u16,
+    pub hud_mode: u16,
+    pub car_decisions: Array<u16>,
 }
 
 struct Sprites {
     defs: Array<u16>,
     row: Array<u16>,
     view: Mat3x4,
-    wide_basis: Array<u16>,
+    card_basis: Array<u16>,
+    bounded_view: bool,
     eye_x: fix32,
     eye_y: fix32,
     eye_z: fix32,
@@ -176,22 +182,28 @@ fn sprite(models: &mut Models, sprites: &Sprites, source: Array<u16>, position: 
 }
 
 fn flat_sprite(models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>, model: u16) {
-    let width = fmul_lo32(fix32::load_words(source, 12), fix32::from_words(8, 0));
-    let height = fmul_lo32(fix32::load_words(source, 14), fix32::from_words(8, 0));
+    let size = vec2::load_words(source, 12) * fix!(8);
+    let width = size.x();
+    let height = size.y();
     if width <= fix32::zero() || height <= fix32::zero() { return; }
-    let pose = models.flat_sprite_pose(model, live_pose::sprite_position(position), &sprites.view);
+    let pose = models.flat_sprite_pose(
+        model, live_pose::sprite_position(position), &sprites.view, source[0u16] != LIVE_UFO_MATERIAL,
+    );
     if pose.addr() == 0 { return; }
 
-    let angle = source[20u16] >> 2;
+    flat_card_axes(sprites, source[20u16], pose, width, height);
+}
+
+#[inline]
+fn flat_card_axes(sprites: &Sprites, rotation: u16, pose: Ptr, width: fix32, height: fix32) {
+    let angle = rotation >> 2;
     let trig = trig_lookup::pair(sprites.sine, angle, 4096 + angle);
     let sn = trig.lo_bits() as i16;
     let cs = trig.hi_bits() as i16;
     let s = fix32::from_words((sn as u16) << 4, (sn >> 12) as u16);
     let c = fix32::from_words((cs as u16) << 4, (cs >> 12) as u16);
-    let a = sprites.view.row0;
-    let b = sprites.view.row1;
-    let right = vec3::new(-a.x, -a.y, -a.z);
-    let up = vec3::new(b.x, b.y, b.z);
+    let right = vec3::load_words(sprites.card_basis, 12);
+    let up = vec3::load_words(sprites.card_basis, 18);
     let x = (right * c - up * s) * width;
     let y = (right * s + up * c) * height;
     store_card_axes(unsafe { pose.as_u16_array() }, 0, x, y);
@@ -212,20 +224,63 @@ fn store_card_axes(mut row: Array<u16>, base: u16, x: vec3, y: vec3) {
 
 fn sprite_mesh(
     models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>, model: u16,
-    face: u16,
+    style: u16,
 ) {
-    let width = fmul_lo32(fix32::load_words(source, 12), fix32::from_words(8, 0));
-    let height = fmul_lo32(fix32::load_words(source, 14), fix32::from_words(8, 0));
+    if model == LIVE_TILED_SPRITE && style & 3 == 0
+        && (source[0u16] == SMKE2 || source[0u16] == SMOKE2)
+    {
+        smoke_sprite(models, sprites, source, position);
+    } else if (style == SPRITE_VERTEX_TINT || style == (SPRITE_VERTEX_TINT | SPRITE_ORDINARY_ALPHA))
+        && model != LIVE_TILED_SPRITE && source[0u16] != LIVE_BLAST_MATERIAL
+        && source[10u16] == 0 && source[11u16] == 0
+    {
+        flat_tinted_card(models, sprites, source, position, model, style);
+    } else {
+        sprite_geometry(models, sprites, source, position, model, style);
+    }
+}
+
+// This card has no depth bias, split face or blast-specific grid.
+// Reserve from the same alpha queue before expanding its World columns.
+fn flat_tinted_card(
+    models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>, model: u16,
+    style: u16,
+) {
+    let size = vec2::load_words(source, 12) * fix!(8);
+    if size.x() <= fix32::zero() || size.y() <= fix32::zero() { return; }
+    let pose = models.flat_tinted_sprite_pose(
+        model, live_pose::sprite_position(position), &sprites.view,
+        style & SPRITE_ORDINARY_ALPHA == 0, sprite_tint(source),
+    );
+    if pose.addr() != 0 {
+        flat_card_axes(sprites, source[20u16], pose, size.x(), size.y());
+    }
+}
+
+fn sprite_tint(source: Array<u16>) -> fix32 {
+    let red_green = source[18u16];
+    fix32::from_words(
+        light_channel(red_green & 255) | (light_channel(red_green >> 8) << 8),
+        light_channel(source[19u16] & 255),
+    )
+}
+
+fn sprite_geometry(
+    models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>, model: u16,
+    style: u16,
+) {
+    let face = style & 3;
+    let size = vec2::load_words(source, 12) * fix!(8);
+    let width = size.x();
+    let height = size.y();
     if width <= fix32::zero() || height <= fix32::zero() {
         return;
     }
     let mut center = live_pose::sprite_position(position);
     let source_center = center;
-    let smoke = model == LIVE_TILED_SPRITE && (source[0u16] == SMKE2 || source[0u16] == SMOKE2);
-    let wide_smoke = smoke && face == 0;
     let mut factor = fix32::one();
     let mut correction = fix32::zero();
-    let world_scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let world_scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
     let bias = fmul_lo32(fix32::load_words(source, 10), fix32::from_words(16384, 0)) * world_scale;
     let r = sprites.view.row2;
     let depth = -fdot(vec3::new(r.x, r.y, r.z), center) - r.w;
@@ -240,17 +295,6 @@ fn sprite_mesh(
         factor = shifted * frcp(depth);
         correction = depth - shifted;
     }
-    let mut pose = 65535u16;
-    let mut wide_scale = fix32::zero();
-    let mut wide_center = vec3::zero();
-    if wide_smoke {
-        wide_scale = wide_card_scale(&r, source_center, depth, shifted, bias, factor);
-        wide_center = wide_card_center(sprites, source_center, wide_scale, biased);
-        pose = models.reserve_sprite(model, wide_center * fix!(0.0625), &sprites.view);
-        if pose == 65535 {
-            return;
-        }
-    }
     if biased {
         let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
         center = eye + (center - eye) * factor;
@@ -261,10 +305,8 @@ fn sprite_mesh(
     let cs = trig.hi_bits() as i16;
     let s = fix32::from_words((sn as u16) << 4, (sn >> 12) as u16);
     let c = fix32::from_words((cs as u16) << 4, (cs >> 12) as u16);
-    let a = sprites.view.row0;
-    let b = sprites.view.row1;
-    let right = vec3::new(-a.x, -a.y, -a.z);
-    let up = vec3::new(b.x, b.y, b.z);
+    let right = vec3::load_words(sprites.card_basis, 12);
+    let up = vec3::load_words(sprites.card_basis, 18);
     let mut x = (right * c - up * s) * (width * factor);
     let mut y = (right * s + up * c) * (height * factor);
     let blast = source[0u16] == LIVE_BLAST_MATERIAL;
@@ -274,19 +316,18 @@ fn sprite_mesh(
     let edge = blast && !split_blast
         && shifted >= EFFECT_NEAR_DEPTH
         && crosses_view(&sprites.view, center, x, y, shifted);
-    let local_card = wide_smoke && shifted > EFFECT_NEAR_DEPTH * fix!(2)
+    // The rasterizer bounds coverage to the viewport without clipping geometry.
+    // Keep near-plane and very large cards on the clipped path.
+    let local_card = blast && shifted > EFFECT_NEAR_DEPTH * fix!(2)
         && shifted < fix32::from_words(MAP_FAR_LOW, MAP_FAR_HIGH) - fix!(1)
-        // The rasterizer bounds coverage to the viewport. Keep near-plane and
-        // very large cards on the clipped path so projected coordinates stay bounded.
-        && !crosses_view(&sprites.view, center, x, y, shifted * fix!(2));
+        && ((blast && !split_blast && !edge)
+            || !crosses_view(&sprites.view, center, x, y, shifted * fix!(2)));
     let native_blast = has_pages && !edge;
-    let wide = wide_smoke || native_blast;
+    let wide = native_blast;
     if edge || wide {
         // Keep the low bits through rotation and depth bias. Clipped vertices
         // can land close to a native position-grid half step.
-        let scale = if wide_smoke {
-            wide_scale
-        } else if wide {
+        let scale = if wide {
             wide_card_scale(&r, source_center, depth, shifted, bias, factor)
         } else if shifted < depth {
             depth_ratio_wide(shifted, depth)
@@ -295,13 +336,13 @@ fn sprite_mesh(
         };
         let w = width * scale;
         let h = height * scale;
-        let right_wide = vec3::load_words(sprites.wide_basis, 0);
-        let up_wide = vec3::load_words(sprites.wide_basis, 6);
+        let right_wide = vec3::load_words(sprites.card_basis, 0);
+        let up_wide = vec3::load_words(sprites.card_basis, 6);
         let shift = if wide { 4 } else { 8 };
         x = round_columns(right_wide * (c * w) - up_wide * (s * w), shift);
         y = round_columns(right_wide * (s * h) + up_wide * (c * h), shift);
         if wide {
-            center = if wide_smoke { wide_center } else { wide_card_center(sprites, source_center, scale, biased) };
+            center = wide_card_center(sprites, source_center, scale, biased);
         } else if biased {
             let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
             center = eye + round_columns((source_center - eye) * scale, 4);
@@ -310,22 +351,8 @@ fn sprite_mesh(
     let mut row = sprites.row;
     row[0u16] = model;
     if wide {
-        let frame = if native_blast { model - LIVE_BLAST } else { 0 };
-        // The unused local Z column carries eight fraction bits per X/Y
-        // component. Translation fractions and the blast frame share a word.
-        let x_high = x * fix!(0.00390625);
-        let y_high = y * fix!(0.00390625);
-        row[1u16] = x_high.x().lo_bits();
-        row[2u16] = x_high.y().lo_bits();
-        row[3u16] = x_high.z().lo_bits();
-        row[4u16] = y_high.x().lo_bits();
-        row[5u16] = y_high.y().lo_bits();
-        row[6u16] = y_high.z().lo_bits();
-        row[7u16] = (x.x().lo_bits() & 255) | (y.x().lo_bits() << 8);
-        row[8u16] = (x.y().lo_bits() & 255) | (y.y().lo_bits() << 8);
-        row[9u16] = (x.z().lo_bits() & 255) | (y.z().lo_bits() << 8);
-        row[16u16] = (center.x().lo_bits() & 15) | ((center.y().lo_bits() & 15) << 4)
-            | ((center.z().lo_bits() & 15) << 8) | (frame << 12);
+        let frame = model - LIVE_BLAST;
+        store_wide_card(row, x, y, center, frame);
         center = center * fix!(0.0625);
     } else {
         store_card_axes(row, 1, x, y);
@@ -357,7 +384,8 @@ fn sprite_mesh(
     let clip = if shifted < EFFECT_NEAR_DEPTH { SPRITE_CLIP } else if edge {
         SPRITE_VIEW_EDGE
     } else if native_blast { SPRITE_NATIVE_BLAST } else { 0 };
-    let mut options = face | clip | if wide { SPRITE_WIDE_POSE } else { 0 };
+    let mut options = face | clip | (style & SPRITE_ORDINARY_ALPHA)
+        | if wide { SPRITE_WIDE_POSE } else { 0 };
     if local_card { options |= SPRITE_LOCAL_CARD; }
     if wide && shifted < depth && shifted == depth + bias && shifted >= EFFECT_NEAR_DEPTH {
         let units = integer::sar(bias, 11).lo_bits() as i16;
@@ -365,13 +393,167 @@ fn sprite_mesh(
             options |= ((units as u16) & 255) << 3;
         }
     }
-    // Both native halves use one physical atlas and one sort key. Recording
-    // them as a single card keeps their clipped shared edge on the same grid.
-    if wide_smoke {
-        models.finish_sprite(pose, row, correction, texture_pair, options);
+    if style & SPRITE_VERTEX_TINT != 0 {
+        models.publish_tinted_sprite(row, &sprites.view, correction, options, sprite_tint(source));
     } else {
+        if source[0u16] == LIVE_UFO_MATERIAL { options |= SPRITE_ORDINARY_ALPHA; }
         models.publish_sprite(row, &sprites.view, correction, texture_pair, options);
     }
+}
+
+fn smoke_sprite(
+    models: &mut Models,
+    sprites: &Sprites,
+    source: Array<u16>,
+    position: Array<u16>,
+) {
+    let size = vec2::load_words(source, 12) * fix!(8);
+    let width = size.x();
+    let height = size.y();
+    if width <= fix32::zero() || height <= fix32::zero() {
+        return;
+    }
+    let center = live_pose::sprite_position(position);
+    let r = &sprites.view.row2;
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let bias = fmul_lo32(fix32::load_words(source, 10), fix32::from_words(16384, 0)) * scale;
+    let depth = -fdot(vec3::new(r.x, r.y, r.z), center) - r.w;
+    let biased = bias != fix32::zero() && depth > fix32::zero();
+    let mut shifted = depth;
+    let mut factor = fix32::one();
+    if biased {
+        shifted = depth + bias;
+        let minimum = EFFECT_NEAR_DEPTH * scale;
+        if shifted < minimum {
+            shifted = minimum;
+        }
+        factor = shifted * frcp(depth);
+    }
+    let wide_scale = if biased {
+        wide_card_scale(r, center, depth, shifted, bias, factor)
+    } else {
+        fix!(16)
+    };
+    let wide_center = if biased {
+        wide_card_center(sprites, center, wide_scale, true)
+    } else {
+        center * fix!(16)
+    };
+    let draw_center = wide_center * fix!(0.0625);
+    let pose = models.reserve_sprite(LIVE_TILED_SPRITE, draw_center, &sprites.view);
+    if pose == 65535 {
+        return;
+    }
+
+    let output = models.sprite_pose_ptr(pose);
+    let row = unsafe { output.as_u16_array() };
+    vec3::store_words(row, 9, draw_center);
+    let tail = wide_card_tail(wide_center, 0);
+
+    let angle = source[20u16] >> 2;
+    let trig = trig_lookup::pair(sprites.sine, angle, 4096 + angle);
+    let sn = trig.lo_bits() as i16;
+    let cs = trig.hi_bits() as i16;
+    let s = fix32::from_words((sn as u16) << 4, (sn >> 12) as u16);
+    let c = fix32::from_words((cs as u16) << 4, (cs >> 12) as u16);
+    let mut options = SPRITE_WIDE_POSE;
+    if shifted < EFFECT_NEAR_DEPTH {
+        options |= SPRITE_CLIP;
+    }
+    if shifted > EFFECT_NEAR_DEPTH * fix!(2)
+        && shifted < fix32::from_words(MAP_FAR_LOW, MAP_FAR_HIGH) - fix!(1)
+    {
+        let mut narrow_center = center;
+        if biased {
+            let eye = vec3::new(sprites.eye_x, sprites.eye_y, sprites.eye_z);
+            narrow_center = eye + (center - eye) * factor;
+        }
+        let w = width * factor;
+        let h = height * factor;
+        let view_depth = shifted * fix!(2);
+        if inside_small_card(sprites, narrow_center, w, h, view_depth) {
+            options |= SPRITE_LOCAL_CARD;
+        } else {
+            let right = vec3::load_words(sprites.card_basis, 12);
+            let up = vec3::load_words(sprites.card_basis, 18);
+            let x = (right * c - up * s) * w;
+            let y = (right * s + up * c) * h;
+            if !crosses_view(&sprites.view, narrow_center, x, y, view_depth) {
+                options |= SPRITE_LOCAL_CARD;
+            }
+        }
+    }
+    if shifted < depth && shifted == depth + bias && shifted >= EFFECT_NEAR_DEPTH {
+        let units = integer::sar(bias, 11).lo_bits() as i16;
+        if units >= -128 && units < 0 {
+            options |= ((units as u16) & 255) << 3;
+        }
+    }
+
+    let w = width * wide_scale;
+    let h = height * wide_scale;
+    let right = vec3::load_words(sprites.card_basis, 0);
+    let up = vec3::load_words(sprites.card_basis, 6);
+    let x = round_columns(right * (c * w) - up * (s * w), 4);
+    let y = round_columns(right * (s * h) + up * (c * h), 4);
+    store_wide_axes(row, x, y);
+    let red = source[18u16] & 255;
+    let gray = if red > 128 { 128 } else { red };
+    let texture_pair = (source[0u16] - SMKE2) * 256 + gray - 1;
+    // Both native halves share one atlas, sort key, and clipped-edge grid.
+    models.finish_sprite_pose(pose, depth - shifted, texture_pair, options, tail);
+}
+
+fn inside_small_card(sprites: &Sprites, center: vec3, width: fix32, height: fix32, depth: fix32) -> bool {
+    if !sprites.bounded_view || width < fix32::zero() || width > fix32::one()
+        || height < fix32::zero() || height > fix32::one() {
+        return false;
+    }
+
+    // With unit-bounded View and trig components, each rotated component
+    // is bounded by two. Each projected axis can extend the card by at
+    // most six times its dimension, plus rounding of the fixed-point dot.
+    let extent = (width + height) * fix!(6) + fix32::from_words(2, 0);
+    let a = &sprites.view.row0;
+    let b = &sprites.view.row1;
+    let x = (fdot(vec3::new(a.x, a.y, a.z), center) + a.w).abs();
+    if x < fix32::zero() || x >= depth * fix!(0.78515625) - extent {
+        return false;
+    }
+    let y = (fdot(vec3::new(b.x, b.y, b.z), center) + b.w).abs();
+    y >= fix32::zero() && y < depth * fix!(0.47265625) - extent
+}
+
+fn bounded_view_row(row: &Vec4) -> bool {
+    let one = fix32::one();
+    row.x >= -one && row.x <= one && row.y >= -one
+        && row.y <= one && row.z >= -one && row.z <= one
+}
+
+fn store_wide_card(mut row: Array<u16>, x: vec3, y: vec3, center: vec3, frame: u16) {
+    store_wide_axes(words_at(row, 1), x, y);
+    row[16u16] = wide_card_tail(center, frame);
+}
+
+fn store_wide_axes(mut row: Array<u16>, x: vec3, y: vec3) {
+    // The unused local Z column carries eight fraction bits per X/Y component.
+    let x_high = x * fix!(0.00390625);
+    let y_high = y * fix!(0.00390625);
+    row[0u16] = x_high.x().lo_bits();
+    row[1u16] = x_high.y().lo_bits();
+    row[2u16] = x_high.z().lo_bits();
+    row[3u16] = y_high.x().lo_bits();
+    row[4u16] = y_high.y().lo_bits();
+    row[5u16] = y_high.z().lo_bits();
+    row[6u16] = (x.x().lo_bits() & 255) | (y.x().lo_bits() << 8);
+    row[7u16] = (x.y().lo_bits() & 255) | (y.y().lo_bits() << 8);
+    row[8u16] = (x.z().lo_bits() & 255) | (y.z().lo_bits() << 8);
+}
+
+#[inline]
+fn wide_card_tail(center: vec3, frame: u16) -> u16 {
+    (center.x().lo_bits() & 15) | ((center.y().lo_bits() & 15) << 4)
+        | ((center.z().lo_bits() & 15) << 8) | (frame << 12)
 }
 
 fn wide_card_scale(r: &Vec4, source_center: vec3, depth: fix32,
@@ -385,7 +567,7 @@ fn wide_card_scale(r: &Vec4, source_center: vec3, depth: fix32,
         return depth_ratio_wide(shifted, depth);
     }
     let mut to = depth_q20 + bias * fix!(16);
-    let world_scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
+    let world_scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
     let minimum = EFFECT_NEAR_DEPTH * world_scale * fix!(16);
     if to < minimum {
         to = minimum;
@@ -449,7 +631,9 @@ fn q12(value: fix32) -> u16 {
     (value.lo_bits() >> 4) | (value.hi_bits() << 12)
 }
 
-pub fn publish(particles: &mut Particles, models: &mut Models, frame: &Frame, camera: &Mat3x4) {
+pub fn publish(
+    particles: &mut Particles, models: &mut Models, frame: &Frame, camera: &Mat3x4, drawable_cars: u16,
+) {
     let player = &frame.player[0u16];
     let row: Buf<u16, 17> = Buf::new([0; 17]);
     let a = camera.row0;
@@ -479,14 +663,17 @@ pub fn publish(particles: &mut Particles, models: &mut Models, frame: &Frame, ca
         let camera_up = round_columns(raw_up, 8);
         up_wide = round_columns(raw_up, 4) * frsqrt(fdot(camera_up, camera_up));
     }
-    let basis: Buf<u16, 12> = Buf::new([0; 12]);
+    let basis: Buf<u16, 24> = Buf::new([0; 24]);
     vec3::store_words(basis.as_array(), 0, right_wide);
     vec3::store_words(basis.as_array(), 6, up_wide);
+    vec3::store_words(basis.as_array(), 12, right);
+    vec3::store_words(basis.as_array(), 18, up);
     let sprites = Sprites {
         defs: unsafe { particles.definitions.as_u16_array() },
         row: row.as_array(),
         view: *camera,
-        wide_basis: basis.as_array(),
+        card_basis: basis.as_array(),
+        bounded_view: bounded_view_row(&camera.row0) && bounded_view_row(&camera.row1),
         eye_x: eye.x(),
         eye_y: eye.y(),
         eye_z: eye.z(),
@@ -497,11 +684,13 @@ pub fn publish(particles: &mut Particles, models: &mut Models, frame: &Frame, ca
     };
     let saved = read_dseg_page(3);
     publish_chimney(models, &sprites, frame);
-    abilities(&mut particles.shield, models, &sprites, frame);
+    abilities(&mut particles.shield, models, &sprites, frame, drawable_cars);
     unsafe { write_dseg_page(3, frame.effects_page) };
+    publish_attached_glows(models, &sprites, frame, drawable_cars);
+    publish_vehicle_particles(models, &sprites, frame, drawable_cars);
     if player.weapons.has_effect_pool {
         let definitions = unsafe { particles.quads.as_u16_array() };
-        pickup_lights(models, &sprites, frame.camera_pose, particles.pickup_keys);
+        pickup_lights(models, &sprites);
         blast_lights(models, &sprites, frame);
         quads(
             models,
@@ -511,8 +700,229 @@ pub fn publish(particles: &mut Particles, models: &mut Models, frame: &Frame, ca
             definitions,
         );
     }
+    publish_ufos(models, &sprites, frame);
     weapons(models, &sprites, frame);
     unsafe { write_dseg_page(3, saved) };
+}
+
+fn particle_size(mut source: Array<u16>, size: fix32, rotation: u16) {
+    fix32::store_words(source, 12, size);
+    fix32::store_words(source, 14, size);
+    source[20u16] = rotation;
+}
+
+fn near_vehicle_draw(car: &crate::driving::Car, view: &Mat3x4) -> bool {
+    if !car.visible { return false; }
+    let point = live_pose::sprite_position(words_at(car.motion, 6));
+    let r = view.row2;
+    let depth = -fdot(vec3::new(r.x, r.y, r.z), point) - r.w;
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    // 433EB0's Q10 bounds are -0x1400 and 0x10400.
+    depth >= -fix!(5) * scale && depth < fix!(65) * scale
+}
+
+fn publish_vehicle_particles(models: &mut Models, sprites: &Sprites, frame: &Frame, drawable: u16) {
+    let state = &frame.state[0u16];
+    let descriptor: Buf<u16, 22> = Buf::new([0; 22]);
+    let mut sprite_row = descriptor.as_array();
+    sprite_row[8u16] = 1;
+    particle_sprite::rectangle(sprite_row, 0, 0, 63, 63);
+    let banks = unsafe { Ptr::from_addr(0xc000 + 8722).as_u16_array() };
+    let mut owner = 0u16;
+    while owner < state.car_count {
+        let car = &state.cars[owner];
+        if drawable & (1u16 << owner) != 0 && near_vehicle_draw(car, &sprites.view) {
+            rear_lamps(models, sprites, frame, owner);
+            tire_smoke(models, sprites, words_at(car.effects, 480), sprite_row);
+            track_spray(models, sprites, words_at(car.effects, 106), sprite_row);
+            let bank = words_at(banks, (car.player as u16) * 182);
+            if fix32::load_words(car.effects, 842) != fix32::zero()
+                && bank[178u16] != 0 && fix32::load_words(bank, 180) == car.entity
+            {
+                landing_dirt(models, sprites, bank);
+            }
+        }
+        owner += 1;
+    }
+}
+
+// 4392F0/439430: the two socket sprites are independent of the light on the road.
+fn rear_lamps(models: &mut Models, sprites: &Sprites, frame: &Frame, owner: u16) {
+    let car = &frame.state[0u16].cars[owner];
+    let throttle = fix32::load_words(car.metadata, 2);
+    let brake = fix32::load_words(car.metadata, 4);
+    let speed = fix32::load_words(car.drive, 4);
+    let reversing = throttle < fix32::zero() && brake == fix32::zero();
+    if !reversing && (brake == fix32::zero() || throttle != fix32::zero()
+        || (speed < integer::from_i16(1000) && (car.effects[948u16] == 0
+            || speed >= integer::from_i16(-1000)))) {
+        return;
+    }
+    let mut basis = car.attitude;
+    if car.effects[918u16] == 2 { basis = words_at(car.effects, 920); }
+    let descriptor: Buf<u16, 22> = Buf::new([0; 22]);
+    let mut source = descriptor.as_array();
+    source[0u16] = GLOW;
+    source[8u16] = 1;
+    particle_sprite::rectangle(source, 0, 0, 63, 63);
+    let size = if reversing { 200 } else { 300 };
+    particle_size(source, integer::from_i16(size), 0);
+    let bias = fix32::load_words(frame.player[0u16].auxiliary, owner * 36 + 26);
+    fix32::store_words(source, 10, bias);
+    particle_sprite::rgb(source, 128, 128, 128);
+    let model = sprite_model(sprites.defs, source);
+    if model == 65535 { return; }
+    if !reversing { particle_sprite::rgb(source, 64, 0, 0); }
+    let local: Buf<u16, 6> = Buf::new([0; 6]);
+    let socket = vec3::load_words(car.effects, 938);
+    vec3::store_words(local.as_array(), 0, socket);
+    let mut side = 0u16;
+    while side < 2 {
+        fix32::store_words(local.as_array(), 0, if side == 0 { -socket.x() } else { socket.x() });
+        let position = words_at(source, 2);
+        vehicle_pose::translate(position, basis, local.as_array(), words_at(car.motion, 6));
+        sprite_mesh(models, sprites, source, position, model, SPRITE_VERTEX_TINT);
+        side += 1;
+    }
+}
+
+fn tire_smoke(models: &mut Models, sprites: &Sprites, smoke: Array<u16>, mut source: Array<u16>) {
+    if smoke[6u16] == 0 { return; }
+    source[0u16] = SMOKE2;
+    let mut i = 0u16;
+    while i < 15 {
+        let particle = words_at(smoke, 20 + i * 22);
+        let life = particle[12u16] as i16;
+        if life > 0 {
+            let gray = (life as u16) >> 4;
+            particle_sprite::rgb(source, gray, gray, gray);
+            particle_size(source, integer::from_i16((particle[14u16] as i16) >> 4), particle[16u16]);
+            sprite(models, sprites, source, particle);
+        }
+        i += 1;
+    }
+}
+
+fn track_spray(models: &mut Models, sprites: &Sprites, spray: Array<u16>, mut source: Array<u16>) {
+    if spray[4u16] == 0 { return; }
+    // The hardware blend modes and RGB bytes come from the six 0x5321b0 style rows.
+    let material: Buf<u16, 6> = Buf::new([FILTH, CRAP, FILTH, SPLASH2, FILTH_LIGHT, FILTH_LIGHT]);
+    // SPLASH2's fixed (30,30,30) tint is baked into its opacity.
+    let red_green: Buf<u16, 6> = Buf::new([0x501e, 0x3c55, 0x736e, 0x8080, 0x8080, 0x5a3c]);
+    let blue: Buf<u16, 6> = Buf::new([6, 32, 75, 128, 128, 128]);
+    let mut i = 0u16;
+    while i < 8 {
+        let particle = words_at(spray, 6 + i * 24);
+        let kind = particle[20u16];
+        if (particle[12u16] as i16) > 0 && kind < 6 {
+            let id = material[kind];
+            let model = sprites.defs[id * 4];
+            if model != 0 {
+                source[0u16] = id;
+                source[18u16] = red_green[kind];
+                source[19u16] = blue[kind];
+                particle_size(source, integer::from_i16((particle[14u16] as i16) / 2), particle[18u16]);
+                let style = SPRITE_VERTEX_TINT | if kind < 3 { SPRITE_ORDINARY_ALPHA } else { 0 };
+                let mirror = (particle[22u16] != 0) as u16;
+                sprite_mesh(models, sprites, source, particle, model + mirror, style);
+            }
+        }
+        i += 1;
+    }
+}
+
+fn landing_dirt(models: &mut Models, sprites: &Sprites, bank: Array<u16>) {
+    let model = sprites.defs[GLOW * 4];
+    if model == 0 { return; }
+    let right = vec3::load_words(sprites.card_basis, 12);
+    let up = vec3::load_words(sprites.card_basis, 18);
+    let mut i = 0u16;
+    while i < 8 {
+        let particle = words_at(bank, i * 22);
+        if particle[18u16] != 0 {
+            let size = fix32::load_words(particle, 20) * fix!(8);
+            if size > fix32::zero() {
+                let tint = fix32::from_words(
+                    light_channel(particle[12u16] & 255)
+                        | (light_channel(particle[14u16] & 255) << 8),
+                    light_channel(particle[16u16] & 255),
+                );
+                let center = live_pose::sprite_position(words_at(particle, 6));
+                // Every dust particle reuses the unrotated, full-alpha GLOW mesh.
+                let pose = models.flat_tinted_sprite_pose(model + 3, center, &sprites.view, true, tint);
+                if pose.addr() != 0 {
+                    store_card_axes(unsafe { pose.as_u16_array() }, 0, right * size, up * size);
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+const TEMPORARY_ENDPOINTS: u16 = 9978;
+const ELECTRIC_ORBITS: u16 = 9086;
+const FLARE3_MATERIAL: u16 = 5;
+
+// The temporary effect's three endpoint rows and the four attached surface
+// lights remain in their shared simulation banks.
+fn publish_attached_glows(
+    models: &mut Models, sprites: &Sprites, frame: &Frame, drawable_cars: u16,
+) {
+    let state = &frame.state[0u16];
+    let bank = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+    let descriptor: Buf<u16, 22> = Buf::new([0; 22]);
+    let mut source = descriptor.as_array();
+    source[8u16] = 1;
+    particle_sprite::rectangle(source, 0, 0, 63, 63);
+    let glow = sprites.defs[GLOW * 4];
+    let flare = sprites.defs[FLARE3_MATERIAL * 4];
+    let mut owner = 0u16;
+    while owner < state.car_count {
+        if drawable_cars & (1u16 << owner) != 0 {
+            let prefix = frame.prefixes[owner].core;
+            let slot = prefix[10u16];
+            if glow != 0 && prefix[8u16] != 0 && slot < 4 {
+                source[0u16] = GLOW;
+                fix32::store_words(source, 10, fix32::zero());
+                source[20u16] = 0;
+                let mut endpoint = 0u16;
+                while endpoint < 6 {
+                    let pair = words_at(bank, TEMPORARY_ENDPOINTS + slot * 48 + (endpoint >> 1) * 16);
+                    let side = endpoint & 1;
+                    let dim = if side == 0 { 10 } else { 0 };
+                    let rgb = pair[12 + side];
+                    let red = (rgb & 255) - dim;
+                    let blue = (rgb >> 8) - dim;
+                    particle_sprite::rgb(source, red, red, blue);
+                    let size = fix32::from_words(pair[14 + side], 0) + integer::from_i16(100);
+                    fix32::store_words(source, 12, size);
+                    fix32::store_words(source, 14, size);
+                    sprite_mesh(models, sprites, source, words_at(pair, side * 6), glow + 3, SPRITE_VERTEX_TINT);
+                    endpoint += 1;
+                }
+            }
+            let car = &state.cars[owner];
+            if flare != 0 && fix32::load_words(car.ground.effect.as_array(), 4) != fix32::zero() {
+                source[0u16] = FLARE3_MATERIAL;
+                let bias = fix32::load_words(frame.player[0u16].auxiliary, owner * 36 + 26);
+                fix32::store_words(source, 10, bias);
+                // The game updates bank one for the player and bank zero for the peer.
+                let mut orbit = 0u16;
+                while orbit < 4 {
+                    let particle = words_at(bank, ELECTRIC_ORBITS + (car.player as u16) * 90 + orbit * 22);
+                    let size = fix32::load_words(particle, 10);
+                    let tint = integer::sar(size, 2).lo_bits();
+                    particle_sprite::rgb(source, tint, 127, tint);
+                    fix32::store_words(source, 12, size);
+                    fix32::store_words(source, 14, size);
+                    source[20u16] = particle[14u16];
+                    sprite_mesh(models, sprites, source, words_at(particle, 16), flare + 3, SPRITE_VERTEX_TINT);
+                    orbit += 1;
+                }
+            }
+        }
+        owner += 1;
+    }
 }
 
 fn publish_chimney(models: &mut Models, sprites: &Sprites, frame: &Frame) {
@@ -556,10 +966,8 @@ fn chimney_card(models: &mut Models, sprites: &Sprites, puff: Array<u16>, positi
     let cs = trig.hi_bits() as i16;
     let sine = fix32::from_words((sn as u16) << 4, (sn >> 12) as u16);
     let cosine = fix32::from_words((cs as u16) << 4, (cs >> 12) as u16);
-    let a = sprites.view.row0;
-    let b = sprites.view.row1;
-    let right = vec3::new(-a.x, -a.y, -a.z);
-    let up = vec3::new(b.x, b.y, b.z);
+    let right = vec3::load_words(sprites.card_basis, 12);
+    let up = vec3::load_words(sprites.card_basis, 18);
     // The reference chimney mesh already includes the map's 1/8 scale.
     let size_scale = fix32::from_words(64, 0);
     let width = fmul_lo32(fix32::load_words(puff, 12), size_scale);
@@ -591,60 +999,67 @@ fn round_q12(value: fix32) -> u16 {
     low + (fraction > 8 || (fraction == 8 && low & 1 != 0)) as u16
 }
 
-fn abilities(shield: &mut live_shield::Shield, models: &mut Models, sprites: &Sprites, frame: &Frame) {
+fn abilities(
+    shield: &mut live_shield::Shield, models: &mut Models, sprites: &Sprites, frame: &Frame, drawable_cars: u16,
+) {
     let state = &frame.state[0u16];
-    let owner = state.slots[0u16];
-    let car = &state.cars[owner];
-    let prefix = &frame.prefixes[owner];
     let pose: Buf<u16, 24> = Buf::new([0; 24]);
     let world = pose.as_array();
+    let mut owner = 0u16;
+    while owner < state.car_count {
+        if drawable_cars & (1u16 << owner) != 0 {
+            let car = &state.cars[owner];
+            let spin = frame.prefixes[owner].spin;
+            if fix32::load_words(spin, 14) > fix32::zero() {
+                let local: Buf<u16, 6> = Buf::new([0, 0, 64336, 65535, 0, 0]);
+                vehicle_pose::copy_basis(world, car.attitude);
+                vehicle_pose::translate(words_at(world, 18), world, local.as_array(), words_at(car.motion, 18));
+                attitude::rotate(world, 0, 1, fix32::load_words(spin, 12), sprites.sine);
+                shield.publish(models, world, &sprites.view, owner, spin[8u16]);
+            }
+            let boost = frame.prefixes[owner].boost_control;
+            if fix32::load_words(boost, 8) != fix32::zero()
+                && (fix32::load_words(boost, 6) != fix32::zero()
+                    || fix32::load_words(car.drive, 14) != fix32::zero())
+            {
+                publish_boost(models, sprites, frame, owner, world);
+            }
+        }
+        owner += 1;
+    }
+}
+
+fn publish_boost(models: &mut Models, sprites: &Sprites, frame: &Frame, owner: u16, world: Array<u16>) {
+    let state = &frame.state[0u16];
+    let car = &state.cars[owner];
     let base = words_at(car.motion, 18);
-    if fix32::load_words(prefix.spin, 14) > fix32::zero() {
-        let local: Buf<u16, 6> = Buf::new([0, 0, 64336, 65535, 0, 0]);
-        vehicle_pose::copy_basis(world, car.attitude);
-        vehicle_pose::translate(words_at(world, 18), world, local.as_array(), base);
-        attitude::rotate(
-            world,
-            0,
-            1,
-            fix32::load_words(prefix.spin, 12),
-            sprites.sine,
-        );
-        shield.publish(models, world, &sprites.view, prefix.spin[8u16]);
-    }
-    let boost = prefix.boost_control;
-    if fix32::load_words(boost, 8) != fix32::zero()
-        && (fix32::load_words(boost, 6) != fix32::zero()
-            || fix32::load_words(car.drive, 14) != fix32::zero())
-    {
-        // All four ENGLAND racers share the authored turbo socket (0, 0, -2000).
-        let local: Buf<u16, 6> = Buf::new([0, 0, 0, 0, 63536, 65535]);
-        vehicle_pose::copy_basis(world, car.attitude);
-        vehicle_pose::translate(words_at(world, 18), world, local.as_array(), base);
-        let random = random::next(state.map.seed);
-        let roll = fix32::from_words((random.lo_bits() >> 4) | (random.hi_bits() << 12), 0);
-        attitude::rotate(world, 0, 2, roll, sprites.sine);
-        let color_random = random::next(random);
-        let variant = (color_random.lo_bits() & 48) >> 4;
-        live_flame::publish(models, world, sprites.row, &sprites.view, frame.boost_delta & 63, variant);
-        let source: Buf<u16, 22> = Buf::new([0; 22]);
-        let mut glow = source.as_array();
-        glow[0u16] = 6;
-        glow[8u16] = 1;
-        glow[17u16] = 16191;
-        let player = &frame.player[0u16];
-        let material = fix32::load_words(player.auxiliary, owner * 36 + 26);
-        fix32::store_words(glow, 10, material - integer::from_i16(16));
-        let light = ((frame.boost_delta >> 4) * 2 + 16) & 62;
-        let red = light * 2 + 10;
-        glow[18u16] = red | (red << 8);
-        glow[19u16] = 74 + variant * 8;
-        let angle = -attitude::angle(
-            player.angle, attitude::get(car.attitude, 6), attitude::get(car.attitude, 8),
-        );
-        glow[20u16] = angle.lo_bits();
-        boost_cards(models, sprites, frame, glow, words_at(world, 18), variant);
-    }
+    // All four ENGLAND racers share the authored turbo socket (0, 0, -2000).
+    let local: Buf<u16, 6> = Buf::new([0, 0, 0, 0, 63536, 65535]);
+    vehicle_pose::copy_basis(world, car.attitude);
+    vehicle_pose::translate(words_at(world, 18), world, local.as_array(), base);
+    let random = random::next(state.map.seed);
+    let roll = fix32::from_words((random.lo_bits() >> 4) | (random.hi_bits() << 12), 0);
+    attitude::rotate(world, 0, 2, roll, sprites.sine);
+    let color_random = random::next(random);
+    let variant = (color_random.lo_bits() & 48) >> 4;
+    live_flame::publish(models, world, sprites.row, &sprites.view, frame.boost_delta & 63, variant);
+    let source: Buf<u16, 22> = Buf::new([0; 22]);
+    let mut glow = source.as_array();
+    glow[0u16] = 6;
+    glow[8u16] = 1;
+    glow[17u16] = 16191;
+    let player = &frame.player[0u16];
+    let material = fix32::load_words(player.auxiliary, owner * 36 + 26);
+    fix32::store_words(glow, 10, material - integer::from_i16(16));
+    let light = ((frame.boost_delta >> 4) * 2 + 16) & 62;
+    let red = light * 2 + 10;
+    glow[18u16] = red | (red << 8);
+    glow[19u16] = 74 + variant * 8;
+    let angle = -attitude::angle(
+        player.angle, attitude::get(car.attitude, 6), attitude::get(car.attitude, 8),
+    );
+    glow[20u16] = angle.lo_bits();
+    boost_cards(models, sprites, frame, glow, words_at(world, 18), variant);
 }
 
 fn raw_dot(a: vec3, b: vec3) -> fix32 {
@@ -739,95 +1154,45 @@ fn boost_cards(
     }
 }
 
-fn pickup_lights(
-    models: &mut Models, sprites: &Sprites, camera: Array<u16>, keys: Array<u16>,
-) {
-    let buffer: Buf<u16, 38> = Buf::new([0; 38]);
-    let q = buffer.as_array();
-    let view = words_at(q, 32);
+fn pickup_lights(models: &mut Models, sprites: &Sprites) {
+    if LIVE_PICKUP_PRESET_COUNT == 0 {
+        return;
+    }
     let banks = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
-    let ctx = pickup_light::Context {
-        camera, sine: sprites.sine, materials: q, tuning: q,
-    };
+    if banks[0u16] == 0 && banks[816u16] == 0 {
+        return;
+    }
+    // The baked faces lie in local XY. Use the same billboard axes for
+    // every meshlet in this bank, including for an overridden render View.
+    let a = sprites.view.row0;
+    let b = sprites.view.row1;
+    let c = sprites.view.row2;
+    let mut row = sprites.row;
+    row[1u16] = q12(-a.x);
+    row[2u16] = q12(-a.y);
+    row[3u16] = q12(-a.z);
+    row[4u16] = q12(b.x);
+    row[5u16] = q12(b.y);
+    row[6u16] = q12(b.z);
+    row[7u16] = q12(-c.x);
+    row[8u16] = q12(-c.y);
+    row[9u16] = q12(-c.z);
+
     let mut index = 0u16;
     while index < 2 {
         let bank = words_at(banks, index * 816);
         if bank[0u16] != 0 {
-            let origin = pickup_light::projection_origin(bank, &ctx, view);
-            let radius = attitude::get(bank, 17);
-            let depth = attitude::get(view, 2);
-            // The thin half has two inner corners in the same camera plane.
-            // Its width is bounded by the inner arc: 255 * R * angle / Z.
-            // A limit of 28 angle units gives about 0.685 pixels.
-            let can_cull = radius > fix32::zero() && radius.hi_bits() == 0
-                && depth >= fix32::from_words(4096, 0) && depth.hi_bits() < 1024;
-            let limit = if can_cull { fmul_lo32(depth, fix32::from_words(28, 0)) }
-                else { fix32::zero() };
-            let mut quad = 0u16;
-            while quad < 20 {
-                if pickup_light::project_quad(bank, origin, view, &ctx, quad, q) {
-                    snap_quad(q);
-                    let omit_inner = can_cull && quad < 10
-                        && fmul_lo32(radius, fix32::from_words(pickup_light::ray_span(bank, quad), 0)) <= limit;
-                    publish_pickup_quad(models, sprites, q, camera, keys, omit_inner);
-                }
-                quad += 1;
-            }
+            // One nominal 30 Hz update spends 6400 of the 65536 life units.
+            // Round to the nearest baked age across the 33/33/34 ms cadence.
+            let life = attitude::get(bank, 6);
+            let age = if life.hi_bits() != 0 { 0 }
+                      else { (((0u16 - life.lo_bits()) >> 7) + 25) / 50 };
+            row[0u16] = LIVE_PICKUP_PRESET + age;
+            let origin = if bank[4u16] != 0 { 22 } else { 16 };
+            vec3::store_words(row, 10, live_pose::part_position(bank, origin));
+            models.publish_light_model(row, &sprites.view);
         }
         index += 1;
-    }
-}
-
-fn publish_pickup_quad(
-    models: &mut Models, sprites: &Sprites, q: Array<u16>, camera: Array<u16>, keys: Array<u16>,
-    omit_inner: bool,
-) {
-    let r = q[26u16] >> 8;
-    let g = q[27u16] & 255;
-    let b = q[27u16] >> 8;
-    let mut key = color_level(r) | (color_level(g) << 4) | (color_level(b) << 8);
-    let dim = key == 0;
-    let mut first = 0u16;
-    let mut second = 0u16;
-    if !dim {
-        if q[24u16] == 6 {
-            key |= 8192;
-        }
-        if r == 128 && g == 128 && b == 128 {
-            key |= 16384;
-        }
-        if pickup_outside(q, camera) {
-            key |= 4096;
-        }
-        let mut lo = 0u16;
-        let mut hi = LIVE_PICKUP_STYLE_COUNT;
-        while lo < hi {
-            let mid = (lo + hi) >> 1;
-            if keys[mid] < key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if lo == LIVE_PICKUP_STYLE_COUNT || keys[lo] != key {
-            halt(0x7e34);
-        }
-        let atlas = live_pickup_light_base();
-        if !omit_inner {
-            first = light_atlas_sector(atlas, lo * 2);
-        }
-        second = light_atlas_sector(atlas, lo * 2 + 1);
-    }
-    // A zero sector keeps the original sort and group grid with no draw.
-    if quad_triangle(
-        models, sprites, q, LIVE_PICKUP_LIGHT,
-        QUAD_SECOND_TRIANGLE | QUAD_RESERVE_PAIR | LIGHT_TEXTURE_TILE,
-        fix32::from_words(first, 4),
-    ) {
-        quad_triangle(
-            models, sprites, q, LIVE_PICKUP_LIGHT, LIGHT_TEXTURE_TILE,
-            fix32::from_words(second, 4),
-        );
     }
 }
 
@@ -874,78 +1239,175 @@ fn pickup_point_outside(delta: vec3, basis: Array<u16>) -> bool {
         || camera_component(delta, basis, 6).abs() > fmul_lo32(z, integer::from_i16(15)) * fix!(0.03125)
 }
 
-#[inline]
-fn band_coordinate(origin: fix32, a: fix32, b: fix32, u: fix32, v: fix32) -> fix32 {
-    let product = fmul_lo32(a, u) + fmul_lo32(b, v);
-    // Positive power-of-two Q16 products retain the two signed shift stages.
-    let delta = product * fix32::from_words(16, 0);
-    (origin + delta) * fix!(0.125)
-}
-
-fn band_point(origin: vec3, right: vec3, up: vec3, shape: Array<u16>, at: u16) -> vec3 {
-    let u = integer::from_i16(shape[at] as i16);
-    let v = integer::from_i16(shape[at + 1] as i16);
-    vec3::new(
-        band_coordinate(origin.x(), right.x(), up.x(), u, v),
-        band_coordinate(origin.y(), right.y(), up.y(), u, v),
-        band_coordinate(origin.z(), right.z(), up.z(), u, v),
-    )
-}
-
-fn publish_band(models: &mut Models, sprites: &Sprites, band: Array<u16>,
-                shape: Array<u16>, camera: Array<u16>, material: u16) {
-    let origin = vec3::load_words(band, 4);
-    let right = vec3::load_words(camera, 6);
-    let up = vec3::load_words(camera, 12);
-    let eye = vec3::load_words(camera, 0);
-    let basis = words_at(camera, 6);
-    let inner = fix32::load_words(band, 0);
+fn band_tile(band: Array<u16>) -> u16 {
+    let radius = fix32::load_words(band, 0);
     let outer = fix32::load_words(band, 2);
     let flipped = fix32::load_words(band, 14) != fix32::zero();
     let extra = if flipped { 25 } else { 15 };
-    let alpha = (((outer - inner).lo_bits() >> 8) + extra) & 255;
-    let red = if flipped { 100 } else { alpha };
-    let blue = if flipped { alpha } else { 100 };
-    let tile = blast_tile(material, red, red, blue);
+    let alpha = (((outer - radius).lo_bits() >> 8) + extra) & 255;
+    if flipped { blast_tile(24, 100, 100, alpha) } else { blast_tile(24, alpha, alpha, 100) }
+}
 
-    let quad: Buf<u16, 24> = Buf::new([0; 24]);
-    let q = quad.as_array();
-    let mut previous_inner = band_point(origin, right, up, shape, 0);
-    let mut previous_outer = band_point(origin, right, up, shape, 2);
-    let mut previous_outside = pickup_point_outside(previous_inner - eye, basis)
-        || pickup_point_outside(previous_outer - eye, basis);
-    let mut at = 4u16;
-    while at < 52 {
-        let inner = band_point(origin, right, up, shape, at);
-        let outer = band_point(origin, right, up, shape, at + 2);
-        let outside = pickup_point_outside(inner - eye, basis)
-            || pickup_point_outside(outer - eye, basis);
-        vec3::store_words(q, 0, previous_inner);
-        vec3::store_words(q, 6, previous_outer);
-        vec3::store_words(q, 12, outer);
-        vec3::store_words(q, 18, inner);
-        let variant = if previous_outside || outside { 2 } else { 0 };
-        publish_blast_faces(models, sprites, q, tile + variant);
-        previous_inner = inner;
-        previous_outer = outer;
-        previous_outside = outside;
-        at += 4;
+fn publish_band(models: &mut Models, sprites: &Sprites, band: Array<u16>, center: vec3) {
+    let tile = band_tile(band);
+    let radius = fix32::load_words(band, 0);
+    let scale = (radius * fix!(16)) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let a = sprites.view.row0;
+    let b = sprites.view.row1;
+    let mut row = sprites.row;
+    row[0u16] = LIVE_BAND_PRESET + (tile >> 2);
+    store_card_axes(row, 1, vec3::new(-a.x, -a.y, -a.z) * scale, vec3::new(b.x, b.y, b.z) * scale);
+    vec3::store_words(row, 10, center);
+    models.publish_light_model(row, &sprites.view);
+}
+
+fn publish_projected_band(
+    models: &mut Models, sprites: &Sprites, band: Array<u16>,
+    ctx: &explosion_blasts::Context, camera: Array<u16>, points: Array<u16>,
+) {
+    let mut points = points;
+    explosion_blasts::project_band_points(points, band, ctx);
+    let basis = words_at(camera, 6);
+    let eye = vec3::load_words(camera, 0);
+    let mut i = 0u16;
+    while i < 26 {
+        let at = i * 6;
+        let point = vec3::load_words(points, at) * fix!(0.125);
+        vec3::store_words(points, at, point);
+        points[156 + i] = pickup_point_outside(point - eye, basis) as u16;
+        vec3::store_words(points, at, live_pose::quad_position(points, at));
+        i += 1;
+    }
+    let tile = band_tile(band);
+    if tile >= 180 { halt(0x7e35); }
+    let atlas = live_blast_quad_base();
+    if LIVE_PICKUP_STYLE_COUNT != 0 && projected_band_behind(points, &sprites.view) {
+        let metadata = words_at(points, 182);
+        clipped_band_metadata(metadata, points, &sprites.view, atlas, tile);
+        models.publish_clipped_band(points, metadata);
+        return;
+    }
+    i = 0;
+    while i < 24 {
+        let at = i * 6;
+        let edge = points[156 + i] | points[157 + i] | points[158 + i] | points[159 + i];
+        let tile = tile + edge * 2;
+        let corners = words_at(points, at);
+        let flags = QUAD_BAND_POINTS | LIGHT_TEXTURE_TILE;
+        if quad_triangle(
+            models, sprites, corners, LIVE_PICKUP_LIGHT,
+            flags | QUAD_SECOND_TRIANGLE | QUAD_RESERVE_PAIR,
+            fix32::from_words(light_atlas_sector(atlas, tile), 4),
+        ) {
+            quad_triangle(
+                models, sprites, corners, LIVE_PICKUP_LIGHT, flags,
+                fix32::from_words(light_atlas_sector(atlas, tile + 1), 4),
+            );
+        }
+        i += 2;
     }
 }
 
-fn read_band_shape(radius: fix32, out: Array<u16>) -> bool {
-    if radius.hi_bits() != 0 || radius.lo_bits() < LIVE_BAND_RADIUS_START {
+fn projected_band_behind(points: Array<u16>, view: &Mat3x4) -> bool {
+    let v = view.row2;
+    let axis = vec3::new(v.x, v.y, v.z);
+    if !within_band_box(axis, 2) || v.w.hi_bits() + 256 >= 512 {
         return false;
     }
-    let mut offset = radius.lo_bits() - LIVE_BAND_RADIUS_START;
-    let mut first = 0u16;
-    while offset >= LIVE_BAND_RADIUS_PERIOD {
-        offset -= LIVE_BAND_RADIUS_PERIOD;
-        first += LIVE_BAND_PERIOD_SHAPES;
+    let first = vec3::load_words(points, 0);
+    let mut at = 0u16;
+    while at < 156 {
+        let point = vec3::load_words(points, at);
+        let depth = -fdot(axis, point) - v.w;
+        // The Q20 projection must fit. Bounding the diameter also keeps the
+        // stored Q12 edges in range. Their rounding adds fewer than 6/1024
+        // to the depth, which is below the strictly positive effects near plane.
+        if depth >= fix32::zero() || depth < fix!(-8)
+            || !within_band_box(point, 256) || !within_band_box(point - first, 8) {
+            return false;
+        }
+        at += 6;
     }
-    let index = first + live_band_phase(offset);
-    index < LIVE_BAND_SHAPE_COUNT
-        && gpu_window_asset_read(out, LIVE_BAND_SHAPES.first_sector, index * 52, 52)
+    true
+}
+
+#[inline]
+fn within_band_box(point: vec3, limit: u16) -> bool {
+    let span = limit * 2;
+    point.x().hi_bits() + limit < span && point.y().hi_bits() + limit < span
+        && point.z().hi_bits() + limit < span
+}
+
+fn clipped_band_metadata(
+    metadata: Array<u16>, points: Array<u16>, view: &Mat3x4, atlas: u16, tile: u16,
+) {
+    let mut i = 0u16;
+    while i < 24 {
+        let at = i * 6;
+        let edge = points[156 + i] | points[157 + i] | points[158 + i] | points[159 + i];
+        let tile = tile + edge * 2;
+        let shared = vec3::load_words(points, at) + vec3::load_words(points, at + 18);
+        band_face_key(words_at(metadata, i * 4), view, shared + vec3::load_words(points, at + 12),
+                      light_atlas_sector(atlas, tile));
+        band_face_key(words_at(metadata, i * 4 + 4), view, shared + vec3::load_words(points, at + 6),
+                      light_atlas_sector(atlas, tile + 1));
+        i += 2;
+    }
+}
+
+fn band_face_key(mut out: Array<u16>, view: &Mat3x4, sum: vec3, sector: u16) {
+    let v = view.row2;
+    let scale = fix32::from_words(768, 0);
+    let numerator = -(fmul_shr8(v.x, sum.x()) + fmul_shr8(v.y, sum.y())
+                      + fmul_shr8(v.z, sum.z()) + fmul_lo32(v.w, scale));
+    // The guarded depths fit directly in the signed Q24 numerator. This is
+    // the same quotient and fractional remainder as quad_triangle with a
+    // zero coarse estimate.
+    let mut depth = fmul_shr24(numerator * fix32::from_words(256, 0),
+                              fix32::from_words(0x5556, 0x55));
+    let mut fraction = (numerator - fmul_lo32(depth, scale)).lo_bits();
+    if fraction >= 768 {
+        depth = depth + fix32::from_words(1, 0);
+        fraction -= 768;
+    }
+    fix32::store_words(out, 0, depth);
+    out[2u16] = fraction;
+    out[3u16] = sector;
+}
+
+// A dispersing blast retains twelve independent lengths, widths and headings.
+// The simulation owns the RNG. Render each live ray as one local card.
+fn publish_blast_rays(models: &mut Models, sprites: &Sprites, bank: Array<u16>,
+                      center: vec3, material: u16) {
+    let kind = bank[12u16];
+    let life = bank[0u16];
+    let faded = life >> 2;
+    let level = if kind == 1 { (faded + 60) & 255 }
+                else if kind == 2 || faded <= 100 { faded } else { 100 };
+    let tile = if kind == 1 { blast_tile(material, 127, level, level) }
+               else if kind == 2 { blast_tile(material, level, level, 127) }
+               else { blast_tile(material, level, 127, level) };
+    let right = vec3::load_words(sprites.card_basis, 12);
+    let up = vec3::load_words(sprites.card_basis, 18);
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let mut row = sprites.row;
+    let mut i = 0u16;
+    while i < 12 {
+        let ray = words_at(bank, 18 + i * 10);
+        let angle = ray[8u16] >> 2;
+        let trig = trig_lookup::pair(sprites.sine, angle, 4096 + angle);
+        let sn = integer::from_i16(trig.lo_bits() as i16) * fix!(16);
+        let cs = integer::from_i16(trig.hi_bits() as i16) * fix!(16);
+        let half_span = (fix32::load_words(ray, 2) * fix!(32)) * scale;
+        let half_width = (fix32::load_words(ray, 4) * fix!(64)) * scale;
+        let along = (right * cs + up * sn) * half_span;
+        let across = (up * cs - right * sn) * half_width;
+        row[0u16] = LIVE_BAND_PRESET + (tile >> 2);
+        store_card_axes(row, 1, along * fix!(0.25), across * fix!(0.25));
+        vec3::store_words(row, 10, center + along);
+        models.publish_light_model(row, &sprites.view);
+        i += 1;
+    }
 }
 
 fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
@@ -969,8 +1431,7 @@ fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
     let depth_axis = vec3::new(v.x, v.y, v.z);
     // The largest band radius is 20 source units. Allow for basis and
     // position rounding before applying the inexpensive whole-slot reject.
-    let radius = fix!(32) * fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-    let band: Buf<u16, 52> = Buf::new([0; 52]);
+    let radius = fix!(32) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
     let mut slot = 0u16;
     while slot < 4 {
         let index = slot >> 1;
@@ -986,15 +1447,34 @@ fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
             live_pose::position(origin, 2, 2),
             live_pose::position(origin, 4, 4),
         );
-        if -fdot(depth_axis, center) - v.w + radius < EFFECT_NEAR_DEPTH {
+        let depth = -fdot(depth_axis, center) - v.w;
+        if depth + radius < EFFECT_NEAR_DEPTH {
             slot += 1;
             continue;
         }
-        if ring == 0 && read_band_shape(fix32::load_words(state.bands, index * 40), band.as_array()) {
-            publish_band(models, sprites, words_at(state.bands, index * 40),
-                         band.as_array(), frame.camera_pose, resources[2u16]);
+        // Keep very close, screen-filling effects on the projected geometry path.
+        // The local card grid assumes a bounded projection at the camera plane.
+        let preset = LIVE_BAND_PRESET != 65535 && depth > EFFECT_NEAR_DEPTH + radius * fix!(0.25);
+        if ring == 0 && resources[2u16] == 24 {
+            let band = words_at(state.bands, index * 40);
+            if preset {
+                publish_band(models, sprites, band, center);
+            } else {
+                publish_projected_band(models, sprites, band, &ctx, frame.camera_pose, scratch);
+            }
             slot += 1;
             continue;
+        }
+        if ring != 0 && preset {
+            let bank = words_at(state.rings, index * 138);
+            let kind = bank[12u16];
+            let material = resources[(1 + kind) * 2];
+            if (kind == 1 && material == 5)
+                || ((kind == 2 || kind == 3) && (material == 19 || material == 25)) {
+                publish_blast_rays(models, sprites, bank, center, material);
+                slot += 1;
+                continue;
+            }
         }
         let local = unsafe { Ptr::from_addr(0).as_u16_array() };
         let count = explosion_blasts::project_slot(&state, &ctx, scratch, slot, local);
@@ -1158,13 +1638,16 @@ fn quad_triangle(
     flags: u16,
     paint: fix32,
 ) -> bool {
-    let b = 6 + (flags & QUAD_SECOND_TRIANGLE) * 6;
-    let c = b + 6;
+    let second = flags & QUAD_SECOND_TRIANGLE != 0;
+    let band = flags & QUAD_BAND_POINTS != 0;
+    // The band stores inner/outer pairs as A,B,D,C in render-space Q16.
+    let b = if second { if band { 18 } else { 12 } } else { 6 };
+    let c = if (second as u16) == (band as u16) { 12 } else { 18 };
+    let origin = if band { vec3::load_words(corners, 0) } else { live_pose::quad_position(corners, 0) };
+    let p = if band { vec3::load_words(corners, b) } else { live_pose::quad_position(corners, b) };
+    let q = if band { vec3::load_words(corners, c) } else { live_pose::quad_position(corners, c) };
     let mut row = sprites.row;
     row[0u16] = model;
-    let origin = live_pose::quad_position(corners, 0);
-    let p = live_pose::quad_position(corners, b);
-    let q = live_pose::quad_position(corners, c);
     let edge_x = p - origin;
     let edge_y = q - origin;
     row[1u16] = quad_edge(edge_x.x());
@@ -1205,16 +1688,101 @@ fn quad_triangle(
     models.publish_effect_triangle(row, &sprites.view, paint, style, depth + correction)
 }
 
-// Convert a Q16.16 render-space edge divided by four to a signed Q12 basis.
-fn quad_edge(edge: fix32) -> u16 {
-    (edge.lo_bits() >> 6) | (edge.hi_bits() << 10)
+fn ufo_sprite(models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>) {
+    if fix32::load_words(source, 0) == fix32::zero() {
+        return;
+    }
+    // Registry material IDs depend on when the scene loads its other assets.
+    // The UFO owner identifies the linked texture independently of that ID.
+    let card: Buf<u16, 22> = Buf::new([0; 22]);
+    let mut row = card.as_array();
+    row[0u16] = LIVE_UFO_MATERIAL;
+    let mut i = 2u16;
+    while i < 22 {
+        row[i] = source[i];
+        i += 1;
+    }
+    sprite(models, sprites, row, position);
+}
+
+fn publish_ufos(models: &mut Models, sprites: &Sprites, frame: &Frame) {
+    let weapons = &frame.player[0u16].weapons;
+    let special = &frame.state[0u16].runtime.special;
+    let mut index = 0u16;
+    while index < special.count {
+        let member = crate::ordered::get(special, index);
+        let id = member.lo_bits();
+        if member.hi_bits() == 0 && id < weapons.object_capacity
+            && scene_creation::component_kind(weapons, id) == 4
+        {
+            let slot = weapons.directory[id * weapons.directory_stride + 1];
+            unsafe { write_dseg_page(3, scene_creation::page(weapons, 4, slot)) };
+            let source = words_at(scene_creation::record(weapons, id, 3), WEAPON_EFFECT_WORD + 34);
+            ufo_sprite(models, sprites, source, words_at(source, 2));
+        }
+        index += 1;
+    }
+}
+
+fn offset_projectile_sprite(center: Array<u16>, local: Array<u16>, pose: Array<u16>, pose_page: u16) {
+    let offset: Buf<u16, 6> = Buf::new([0; 6]);
+    let delta = offset.as_array();
+    vec3::store_words(delta, 0, vec3::load_words(local, 0));
+    let saved = read_dseg_page(3);
+    unsafe { write_dseg_page(3, pose_page) };
+    collision::transform(delta, words_at(pose, 8), delta, false);
+    unsafe { write_dseg_page(3, saved) };
+    vec3::store_words(center, 0, vec3::load_words(center, 0) + vec3::load_words(delta, 0));
+}
+
+fn projectile_trails(models: &mut Models, sprites: &Sprites, state: &projectile::State, table: &mut TrailRows) {
+    let base = GLOW * 4;
+    let fixed_uv = sprites.defs[base + 1] == 1 && sprites.defs[base + 2] != 0;
+    let mut first = models.trail_start();
+    let mut index = 0u16;
+    while index < 15 {
+        let trail = words_at(state.trails, index * 34);
+        if trail[0u16] != 0 {
+            let source = words_at(trail, 10);
+            let color = source[18u16];
+            let gray = color & 255;
+            if fixed_uv && source[0u16] == GLOW && source[1u16] == 0 && gray != 0 && gray <= 64
+                && color >> 8 == gray && source[19u16] & 255 == gray
+                && source[8u16] == 1 && source[9u16] == 0 && source[16u16] == 0 && source[17u16] == 16191
+                && source[10u16] == 0 && source[11u16] == 0 && table.resolve(sprites.defs[base])
+            {
+                let size = vec2::load_words(source, 12) * fix!(8);
+                let width = size.x();
+                let height = size.y();
+                if width > fix32::zero() && height > fix32::zero() {
+                    let center = live_pose::sprite_position(words_at(source, 2));
+                    let pose = models.trail_pose(table, (gray - 1) >> 5, center, &sprites.view);
+                    if pose.addr() != 0 { flat_card_axes(sprites, source[20u16], pose, width, height); }
+                }
+            } else {
+                models.finish_trails(first);
+                sprite(models, sprites, source, words_at(source, 2));
+                first = models.trail_start();
+            }
+        }
+        index += 1;
+    }
+    models.finish_trails(first);
 }
 
 fn weapons(models: &mut Models, sprites: &Sprites, frame: &Frame) {
-    let weapons = &frame.player[0u16].weapons;
+    let mut trail_rows = TrailRows::new();
+    let player = &frame.player[0u16];
+    let weapons = &player.weapons;
     let center: Buf<u16, 6> = Buf::new([0; 6]);
     let mut words = center.as_array();
-    let mut id = 0u16;
+    // Live input starts from the authored grid. Only appended rows can become
+    // weapons there. Restored snapshots may contain weapon rows below this limit.
+    let mut id = if crate::DRIVING_LIVE_INPUT && crate::DRIVING_LIVE_OPPONENTS {
+        frame.fixed_objects
+    } else {
+        0u16
+    };
     while id < frame.object_count && id < weapons.object_capacity {
         let kind = scene_creation::component_kind(weapons, id);
         if kind == 1 || kind == 3 {
@@ -1228,38 +1796,46 @@ fn weapons(models: &mut Models, sprites: &Sprites, frame: &Frame) {
                     at = (id - frame.fixed_objects) * 76;
                 }
                 unsafe { write_dseg_page(3, bank) };
-                let collider = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+                let pose = unsafe { Ptr::from_addr(0xc000).add(at as i16).as_u16_array() };
                 let mut axis = 0u16;
                 while axis < 6 {
-                    words[axis] = collider[at + 2 + axis];
+                    words[axis] = pose[2 + axis];
                     axis += 1;
                 }
                 unsafe { write_dseg_page(3, page) };
-                let state = projectile::view(words_at(
-                    scene_creation::record(weapons, id, 3), WEAPON_EFFECT_WORD,
-                ));
+                let mesh = scene_creation::record(weapons, id, 3);
+                let state = projectile::view(words_at(mesh, WEAPON_EFFECT_WORD));
                 if state.core[8u16] & 1 == 0 {
-                    sprite(models, sprites, state.sprite, words);
                     let kind = state.core[4u16];
+                    if kind == 2 {
+                        let tail = words_at(player.projectile_params.as_array(), 54);
+                        offset_projectile_sprite(words, tail, pose, bank);
+                    } else if kind == 3 {
+                        ufo_sprite(models, sprites, state.sprite, words);
+                    } else {
+                        if kind == 4 && mesh[2u16] != 0 {
+                            offset_projectile_sprite(words, words_at(state.core, 54), pose, bank);
+                        }
+                        sprite(models, sprites, state.sprite, words);
+                    }
                     if kind == 1 || kind == 2 {
                         let saved = read_dseg_page(3);
                         unsafe { write_dseg_page(3, frame.effects_page) };
-                        let offset = if kind == 1 { 32 } else { 10 };
-                        let data =
-                            unsafe { Ptr::from_addr(0xc000 + 10468 + offset).as_u16_array() };
-                        sprite(models, sprites, data, words);
+                        let shared = projectile::shared(unsafe {
+                            Ptr::from_addr(0xc000 + 10468).as_u16_array()
+                        });
+                        if kind == 1 {
+                            sprite(models, sprites, shared.concussion, words);
+                        } else {
+                            let model = sprite_model(sprites.defs, shared.homing);
+                            if model != 65535 {
+                                sprite_mesh(models, sprites, shared.homing, words, model, SPRITE_VERTEX_TINT);
+                            }
+                        }
                         unsafe { write_dseg_page(3, saved) };
                     }
                 }
-                let mut index = 0u16;
-                while index < 15 {
-                    let trail = words_at(state.trails, index * 34);
-                    if trail[0u16] != 0 {
-                        let data = words_at(trail, 10);
-                        sprite(models, sprites, data, words_at(data, 2));
-                    }
-                    index += 1;
-                }
+                projectile_trails(models, sprites, &state, &mut trail_rows);
             } else {
                 unsafe { write_dseg_page(3, page) };
                 let state = explosion::view(words_at(

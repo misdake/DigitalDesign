@@ -75,15 +75,14 @@ fn scatter_draw(seed: Array<u16>, angular: bool) -> fix32 {
     }
     -value
 }
-fn scatter(seed: Array<u16>, gain: Array<u16>, speed: fix32, angular: bool) -> fix32 {
-    let multiplier = fix32::from_words(gain[0u16], 0);
-    let first = integer::mul(integer::mul(scatter_draw(seed, angular), multiplier), speed);
-    let second = integer::mul(integer::mul(scatter_draw(seed, angular), multiplier), speed);
+fn scatter(seed: Array<u16>, factor: fix32, shift: u16, angular: bool) -> fix32 {
+    let first = integer::mul(scatter_draw(seed, angular), factor);
+    let second = integer::mul(scatter_draw(seed, angular), factor);
     // The first product selects the sign branch; the second supplies its bits.
     if first < n(0) {
-        return -integer::sar(-second, gain[1u16]);
+        return -integer::sar(-second, shift);
     }
-    integer::sar(second, gain[1u16])
+    integer::sar(second, shift)
 }
 fn scaled(value: fix32, gains: Array<u16>, pair: u16) -> fix32 {
     integer::trunc_shift(
@@ -134,6 +133,12 @@ pub fn activate(
         );
         i += 1;
     }
+    // Raw products keep the low 32 bits, so gain and hit speed can be
+    // combined once without changing either scatter product or its sign.
+    let velocity_factor = integer::mul(fix32::from_words(config.gains[6u16], 0), speed);
+    let spin_factor = integer::mul(fix32::from_words(config.gains[8u16], 0), speed);
+    let velocity_shift = config.gains[7u16];
+    let spin_shift = config.gains[9u16];
     attitude::put(state.header, 1, hit.height);
     let mut used = n(0);
     i = 0;
@@ -146,13 +151,13 @@ pub fn activate(
         let mut j = 0u16;
         while j < 3 {
             let value =
-                attitude::get(incoming, j) + scatter(seed, at(config.gains, 6), speed, false);
+                attitude::get(incoming, j) + scatter(seed, velocity_factor, velocity_shift, false);
             attitude::put(face, j, value);
             j += 1;
         }
         j = 0;
         while j < 3 {
-            attitude::put(face, 3 + j, scatter(seed, at(config.gains, 8), speed, true));
+            attitude::put(face, 3 + j, scatter(seed, spin_factor, spin_shift, true));
             j += 1;
         }
         let value = draw(seed);

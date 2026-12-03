@@ -28,6 +28,82 @@ pub fn entity(state: &scene_parent::State) -> fix32 {
     n(-1)
 }
 
+// The eight-car race already has an allocated primary owner. Hand the same
+// car and entity to the finish AI, retaining its collision and effect bindings.
+pub fn start_live(
+    state: &scene_parent::State,
+    player: &mut player_world::Player,
+    complete: &car_runtime::State,
+    pickups: &mut Pickups,
+) -> fix32 {
+    let owner = state.slots[0u16];
+    let fields = at(player.fields, (owner * 30) as i16);
+    let rank = finish_driver::primary_rank(state, player, owner);
+    if rank == 0 {
+        return n(-1);
+    }
+    let saved = read_dseg_page(3);
+    unsafe {
+        write_dseg_page(3, complete.page);
+    }
+    let car = &state.cars[owner];
+    let status = release_lights(complete, pickups, car.effects);
+    if status == n(0) {
+        init_driver(fields);
+        p(car.input, 3, g(car.input, 2));
+        p(car.metadata, 5, n(0));
+        player.finish_time = g(fields, 4) + g(fields, 5) + g(fields, 6);
+        player.finish_rank = rank;
+        player.finish_stage = 3;
+    }
+    unsafe {
+        write_dseg_page(3, saved);
+    }
+    status
+}
+
+fn init_driver(fields: Array<u16>) {
+    let mut ai = ptr(0xc000 + car_runtime::FINISH_AI_WORD);
+    let mut i = 0u16;
+    while i < 60 {
+        ai[i] = 0;
+        i += 1;
+    }
+    // The source's AI resource index is one-based; the bank stores cup at 9.
+    let page = read_dseg_page(2);
+    unsafe {
+        write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8);
+    }
+    let cup = ptr(0x8000 + WORD)[9u16];
+    effect_pool::restore(page);
+    p(ai, 0, fix32::from_words(cup * 5 + 1, 0));
+    p(ai, 2, n(32));
+    p(ai, 7, g(fields, 0));
+    p(ai, 8, g(fields, 1));
+    p(ai, 9, g(ai, 7));
+    p(ai, 10, g(ai, 8));
+}
+
+fn release_lights(
+    complete: &car_runtime::State,
+    pickups: &mut Pickups,
+    effects: Array<u16>,
+) -> fix32 {
+    let lights = at(effects, 830);
+    let mut i = 0u16;
+    while i < 2 {
+        if g(lights, 1 + i) != n(0) {
+            let mut quads = complete.shared.quads;
+            if quad_pool::release(&mut quads[0u16], &pickups.lines[0u16], g(lights, 3 + i)) != 0 {
+                return n(-4);
+            }
+            p(lights, 1 + i, n(0));
+        }
+        i += 1;
+    }
+    n(0)
+}
+
 // One-time deep copy. The destination retains its own mutable views; immutable
 // model bindings and the resource profile follow the source.
 fn clone_car(target: &mut driving::Car, source: &mut driving::Car, entity: fix32) {
@@ -145,27 +221,8 @@ pub fn transfer(
     p(at(input, 52), 3, g(at(input, (own * 26) as i16), 2));
     p(at(metadata, 56), 5, n(0));
     p(at(effects, 1912), 420, entity);
-    let ai = ptr(0xc000 + car_runtime::FINISH_AI_WORD);
+    init_driver(at(player.fields, (own * 30) as i16));
     let mut i = 0u16;
-    let mut words = ai;
-    while i < 60 {
-        words[i] = 0;
-        i += 1;
-    }
-    // The source's AI resource index is one-based; the bank stores cup at 9.
-    let actor_page = read_dseg_page(2);
-    unsafe {
-        write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8);
-    }
-    let cup = ptr(0x8000 + WORD)[9u16];
-    effect_pool::restore(actor_page);
-    p(ai, 0, fix32::from_words(cup * 5 + 1, 0));
-    p(ai, 2, n(32));
-    p(ai, 7, g(at(player.fields, (own * 30) as i16), 0));
-    p(ai, 8, g(at(player.fields, (own * 30) as i16), 1));
-    p(ai, 9, g(ai, 7));
-    p(ai, 10, g(ai, 8));
-    i = 0;
     while i < 2 {
         let bank = ptr(0xc000 + i * 816);
         if g(bank, 0) != n(0) && g(bank, 4) != n(0) && g(bank, 5) == old {
@@ -177,20 +234,12 @@ pub fn transfer(
         }
         i += 1;
     }
-    let lights = at(effects, 1912 + 830);
-    i = 0;
-    while i < 2 {
-        if g(lights, 1 + i) != n(0) {
-            let mut quads = complete.shared.quads;
-            if quad_pool::release(&mut quads[0u16], &pickups.lines[0u16], g(lights, 3 + i)) != 0 {
-                unsafe {
-                    write_dseg_page(3, saved);
-                }
-                return n(-4);
-            }
-            p(lights, 1 + i, n(0));
+    let status = release_lights(complete, pickups, at(effects, 1912));
+    if status != n(0) {
+        unsafe {
+            write_dseg_page(3, saved);
         }
-        i += 1;
+        return status;
     }
     state.car_count = 3;
     complete.shared.owners.count = 3;

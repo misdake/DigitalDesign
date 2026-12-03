@@ -210,7 +210,7 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
  let transfer_cars:Buf<scene_vehicle_transfer::Car,1>=Buf::new([scene_vehicle_transfer::Car{present:transfer_meta[4u16]!=0,transfer:car,spin_disabled:transfer_spin(row,0),collision_disabled:at(row,246),driving:transfer_driving(row,0)}]);
  let routes=vehicle_transfer::Routes{order:ordered::List{items:pointer(0x6b00),count:transfer_meta[0u16],capacity:128},points:pointer(0x7000),count:transfer_meta[1u16],occupied:ordered::List{items:pointer(0x6c00),count:transfer_meta[2u16],capacity:128}};
  let mut routes_owner:Buf<vehicle_transfer::Routes,1>=Buf::new([routes]);
- let vehicle_context=scene_vehicle_transfer::View{cars:transfer_cars.as_array(),count:1,present:transfer_meta[3u16]!=0,routes:routes_owner.as_array(),sine:launch.context.tables.sine,angle:launch.context.tables.angle,result:pointer(0x66f8)};
+ let vehicle_context=scene_vehicle_transfer::View{cars:transfer_cars.as_array(),first:0,count:1,present:transfer_meta[3u16]!=0,routes:routes_owner.as_array(),sine:launch.context.tables.sine,angle:launch.context.tables.angle,result:pointer(0x66f8)};
 "#
     } else {
         ""
@@ -226,7 +226,10 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
         r#"
  world.count=pointer(0x66fc)[0u16];
  let visible:Buf<ordered::List,1>=Buf::new([ordered::List{items:pointer(0x6d00),count:pointer(0x6340)[0u16],capacity:128}]);
- let mut ufo_actor=scene_ufo_transfer::Tick{call:scene_creation::Call{entity:integer::from_i16(0),slot:12},dt:integer::from_i16(0),component_window:$UFO_WINDOW,collision_page:120,resources_present:pointer(0x6341)[0u16]!=0,height:g(pointer(0x6342),0),vehicles:view_of(&mut vehicle_context),car_info:pointer(0x6100),racers:pointer(0x6120),visible:visible.as_array(),shape_present:false,overlay:pointer(0x6520)};
+ let car_positions:Buf<u16,3>=Buf::new([0;3]);
+ let mut peers=car_positions.as_array();let mut index=0u16;
+ while index<3 { if transfer_cars[index].present { peers[index]=transfer_cars[index].transfer.pose.base_position.as_ptr().addr(); } index+=1; }
+ let mut ufo_actor=scene_ufo_transfer::Tick{call:scene_creation::Call{entity:integer::from_i16(0),slot:12},dt:integer::from_i16(0),component_window:$UFO_WINDOW,collision_page:120,resources_present:pointer(0x6341)[0u16]!=0,height:g(pointer(0x6342),0),vehicles:view_of(&mut vehicle_context),car_info:pointer(0x6100),car_positions:peers,car_count:3,racers:pointer(0x6120),visible:visible.as_array(),shape_present:false,overlay:pointer(0x6520),pending_entity:integer::from_i16(0),pending_owner:65535};
 "#
     } else {
         ""

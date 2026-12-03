@@ -1,6 +1,15 @@
 //! Deterministic fifteen-slot trail bank; emission uses its own fixed sequence.
 use crate::dsl_rt::*;
 use crate::{attitude, collision, integer, particle_sprite, projectile};
+
+static EMISSION_NOISE: Buf<u16, 11> = Buf::new([
+    48074, 62583, 14493, 46770, 58722, 10100, 51972, 35184, 42635, 8767, 23456,
+]);
+static EMISSION_COLOR: Buf<u16, 6> = Buf::new([128, 50, 30, 128, 50, 128]);
+static EMISSION_SPREAD_MASK: Buf<u16, 6> = Buf::new([3, 7, 0, 0, 1, 0]);
+static EMISSION_LIFT: Buf<u16, 6> = Buf::new([262, 786, 262, 262, 393, 262]);
+static EMISSION_SIZE: Buf<u16, 6> = Buf::new([250, 400, 300, 100, 1000, 560]);
+static FADE: Buf<u16, 6> = Buf::new([10, 5, 1, 10, 5, 8]);
 fn n(v: i16) -> fix32 {
     integer::from_i16(v)
 }
@@ -20,24 +29,22 @@ pub fn emit(
     dt: fix32,
 ) -> fix32 {
     let s = state.core;
-    p(s, 10, g(s, 10) + dt);
-    if g(s, 10) <= n(32) {
+    let age = fix32::load_words(s, 20) + dt;
+    if age <= n(32) {
+        fix32::store_words(s, 20, age);
         return n(0);
     }
-    p(s, 10, n(0));
-    let noise: Buf<u16, 11> = Buf::new([
-        48074, 62583, 14493, 46770, 58722, 10100, 51972, 35184, 42635, 8767, 23456,
-    ]);
-    let mut sequence = g(ctx.shared.core, 0);
+    fix32::store_words(s, 20, fix32::zero());
+    let sequence = fix32::load_words(ctx.shared.core, 0);
     if sequence.hi_bits() != 0 || sequence.lo_bits() >= 11 {
         return n(-4);
     }
-    let first = noise[sequence.lo_bits()];
+    let first = EMISSION_NOISE[sequence.lo_bits()];
     let mut index = sequence.lo_bits() + 1;
     if index == 11 {
         index = 0;
     }
-    let second = noise[index];
+    let second = EMISSION_NOISE[index];
     index += 1;
     if index == 11 {
         index = 0;
@@ -50,19 +57,14 @@ pub fn emit(
     let t = at(state.trails, cursor.lo_bits() * 34);
     let sprite = at(t, 10);
     let kind = g(s, 2).lo_bits();
-    let fades: Buf<i16, 6> = Buf::new([128, 50, 30, 128, 50, 128]);
-    let spreads: Buf<u16, 6> = Buf::new([4, 8, 3, 1, 2, 1]);
-    let lifts: Buf<u16, 6> = Buf::new([2, 6, 2, 2, 3, 2]);
-    let sizes: Buf<i16, 6> = Buf::new([250, 400, 300, 100, 1000, 560]);
     p(sprite, 0, g(ctx.resources.trail, kind));
     if kind == 5 {
         particle_sprite::rgb(sprite, 100, 100, 128);
     } else {
-        // All lift multipliers are at most six. The discarded .072
-        // or .144 per multiplier never adds up to one raw velocity unit.
-        let lift = (131 * lifts[kind]) << (1 - (first & 1));
-        p(at(t, 2), 1, fix32::from_words(lift, 0));
-        let color = fades[kind] as u16;
+        // Authored Q12 lift magnitudes are 131 times the integer tuning.
+        let lift = EMISSION_LIFT[kind] << (1 - (first & 1));
+        fix32::store_words(t, 4, fix32::from_words(lift, 0));
+        let color = EMISSION_COLOR[kind];
         if kind == 3 {
             let channel = first % 3;
             p(at(t, 32), 0, fix32::from_words(channel, 0));
@@ -81,31 +83,21 @@ pub fn emit(
     }
     p(sprite, 4, n(1));
     particle_sprite::rectangle(sprite, 0, 0, 63, 63);
-    let delta: Buf<u16, 6> = Buf::new([0; 6]);
-    if kind == 2 {
-        collision::transform(
-            delta.as_array(),
-            pose.basis,
-            ctx.resources.homing_tail,
-            false,
-        );
-    } else if kind == 4 {
-        collision::transform(delta.as_array(), pose.basis, at(s, 54), false);
+    vec3::store_words(sprite, 2, vec3::load_words(pose.position, 0));
+    if kind == 2 || kind == 4 {
+        let local = if kind == 2 { ctx.resources.homing_tail } else { at(s, 54) };
+        offset_emission(sprite, pose, local);
     }
-    let mut i = 0u16;
-    while i < 3 {
-        p(sprite, 1 + i, g(pose.position, i) + g(delta.as_array(), i));
-        i += 1;
-    }
-    let spread = spreads[kind];
-    // For k in 0..=7, trunc(k * 131072 / 1000) = 131*k.
-    // The direction is -1, 0 or +1 and the original division truncates.
-    let x = 131i16 * (second % spread) as i16 * (1i16 - (first % 3) as i16);
-    let z = 131i16 * (first % spread) as i16 * (1i16 - (second % 3) as i16);
-    p(at(t, 2), 0, n(x));
-    p(at(t, 2), 2, n(z));
-    p(sprite, 6, integer::from_i16(sizes[kind]));
-    p(sprite, 7, integer::from_i16(sizes[kind]));
+    let mask = EMISSION_SPREAD_MASK[kind];
+    // All spreads except the homing trail's three are powers of two.
+    let from_first = if kind == 2 { first % 3 } else { first & mask };
+    let from_second = if kind == 2 { second % 3 } else { second & mask };
+    let x = 131i16 * from_second as i16 * (1i16 - (first % 3) as i16);
+    let z = 131i16 * from_first as i16 * (1i16 - (second % 3) as i16);
+    fix32::store_words(t, 2, n(x));
+    fix32::store_words(t, 6, n(z));
+    let size = fix32::from_words(EMISSION_SIZE[kind], 0);
+    vec2::store_words(sprite, 12, vec2::new(size, size));
     let mut sprite = sprite;
     sprite[20u16] = 0;
     p(
@@ -128,6 +120,14 @@ pub fn emit(
     }
     n(0)
 }
+#[inline(never)]
+fn offset_emission(sprite: Array<u16>, pose: &projectile::Pose, local: Array<u16>) {
+    let delta: Buf<u16, 6> = Buf::new([0; 6]);
+    collision::transform(delta.as_array(), pose.basis, local, false);
+    let position = vec3::load_words(sprite, 2) + vec3::load_words(delta.as_array(), 0);
+    vec3::store_words(sprite, 2, position);
+}
+
 fn clamp_color(sprite: Array<u16>, channel: u16, fade: u16) {
     let value = particle_sprite::color(sprite, channel);
     if value == 0 {
@@ -141,96 +141,149 @@ fn clamp_color(sprite: Array<u16>, channel: u16, fade: u16) {
 }
 pub fn fade(state: &projectile::State, dt: fix32) -> fix32 {
     let kind = g(state.core, 2).lo_bits();
-    let fades: Buf<u16, 6> = Buf::new([10, 5, 1, 10, 5, 8]);
-    let decrement = fades[kind];
+    let decrement = FADE[kind];
     let tick = dt.lo_bits();
     let shift8 = fix32::from_words(256, 0);
+    // Q16 multiplication by dt*256 obtains (velocity*dt)>>8. Only its
+    // low 24 bits survive the old wrapping 32-bit product.
+    let dt_high = dt.hi_bits() as i16;
+    if kind != 3 && kind != 5 && dt_high >= -128 && dt_high < 128 {
+        return fade_ordinary(state, dt, decrement);
+    }
     let slow = dt * fix32::from_words(16384, 0);
     let growth = fmul_lo32(dt, fix32::from_words(2, 0));
     let spin_step = fmul_lo32(dt, fix32::from_words(8, 0));
     let mut selected = 65535u16;
     let mut component = 0u16;
-    let mut i = 0u16;
-    while i < 15 {
-        let mut t = at(state.trails, i * 34);
+    let mut offset = 0u16;
+    while offset < 510 {
+        let current = offset;
+        let mut t = at(state.trails, current);
+        offset += 34;
         if t[0u16] == 0 {
-            i += 1;
             continue;
         }
         t[1u16] += tick;
         if (t[1u16] as i16) <= 30 {
-            i += 1;
             continue;
         }
-        let channel = if kind == 3 { g(at(t, 32), 0) } else { n(0) };
-        if channel >= n(0) && channel <= n(2) {
-            selected = i;
-            component = channel.lo_bits();
-            if component == 1 {
-                component = 2;
-            } else if component == 2 {
-                component = 1;
+        let sprite = at(t, 10);
+        let mut value = 0u16;
+        if kind == 3 {
+            let channel = fix32::load_words(t, 32);
+            let index = channel.lo_bits();
+            let valid = channel.hi_bits() == 0 && index <= 2;
+            if valid {
+                selected = current;
+                component = index;
+                if index == 1 {
+                    component = 2;
+                } else if index == 2 {
+                    component = 1;
+                }
+            }
+            if selected == 65535 {
+                return n(-4);
+            }
+            let chosen = at(state.trails, selected + 10);
+            value = (particle_sprite::color(chosen, component) - decrement) & 255;
+            particle_sprite::put_color(chosen, component, value);
+            if value >= decrement && valid {
+                if index != 2 {
+                    clamp_color(sprite, 1, decrement);
+                }
+                if index == 1 || index == 2 {
+                    clamp_color(sprite, 0, decrement);
+                }
+                if index != 1 {
+                    clamp_color(sprite, 2, decrement);
+                }
+            }
+        } else {
+            let rg = t[28u16];
+            value = ((rg & 255) - decrement) & 255;
+            if value < decrement {
+                t[28u16] = (rg & 65280) | value;
+            } else {
+                let b = t[29u16];
+                t[28u16] = value | (((rg >> 8) - decrement) << 8);
+                t[29u16] = (b & 65280) | ((b - decrement) & 255);
             }
         }
-        if selected == 65535 {
-            return n(-4);
-        }
-        let chosen = at(state.trails, selected * 34 + 10);
-        let value = (particle_sprite::color(chosen, component) - decrement) & 255;
-        particle_sprite::put_color(chosen, component, value);
         if value < decrement {
             t[0u16] = 0;
             let count = g(state.core, 8).lo_bits() - 1;
             p(state.core, 8, integer::from_i16(count as i16));
-            i += 1;
             continue;
         }
-        let sprite = at(t, 10);
         if kind == 5 {
             fix32::store_words(t, 4, fix32::load_words(t, 4) - slow);
         }
-        if kind != 3 {
-            let rg = sprite[18u16];
-            particle_sprite::rgb(
-                sprite,
-                rg & 255,
-                (rg >> 8) - decrement,
-                (sprite[19u16] & 255) - decrement,
-            );
-        } else if channel >= n(0) && channel <= n(2) {
-            if channel != n(2) {
-                clamp_color(sprite, 1, decrement);
-            }
-            if channel == n(1) {
-                clamp_color(sprite, 0, decrement);
-            } else {
-                if channel == n(2) {
-                    clamp_color(sprite, 0, decrement);
-                }
-                clamp_color(sprite, 2, decrement);
-            }
-        }
         t[1u16] = 0;
         let angular = fix32::load_words(t, 8);
-        t[30u16] += (fmul_lo32(dt, angular) * shift8).lo_bits();
-        let mut word = 2u16;
-        while word < 8 {
-            let position = fix32::load_words(sprite, word);
-            let velocity = fix32::load_words(t, word);
-            fix32::store_words(sprite, word, position + fmul_lo32(velocity, dt) * shift8);
-            word += 2;
-        }
+        // Rotation uses only bits 23:8 of the product, regardless of overflow.
+        t[30u16] += fmul_shr8(dt, angular).lo_bits();
+        let x = fmul_lo32(fix32::load_words(t, 2), dt) * shift8;
+        let y = fmul_lo32(fix32::load_words(t, 4), dt) * shift8;
+        let z = fmul_lo32(fix32::load_words(t, 6), dt) * shift8;
+        let position = vec3::load_words(sprite, 2);
+        vec3::store_words(sprite, 2, position + vec3::new(x, y, z));
         if kind != 5 {
-            fix32::store_words(sprite, 12, fix32::load_words(sprite, 12) + growth);
-            fix32::store_words(sprite, 14, fix32::load_words(sprite, 14) + growth);
+            let sizes = vec2::load_words(sprite, 12);
+            vec2::store_words(sprite, 12, sizes + vec2::new(growth, growth));
         }
-        let spin = if angular <= fix32::zero() {
-            -spin_step
-        } else {
-            spin_step
-        };
+        let spin = if angular <= fix32::zero() { -spin_step } else { spin_step };
         fix32::store_words(t, 8, angular - spin);
-        i += 1;
+    }
+    n(0)
+}
+
+// Ordinary trails use the same decrement on all three color channels and
+// never integrate vertical acceleration. The less common kinds share the
+// original loop because they can update another slot or change velocity.
+#[inline(never)]
+fn fade_ordinary(state: &projectile::State, dt: fix32, decrement: u16) -> fix32 {
+    let elapsed = dt.lo_bits();
+    let scaled_dt = fmul_lo32(dt, fix32::from_words(256, 0));
+    let sign_extend = fix32::from_words(256, 0);
+    let growth = fmul_lo32(dt, fix32::from_words(2, 0));
+    let spin_step = fmul_lo32(dt, fix32::from_words(8, 0));
+    let mut offset = 0u16;
+    while offset < 510 {
+        let mut trail = at(state.trails, offset);
+        offset += 34;
+        if trail[0u16] == 0 {
+            continue;
+        }
+        let time = trail[1u16] + elapsed;
+        if (time as i16) <= 30 {
+            trail[1u16] = time;
+            continue;
+        }
+        let rg = trail[28u16];
+        let red = ((rg & 255) - decrement) & 255;
+        if red < decrement {
+            trail[28u16] = (rg & 65280) | red;
+            trail[1u16] = time;
+            trail[0u16] = 0;
+            let count = fix32::load_words(state.core, 16).lo_bits() - 1;
+            fix32::store_words(state.core, 16, n(count as i16));
+            continue;
+        }
+        let b = trail[29u16];
+        trail[28u16] = red | (((rg >> 8) - decrement) << 8);
+        trail[29u16] = (b & 65280) | ((b - decrement) & 255);
+        trail[1u16] = 0;
+        let angular = fix32::load_words(trail, 8);
+        trail[30u16] += fmul_shr8(dt, angular).lo_bits();
+
+        let velocity = vec3::load_words(trail, 2);
+        let step = ((velocity * scaled_dt) * fix!(256)) * sign_extend;
+        vec3::store_words(trail, 12, vec3::load_words(trail, 12) + step);
+        let sizes = vec2::load_words(trail, 22);
+        vec2::store_words(trail, 22, sizes + vec2::new(growth, growth));
+        let spin = if angular <= fix32::zero() { -spin_step } else { spin_step };
+        fix32::store_words(trail, 8, angular - spin);
     }
     n(0)
 }

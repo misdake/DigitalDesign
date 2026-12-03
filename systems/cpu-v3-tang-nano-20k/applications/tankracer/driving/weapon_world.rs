@@ -95,6 +95,21 @@ pub fn tick(
         }
         return status;
     }
+    projectile_tick(scene, state, world, player, dispatch, saved_slot)
+}
+#[inline(never)]
+fn projectile_tick(
+    scene: &scene_query::Scene,
+    state: &mut scene_parent::State,
+    world: &mut scene_world::World,
+    player: &mut player_world::Player,
+    dispatch: &Dispatch,
+    saved_slot: fix32,
+) -> fix32 {
+    let frame = dispatch.frame;
+    let entity = dispatch.entity;
+    let object = dispatch.object;
+    let zero = integer::from_i16(0);
     let bounds = player.collision_bounds.as_array();
     let saved = read_dseg_page(3);
     unsafe {

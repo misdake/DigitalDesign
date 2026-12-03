@@ -124,6 +124,65 @@ pub fn edge_weight(local: Array<u16>, edges: Array<u16>, cap: fix32) -> fix32 {
     }
     distance
 }
+
+// Encode the first eligible signed vertex coordinate and its interval length.
+fn sample_interval(center: fix32) -> fix32 {
+    let minimum = fix32::from_words(32768, 65535);
+    let maximum = fix32::from_words(32767, 0);
+    let radius = fix32::from_words(127, 0);
+    if center < minimum - radius || center > maximum + radius {
+        return fix32::zero();
+    }
+    let mut first = center - radius;
+    let mut last = center + radius;
+    if first < minimum {
+        first = minimum;
+    }
+    if last > maximum {
+        last = maximum;
+    }
+    fix32::from_words(first.lo_bits(), last.lo_bits() - first.lo_bits() + 1)
+}
+
+fn sample_height(surface: &Surface, x: fix32, z: fix32) -> i16 {
+    let x_interval = sample_interval(x);
+    let z_interval = sample_interval(z);
+    let x_len = x_interval.hi_bits();
+    let z_len = z_interval.hi_bits();
+    if x_len == 0 || z_len == 0 {
+        return 0;
+    }
+    let x_min = x_interval.lo_bits();
+    let z_min = z_interval.lo_bits();
+    let saved_page = read_dseg_page(3);
+    let page = surface.vertex_page;
+    if page != 65535 && page != saved_page {
+        unsafe { write_dseg_page(3, page) };
+    }
+    let vertices = surface.vertices;
+    let mut remaining = surface.vertex_count;
+    let mut word = 0u16;
+    let mut height = 0i16;
+    while remaining != 0 {
+        // The cooked interval was clipped to i16. A wrapping unsigned
+        // subtraction tests it without signed 32-bit work per vertex.
+        if (vertices[word] as u16 - x_min) < x_len
+            && (vertices[word + 2] as u16 - z_min) < z_len
+        {
+            let y = vertices[word + 1];
+            if y > height {
+                height = y;
+            }
+        }
+        word += 3;
+        remaining -= 1;
+    }
+    if page != 65535 && page != saved_page {
+        unsafe { write_dseg_page(3, saved_page) };
+    }
+    height
+}
+
 pub fn sample(surface: &mut Surface, world: Array<u16>) -> Sample {
     let mut out = Sample {
         local: Buf::new([0; 6]),
@@ -166,31 +225,10 @@ pub fn sample(surface: &mut Surface, world: Array<u16>) -> Sample {
         p(out.clamped.as_array(), axis, value);
         i += 1;
     }
-    let saved_page = read_dseg_page(3);
-    if surface.vertex_page != 65535 && surface.vertex_page != saved_page {
-        unsafe {
-            write_dseg_page(3, surface.vertex_page);
-        }
-    }
-    i = 0;
-    while i < surface.vertex_count {
-        let x = integer::from_i16(surface.vertices[i * 3]);
-        let z = integer::from_i16(surface.vertices[i * 3 + 2]);
-        let dx = g(out.clamped.as_array(), 0) - x;
-        let dz = g(out.clamped.as_array(), 2) - z;
-        if dx > n(-128) && dx < n(128) && dz > n(-128) && dz < n(128) {
-            let y = integer::from_i16(surface.vertices[i * 3 + 1]);
-            if y > out.height {
-                out.height = y;
-            }
-        }
-        i += 1;
-    }
-    if surface.vertex_page != 65535 && surface.vertex_page != saved_page {
-        unsafe {
-            write_dseg_page(3, saved_page);
-        }
-    }
+    let clamped = out.clamped.as_array();
+    let x = fix32::load_words(clamped, 0);
+    let z = fix32::load_words(clamped, 4);
+    out.height = integer::from_i16(sample_height(surface, x, z));
     i = 0;
     let mut records = surface.records;
     while surface.attached && i < surface.record_count {

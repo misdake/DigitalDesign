@@ -45,6 +45,37 @@ fn allocations(meshes: &Meshes, warmed: &[usize]) -> (usize, usize) {
     }
     (total, allocated)
 }
+
+fn shatter_models(world: &SinglePlayer, tables: &mut Vec<Value>) -> Value {
+    let mut models = Vec::new();
+    let mut rows = Vec::new();
+    // The ENGLAND guardhouse and its two masonry inserts use separate models
+    // for their debris. Aux mesh owners are exported by the existing path.
+    for id in 169..=171 {
+        let debris = world.objects.components.objects[id]
+            .as_ref()
+            .and_then(|object| object.data.debris.as_ref())
+            .expect("missing authored guardhouse/masonry debris");
+        assert!(debris.sprite.is_none() && debris.animation.is_none() && debris.flags & 16 == 0);
+        let mut row = vec![id];
+        for piece in &debris.pieces {
+            let model = payload(
+                piece.source.as_ref().expect("missing shatter model"),
+                tables,
+            );
+            let index = models
+                .iter()
+                .position(|prior| *prior == model)
+                .unwrap_or_else(|| {
+                    models.push(model);
+                    models.len() - 1
+                });
+            row.push(index);
+        }
+        rows.push(row);
+    }
+    json!({ "models": models, "objects": rows })
+}
 pub fn export(world: &mut SinglePlayer, models: &[Model], names: &[String], out: &Path) {
     let meshes = &mut world.objects.components.surfaces.meshes;
     assert!(probe::free(meshes).is_empty());
@@ -215,6 +246,7 @@ pub fn export(world: &mut SinglePlayer, models: &[Model], names: &[String], out:
     controls.extend([2, 0, copied.index() as u16, 0, 0, 0]);
     checkpoint(meshes, &keys, &mut tables, &mut parts);
     let (mutable_words, final_payload) = allocations(meshes, &[0]);
+    let final_slots = meshes.len();
     let mut external_blocks = 1;
     for i in initial_count..meshes.len() {
         if !probe::metadata(meshes, probe::id(i)).0 {
@@ -228,9 +260,10 @@ pub fn export(world: &mut SinglePlayer, models: &[Model], names: &[String], out:
         .collect();
     binary(&out.join("mesh-catalog-controls.bin"), &controls);
     binary(&out.join("mesh-catalog-expected.bin"), &expected);
+    let shatter = shatter_models(world, &mut tables);
     fs::write(out.join("mesh-catalog.json"), serde_json::to_vec(&json!({
-        "initial_slots":initial_count,"final_slots":meshes.len(),"sources":source_count,
-        "names":keys,"material_tables":tables,
+        "initial_slots":initial_count,"final_slots":final_slots,"sources":source_count,
+        "names":keys,"material_tables":tables,"shatter":shatter,
         "auxiliary_sources":names.iter().enumerate().map(|(i,n)|(n.clone(),initial_count+i)).collect::<std::collections::BTreeMap<_,_>>(),
         "operations":controls.len()/6,"auxiliary_copies":copies.len(),
         "motion_layout":motion_layout,"motion_words":motion_words,"auxiliary_spans":auxiliary_spans,

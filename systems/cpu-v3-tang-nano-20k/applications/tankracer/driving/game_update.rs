@@ -96,7 +96,6 @@ pub fn tick(
     let mut geo = peers.geometry;
     let saved_slot = fix32::load_words(state.runtime.slot, 0);
     let mut pass = lifecycle::begin(&state.runtime.ticks, components.work_limit);
-    let tuning = driving_opponent_tuning_scratch();
     loop {
         let mut data = record;
         let mut own = data[55u16];
@@ -161,7 +160,7 @@ pub fn tick(
                         peer_basis: peer_basis(components, object, state, scenery),
                         peer_valid: true,
                     };
-                    let selected = scene_auxiliaries::find(parent_data, object);
+                    let selected = driving_parent_index(object);
                     if pickup_index(pickups, object) != 65535 {
                         status = pickup_tick(scene, state, scenery, components, pickups, &frame);
                     } else if selected == 65535 {
@@ -246,10 +245,7 @@ pub fn tick(
             }
             if DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
                 recorded_race::load_profile(c.spring, own);
-                finish_driver::load_tuning(tuning.as_array(), own);
-                let mut driver = finish_driver::opponent(
-                    player, state.slots[0u16], own, record, tuning.as_array(),
-                );
+                let mut driver = finish_driver::opponent(player, state.slots[0u16], own, record);
                 driver.rank = finish_driver::update_rank(state, player, own);
                 let status = finish_driver::before_driver(
                     scene, state, scenery, player, complete, &driver,
@@ -259,6 +255,25 @@ pub fn tick(
                     halt(0x7fb1);
                 }
                 far_opponent = status != fix32::zero();
+                if far_opponent && own != data[55u16] && own != state.slots[0u16] {
+                    if !runtime.multiple_vehicles {
+                        halt(0x7f74);
+                    }
+                    // The rail tick uses the original dt and the live racer
+                    // start flag. It never consumes Tank controls or physics tuning.
+                    let mut driver = finish_driver::opponent(player, state.slots[0u16], own, data);
+                    driver.snapshot_rail_activity(player, actors[own].owner);
+                    fix32::store_words(state.runtime.slot, 0, integer::from_i16(12));
+                    let status =
+                        finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
+                    if status != fix32::zero() {
+                        unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                        halt(0x7fb2);
+                    }
+                    fix32::store_words(state.runtime.slot, 0, saved_slot);
+                    lifecycle::resume(&mut pass, &state.runtime.ticks);
+                    continue;
+                }
             }
             if own != data[55u16] || player.finish_stage >= 2 {
                 if !runtime.multiple_vehicles {
@@ -298,9 +313,16 @@ pub fn tick(
                 }
             }
         }
+        let finishing = player.finish_stage != 0 && own == state.slots[0u16];
         let mut far_finish = false;
-        if own == 2 && player.finish_stage != 0 {
-            let status = finish_driver::before(scene, state, scenery, player, complete, data);
+        if finishing {
+            let mut status = fix32::zero();
+            if DRIVING_LIVE_INPUT && DRIVING_LIVE_OPPONENTS {
+                let driver = finish_driver::Driver::finish(own, data);
+                status = finish_driver::before_driver(scene, state, scenery, player, complete, &driver);
+            } else {
+                status = finish_driver::before(scene, state, scenery, player, complete, data);
+            }
             if status < fix32::zero() {
                 unsafe {
                     addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
@@ -362,7 +384,7 @@ pub fn tick(
                         primary: state.slots[0u16],
                         identities: view_of(&mut state.lifetime.identities),
                         opponent_rows: player.opponent_state,
-                        finishing: player.finish_stage != 0 && own == 2,
+                        finishing,
                         effects_page: player.weapons.effect_page,
                         ground: view_of(&mut state.map),
                     },
@@ -501,7 +523,7 @@ pub fn tick(
                     let mut hit = object_query::hit_zero();
                     let mut status = scenery_contact::query(&v, scenery, components, &mut hit);
                     if status == integer::from_i16(1) {
-                        let selected = scene_auxiliaries::find(parent_data, hit.object.lo_bits());
+                        let selected = driving_parent_index(hit.object.lo_bits());
                         if scene_creation::component_kind(&player.weapons, hit.object.lo_bits())
                             == 2
                         {
@@ -799,8 +821,8 @@ pub fn tick(
                 }
             }
         }
-        if own == 2 && player.finish_stage != 0 {
-            let driver = finish_driver::Driver::finish(data);
+        if finishing {
+            let driver = finish_driver::Driver::finish(own, data);
             let status = finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
             if status != fix32::zero() {
                 unsafe {
@@ -814,9 +836,7 @@ pub fn tick(
         }
         if frame.ordered {
             if DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
-                let driver = finish_driver::opponent(
-                    player, state.slots[0u16], own, data, tuning.as_array(),
-                );
+                let driver = finish_driver::opponent(player, state.slots[0u16], own, data);
                 let status = finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
                 if status != fix32::zero() {
                     unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
@@ -887,7 +907,6 @@ fn drain(
     let weapons = &mut runtime.players[0u16].weapons;
     let pickups = &mut runtime.pickups[0u16];
     let components = &runtime.components[0u16];
-    let bindings = runtime.parent_data;
     let mut pass = lifecycle::begin_drain(state.lifetime.limit);
     loop {
         let event = lifecycle::pop(&mut state.runtime.queues, &mut pass, state.lifetime.limit);
@@ -972,7 +991,7 @@ fn drain(
                     }
                     continue;
                 }
-                selected = scene_auxiliaries::find(bindings, changed_object);
+                selected = driving_parent_index(changed_object);
             }
             let mut status = fix32::zero();
             if selected == 65535 {

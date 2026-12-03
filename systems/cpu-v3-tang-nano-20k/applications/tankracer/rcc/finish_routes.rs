@@ -116,10 +116,31 @@ pub fn waypoints(
     if !car.present {
         return n(-1);
     }
+    advance_waypoints(
+        &WaypointCar { ai: car.state, position: car.position },
+        race, r, ids, world, frame.seed,
+    )
+}
+
+pub struct WaypointCar {
+    pub ai: Array<u16>,
+    pub position: Array<u16>,
+}
+
+pub fn advance_waypoints(
+    car: &WaypointCar,
+    race: &player_route::Car,
+    r: &finish_drive::Routes,
+    ids: &entities::State,
+    world: &scene_world::World,
+    seed: Array<u16>,
+) -> fix32 {
+    let ai = car.ai;
+    let position = car.position;
     let result: Buf<u16, 6> = Buf::new([0; 6]);
     let out = result.as_array();
-    if g(car.state, 2).lo_bits() & 1 == 0 {
-        if g(car.state, 7) == n(0) {
+    if g(ai, 2).lo_bits() & 1 == 0 {
+        if g(ai, 7) == n(0) {
             return n(-4);
         }
         let status = checkpoint(
@@ -127,9 +148,9 @@ pub fn waypoints(
             ids,
             world,
             &Gate {
-                checkpoint: g(car.state, 8),
-                side: g(car.state, 11),
-                position: at(car.state, 8),
+                checkpoint: g(ai, 8),
+                side: g(ai, 11),
+                position: at(ai, 8),
             },
             out,
         );
@@ -138,14 +159,14 @@ pub fn waypoints(
         }
         if g(out, 0) != n(0) {
             let next = g(out, 1);
-            p(car.state, 7, n(1));
-            p(car.state, 8, next);
+            p(ai, 7, n(1));
+            p(ai, 8, next);
             let side =
-                finish_drive::branch(r, ids, next, g(race.race, 1).lo_bits() as i16, frame.seed);
+                finish_drive::branch(r, ids, next, g(race.race, 1).lo_bits() as i16, seed);
             if side < n(0) {
                 return side;
             }
-            p(car.state, 11, side);
+            p(ai, 11, side);
         }
     }
     if g(race.route, 0) == n(0) {
@@ -159,7 +180,7 @@ pub fn waypoints(
         &Gate {
             checkpoint: race_checkpoint,
             side: n(0),
-            position: car.position,
+            position,
         },
         out,
     );
@@ -189,11 +210,11 @@ pub fn waypoints(
             }
         }
     }
-    if g(car.state, 9) == n(0) {
+    if g(ai, 9) == n(0) {
         return n(-4);
     }
-    let drive_checkpoint = fix32::load_words(car.state, 20);
-    let drive_side = fix32::load_words(car.state, 24);
+    let drive_checkpoint = fix32::load_words(ai, 20);
+    let drive_side = fix32::load_words(ai, 24);
     // Both gates use the same position. Compare the live drive key against
     // the race key before its checkpoint and lap writes.
     if drive_checkpoint != race_checkpoint || drive_side != fix32::zero() {
@@ -204,7 +225,7 @@ pub fn waypoints(
             &Gate {
                 checkpoint: drive_checkpoint,
                 side: drive_side,
-                position: car.position,
+                position,
             },
             out,
         );
@@ -215,14 +236,14 @@ pub fn waypoints(
     let mut refresh = n(0);
     if g(out, 0) != n(0) {
         let next = g(out, 1);
-        p(car.state, 9, n(1));
-        p(car.state, 10, next);
-        let side = finish_drive::branch(r, ids, next, g(race.race, 1).lo_bits() as i16, frame.seed);
+        p(ai, 9, n(1));
+        p(ai, 10, next);
+        let side = finish_drive::branch(r, ids, next, g(race.race, 1).lo_bits() as i16, seed);
         if side < n(0) {
             return side;
         }
-        p(car.state, 12, side);
-        if g(car.state, 2).lo_bits() & 1 != 0 {
+        p(ai, 12, side);
+        if g(ai, 2).lo_bits() & 1 != 0 {
             refresh = n(1);
         }
     }

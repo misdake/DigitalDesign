@@ -14,6 +14,8 @@ pub struct Car {
 }
 pub struct View {
     pub cars: Array<Car>,
+    // The production caller binds a one-car span for the current target.
+    pub first: u16,
     pub count: u16,
     pub present: bool,
     pub routes: Array<vehicle_transfer::Routes>,
@@ -150,12 +152,13 @@ pub fn dispatch(
                 let id = entities::handle(&store.identities, call.entity);
                 if !view.present
                     || id.hi_bits() != 0
-                    || id.lo_bits() >= view.count
-                    || !view.cars[id.lo_bits()].present
+                    || id.lo_bits() < view.first
+                    || id.lo_bits() - view.first >= view.count
+                    || !view.cars[id.lo_bits() - view.first].present
                 {
                     return n(-4);
                 }
-                let car = &view.cars[id.lo_bits()];
+                let car = &view.cars[id.lo_bits() - view.first];
                 if method.id == 46 {
                     let mut disabled = n(0);
                     if value == n(1) {

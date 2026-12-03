@@ -102,15 +102,14 @@ pub fn basis(out: Array<u16>, pitch: fix32, yaw: fix32, sine: Array<i16>) {
     let sx = n(pitch.hi_bits() as i16);
     let cy = n(yaw.lo_bits() as i16);
     let sy = n(yaw.hi_bits() as i16);
-    p(out, 0, cy);
-    p(out, 1, n(0));
-    p(out, 2, sy);
-    p(out, 3, integer::sar(fmul_lo32(sy, sx), 12));
-    p(out, 4, cx);
-    p(out, 5, -integer::sar(fmul_lo32(cy, sx), 12));
-    p(out, 6, integer::sar(-fmul_lo32(cx, sy), 12));
-    p(out, 7, sx);
-    p(out, 8, integer::sar(fmul_lo32(cy, cx), 12));
+    // Signed table words fit in i16. Pre-scale pitch by 16 so Q16
+    // multiplication rounds the products exactly as the original SAR 12.
+    let scale = fix32::from_words(16, 0);
+    let pitch_sine = vec2::new(sy, cy) * fmul_lo32(sx, scale);
+    let pitch_cosine = vec2::new(-sy, cy) * fmul_lo32(cx, scale);
+    vec3::store_words(out, 0, vec3::new(cy, fix32::zero(), sy));
+    vec3::store_words(out, 6, vec3::new(pitch_sine.x(), cx, -pitch_sine.y()));
+    vec3::store_words(out, 12, vec3::new(pitch_cosine.x(), sx, pitch_cosine.y()));
 }
 // Homing drift is published after the complete launch, as in the caller.
 pub fn launch(state: &State, pose: &Pose, owner: &Owner, kind: u16, ctx: &Context) -> fix32 {

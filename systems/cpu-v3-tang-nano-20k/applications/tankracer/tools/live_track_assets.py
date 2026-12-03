@@ -5,6 +5,7 @@ from pathlib import Path
 
 PHASES = 40
 VERTEX_WORDS = 60
+PATCH_WORDS = 80
 
 
 def append(assets, slots, tracks, travel, original, source_draws, source_mesh,
@@ -54,6 +55,7 @@ def append(assets, slots, tracks, travel, original, source_draws, source_mesh,
             if len(animated) != VERTEX_WORDS:
                 raise ValueError(f'expected {VERTEX_WORDS} animated track vertices, got {len(animated)}')
             patch_starts.append(len(patches))
+            groups = {}
             for word in animated:
                 base_v = phases[0][word] >> 8
                 five_steps = phases[1][word] >> 8 == (base_v + 2) & 255
@@ -61,7 +63,17 @@ def append(assets, slots, tracks, travel, original, source_draws, source_mesh,
                     v = (base_v + (2 * (phase % 5) if five_steps else 32 * (phase & 7))) & 255
                     if values[word] != (v << 8) + 128 - (v >> 7):
                         raise ValueError('archived track V differs from its original phase rule')
-                patches.extend((word, base_v | (256 if five_steps else 0)))
+                groups.setdefault((five_steps, base_v), []).append(word)
+            local = [0, 0, max(animated)]
+            for flat in (False, True):
+                for (kind, base_v), offsets_for_v in sorted(groups.items()):
+                    if kind == flat:
+                        local.append(len(offsets_for_v) << 8 | base_v)
+                        local.extend(offsets_for_v)
+                local[int(flat)] = len(local)
+            if len(local) > PATCH_WORDS or local[2] >= 16384:
+                raise ValueError('track V groups exceed the patch record or page span')
+            patches.extend(local + [0] * (PATCH_WORDS - len(local)))
 
     slot_words = []
     patch_base = len(slots) * 10

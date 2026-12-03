@@ -4,20 +4,17 @@ use super::*;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }
+#[inline]
 fn g(data: Array<u16>, column: u16) -> fix32 {
     attitude::get(data, column)
 }
+#[inline]
 fn p(data: Array<u16>, column: u16, value: fix32) {
     attitude::put(data, column, value);
 }
+#[inline]
 fn n(value: i16) -> fix32 {
     integer::from_i16(value)
-}
-fn abs(value: fix32) -> fix32 {
-    if value < n(0) {
-        return -value;
-    }
-    value
 }
 fn ai() -> Array<u16> {
     ptr(0xc000 + car_runtime::FINISH_AI_WORD)
@@ -49,19 +46,37 @@ pub struct Driver {
     pub player_rank: u16,
     pub rank: u16,
     pub finishing: bool,
+    // Zero reads the shared frame. Rail-only dispatch records the per-car
+    // start flag as one (inactive) or two (active).
+    rail_activity: u16,
 }
 
 impl Driver {
-    pub fn finish(frame: Array<u16>) -> Self {
+    pub fn finish(owner: u16, frame: Array<u16>) -> Self {
         Self {
-            owner: 2,
+            owner,
             frame,
             ai: ai(),
             tuning: ptr(0),
             player_rank: 0,
             rank: 0,
             finishing: true,
+            rail_activity: 0,
         }
+    }
+
+    #[inline]
+    pub fn snapshot_rail_activity(&mut self, player: &player_world::Player, car_owner: u16) {
+        self.rail_activity =
+            1 + (fix32::load_words(player.fields, car_owner * 30 + 26) != n(0)) as u16;
+    }
+
+    #[inline]
+    fn after_active(&self) -> bool {
+        if self.rail_activity != 0 {
+            return self.rail_activity == 2;
+        }
+        g(self.frame, 3) != n(0)
     }
 
     fn config(&self, player: &player_world::Player) -> finish_drive::Config {
@@ -76,24 +91,17 @@ impl Driver {
         }
     }
 }
-fn near(car: &driving::Car, limit: i16) -> bool {
+fn camera_distance(car: &driving::Car) -> fix32 {
     let camera = ptr(0xc000 + 10174);
-    let mut i = 0u16;
-    while i < 3 {
-        if i != 1 && abs(integer::sar(g(at(car.motion, 18), i), 3) - g(camera, i)) >= n(limit) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    let eighth = fix32::from_words(8192, 0);
+    let x = (fix32::load_words(car.motion, 18) * eighth - fix32::load_words(camera, 0)).abs();
+    let z = (fix32::load_words(car.motion, 22) * eighth - fix32::load_words(camera, 4)).abs();
+    if x > z { x } else { z }
 }
 fn pose(car: &driving::Car, player: &player_world::Player) -> fix32 {
     let b = car.effects;
     let travel: Buf<u16, 8> = Buf::new([0; 8]);
-    let env: Buf<u16, 36> = Buf::new([0; 36]);
-    copy(env.as_array(), at(b, 902), 36);
-    p(env.as_array(), 6, g(car.articulation.as_array(), 0));
-    p(env.as_array(), 7, g(car.articulation.as_array(), 2));
+    let env = at(b, 902);
     let mut i = 0u16;
     while i < 4 {
         p(travel.as_array(), i, g(car.suspension, i * 6 + 3));
@@ -116,10 +124,10 @@ fn pose(car: &driving::Car, player: &player_world::Player) -> fix32 {
         at(b, 848),
         travel.as_array(),
         &vehicle_pose::Environment {
-            timer: g(env.as_array(), 0).lo_bits(),
-            values: env.as_array(),
-            recoil: g(env.as_array(), 6),
-            pitch: g(env.as_array(), 7),
+            timer: env[0u16],
+            values: env,
+            recoil: g(car.articulation.as_array(), 0),
+            pitch: g(car.articulation.as_array(), 2),
         },
         player.sine,
         player.angle,
@@ -156,57 +164,50 @@ fn far(
     if id < n(0) {
         return id;
     }
-    let row: Buf<u16, 60> = Buf::new([0; 60]);
-    if !finish_drive::load_collider(route, world, id.lo_bits(), row.as_array()) {
+    let row: Buf<u16, 6> = Buf::new([0; 6]);
+    if !finish_drive::load_target_position(route, world, id.lo_bits(), row.as_array()) {
         return n(-4);
     }
     let car = &state.cars[driver.owner];
     let direction: Buf<u16, 6> = Buf::new([0; 6]);
     let d = direction.as_array();
-    let mut i = 0u16;
-    while i < 3 {
-        p(d, i, g(row.as_array(), 1 + i) - g(at(car.motion, 18), i));
-        i += 1;
-    }
+    vec3::store_words(d, 0, vec3::load_words(row.as_array(), 0) - vec3::load_words(car.motion, 18));
     collision::normalize(d);
     let mut speed = speed;
     if !driver.finishing {
         speed = finish_drive::rank_speed(driver.rank, driver.player_rank, driver.tuning, speed);
     }
-    speed = integer::sar(speed, 12);
-    i = 0;
+    speed = speed * fix32::from_words(16, 0);
+    let mut i = 0u16;
     while i < 3 {
         p(car.motion, i, integer::mul(g(d, i), speed));
         i += 1;
     }
     let basis = at(car.attitude, 18);
-    i = 0;
-    while i < 3 {
-        let mut value = n(0);
-        let mut j = 0u16;
-        while j < 3 {
-            value = value + integer::mul(integer::sar(g(car.motion, j), 8), g(basis, i * 3 + j));
-            j += 1;
-        }
-        p(d, i, integer::sar(value, 4));
-        i += 1;
+    // All three basis rows use the same arithmetic-shifted velocity.
+    let q8 = fix32::from_words(256, 0);
+    let x = fix32::load_words(car.motion, 0) * q8;
+    let y = fix32::load_words(car.motion, 2) * q8;
+    let z = fix32::load_words(car.motion, 4) * q8;
+    let mut axis = 0u16;
+    while axis < 3 {
+        let at = axis * 6;
+        let dot = fmul_lo32(x, fix32::load_words(basis, at))
+            + fmul_lo32(y, fix32::load_words(basis, at + 2))
+            + fmul_lo32(z, fix32::load_words(basis, at + 4));
+        fix32::store_words(d, axis * 2, dot * fix32::from_words(4096, 0));
+        axis += 1;
     }
-    let mut shifts = 0u16;
-    while abs(g(d, 0)) > fix32::from_words(32768, 0)
-        || abs(g(d, 1)) > fix32::from_words(32768, 0)
-        || abs(g(d, 2)) > fix32::from_words(32768, 0)
-    {
-        if shifts >= 32 {
-            return n(-3);
-        }
-        i = 0;
-        while i < 3 {
-            p(d, i, integer::sar(g(d, i), 1));
-            i += 1;
-        }
-        shifts += 1;
+    // A half step is an arithmetic right shift in every signed lane.
+    // Even a full 32-bit starting value fits the angle range within 16 steps.
+    let mut local = vec3::load_words(d, 0);
+    let limit = fix32::from_words(32768, 0);
+    loop {
+        let magnitude = local.abs();
+        if magnitude.x() <= limit && magnitude.y() <= limit && magnitude.z() <= limit { break; }
+        local = local * fix!(0.5);
     }
-    let yaw = attitude::angle(player.angle, g(d, 0), g(d, 2));
+    let yaw = attitude::angle(player.angle, local.x(), local.z());
     if yaw == n(-1) {
         return n(-2);
     }
@@ -298,7 +299,8 @@ fn visibility(
     let ai = driver.ai;
     let collision_page = DRIVING_WORLD.first_sector() >> 8;
     let mut cars = state.cars;
-    if near(&cars[owner], 8320) {
+    let distance = camera_distance(&cars[owner]);
+    if distance < fix32::from_words(8320, 0) {
         if !cars[owner].visible {
             cars[owner].visible = true;
             let status = wake(scene, state, world, player, owner, driver.frame);
@@ -316,7 +318,7 @@ fn visibility(
     }
     cars[owner].visible = false;
     let old = g(ai, 2).lo_bits();
-    if !near(&cars[owner], 19200) {
+    if distance >= fix32::from_words(19200, 0) {
         flags(ai, 65535, 1);
         if old & 2 == 0 {
             p(ai, 9, g(ai, 7));
@@ -407,7 +409,7 @@ pub fn before(
             return n(-1);
         }
     }
-    let driver = Driver::finish(frame);
+    let driver = Driver::finish(2, frame);
     before_driver(scene, state, world, player, complete, &driver)
 }
 
@@ -431,7 +433,7 @@ pub fn rank(state: &scene_parent::State, player: &player_world::Player, owner: u
 }
 
 pub const AI_WORDS: u16 = 428;
-pub const TUNING_STRIDE: u16 = 160;
+const TUNING_STRIDE: u16 = 160;
 pub const HOT_TUNING_OFFSET: u16 = 7 * TUNING_STRIDE;
 pub const HOT_TUNING_WORDS: u16 = 60;
 const OPPONENT_WORDS: u16 = 60;
@@ -485,31 +487,37 @@ pub fn opponent_row(rows: Array<u16>, owner: u16) -> Array<u16> {
     at(rows, ((owner - 1) * OPPONENT_WORDS) as i16)
 }
 
-pub fn load_tuning(row: Array<u16>, owner: u16) {
+pub fn load_opponent_tuning() {
+    // The scene and car constructors have finished using this scratch range.
+    // The opponent passes already map the actor bank to DSEG2.
+    if HOT_TUNING_OFFSET > scene_boot::SCRATCH_END - scene_boot::SCRATCH_START
+        || DRIVING_OPPONENT_TUNING.byte_len_hi != 0
+        || DRIVING_OPPONENT_TUNING.byte_len_lo != (HOT_TUNING_OFFSET + HOT_TUNING_WORDS) * 2
+    {
+        halt(0x7fb3);
+    }
+    let saved = read_dseg_page(2);
+    unsafe { write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8) };
     read(
-        row,
+        ptr(0x8000 + scene_boot::SCRATCH_START),
         DRIVING_OPPONENT_TUNING,
-        fix32::from_words((owner - 1) * TUNING_STRIDE, 0),
-        TUNING_STRIDE,
+        fix32::zero(),
+        HOT_TUNING_OFFSET,
     );
+    effect_pool::restore(saved);
 }
 
-pub fn opponent(
-    player: &player_world::Player,
-    primary: u16,
-    owner: u16,
-    frame: Array<u16>,
-    tuning: Array<u16>,
-) -> Driver {
+pub fn opponent(player: &player_world::Player, primary: u16, owner: u16, frame: Array<u16>) -> Driver {
     let rows = player.opponent_state;
     Driver {
         owner,
         frame,
         ai: opponent_row(rows, owner),
-        tuning,
+        tuning: ptr(0x8000 + scene_boot::SCRATCH_START + (owner - 1) * TUNING_STRIDE),
         player_rank: rows[RANKS_WORD + primary],
         rank: rows[RANKS_WORD + owner],
         finishing: false,
+        rail_activity: 0,
     }
 }
 
@@ -576,8 +584,8 @@ fn neighbors(state: &scene_parent::State, driver: &Driver, range: fix32) {
             let p = at(state.cars[peer].motion, 18);
             let dx = x - g(p, 0);
             let dz = z - g(p, 2);
-            let ax = abs(dx);
-            let az = abs(dz);
+            let ax = dx.abs();
+            let az = dz.abs();
             if ax < range && az < range {
                 let mut distance = ax + az - integer::sar(az, 1);
                 if ax < az {
@@ -618,15 +626,13 @@ pub fn global_opponents(
         return n(0);
     }
     let saved2 = read_dseg_page(2);
-    let tuning = driving_opponent_tuning_scratch();
     let mut status = n(0);
     let mut slot = 2u16;
     while slot < 9 && status == n(0) {
         let owner = state.slots[slot];
         if owner < state.car_count {
-            let driver = opponent(player, state.slots[0u16], owner, ptr(0), tuning.as_array());
+            let driver = opponent(player, state.slots[0u16], owner, ptr(0));
             if ramp && g(driver.ai, 2).lo_bits() & 1 != 0 {
-                load_tuning(tuning.as_array(), owner);
                 unsafe { write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8) };
                 let route = routes(DRIVING_WORLD.first_sector() >> 8);
                 let speed = integer::div(integer::mul(number, g(driver.tuning, 64)), n(200));
@@ -758,35 +764,36 @@ pub fn after_driver(
     let visible = car.visible;
     let fields = at(player.fields, (owner * 30) as i16);
     let route = routes(saved2);
-    let c = driver.config(player);
-    let horn: Buf<u16, 2> = Buf::new([0; 2]);
-    let mut tail = horn.as_array();
-    if driver.finishing {
-        tail = ptr(0xc000 + player_world::TAIL_WORD + 14);
-    }
-    let view = finish_drive::Car {
-        present: true,
-        state: driver.ai,
-        controls: at(car.metadata, 2),
-        horn: tail,
-        position: at(car.motion, 18),
-        velocity: car.motion,
-        reference: car.attitude,
-        local_speed: g(car.drive, 2),
-        laps: g(fields, 12).lo_bits() as i16,
-        visible,
-        boost_timer: g(car.boost, 0),
-        rank: driver.rank,
-        player_rank: driver.player_rank,
-        finish_owner: driver.finishing,
-    };
-    let f = finish_drive::Frame {
-        dt,
-        seed: state.runtime.seed,
-    };
+    let position = at(car.motion, 18);
     let mut status = n(0);
-    if g(frame, 3) != n(0) {
+    if driver.after_active() {
         if g(driver.ai, 2).lo_bits() & 1 == 0 {
+            let c = driver.config(player);
+            let horn: Buf<u16, 2> = Buf::new([0; 2]);
+            let mut tail = horn.as_array();
+            if driver.finishing {
+                tail = ptr(0xc000 + player_world::TAIL_WORD + owner * 7);
+            }
+            let view = finish_drive::Car {
+                present: true,
+                state: driver.ai,
+                controls: at(car.metadata, 2),
+                horn: tail,
+                position,
+                velocity: car.motion,
+                reference: car.attitude,
+                local_speed: g(car.drive, 2),
+                laps: g(fields, 12).lo_bits() as i16,
+                visible,
+                boost_timer: g(car.boost, 0),
+                rank: driver.rank,
+                player_rank: driver.player_rank,
+                finish_owner: driver.finishing,
+            };
+            let f = finish_drive::Frame {
+                dt,
+                seed: state.runtime.seed,
+            };
             status = finish_drive::steer_and_recover(
                 &view,
                 &route,
@@ -811,7 +818,7 @@ pub fn after_driver(
                 finish_drive::publish_controls(&view, &c, &f);
             }
         } else {
-            finish_drive::advance_rail(view.position, view.velocity, dt);
+            finish_drive::advance_rail(position, car.motion, dt);
             if g(driver.ai, 2).lo_bits() & 8 != 0 {
                 status = far(
                     state,
@@ -827,8 +834,8 @@ pub fn after_driver(
             }
         }
         if status == n(0) {
-            status = finish_routes::waypoints(
-                &view,
+            status = finish_routes::advance_waypoints(
+                &finish_routes::WaypointCar { ai: driver.ai, position },
                 &player_route::Car {
                     route: fields,
                     race: at(fields, 22),
@@ -837,7 +844,7 @@ pub fn after_driver(
                 &route,
                 &state.lifetime.identities,
                 world,
-                &f,
+                state.runtime.seed,
             );
             if status == n(1) {
                 status = far(
@@ -852,7 +859,7 @@ pub fn after_driver(
         }
     }
     effect_pool::restore(saved2);
-    if status == n(0) && g(frame, 3) != n(0) {
+    if status == n(0) && driver.after_active() {
         status = progress(state, world, player, owner, false);
     }
     if status == n(0) {
@@ -873,7 +880,7 @@ pub fn after_driver(
             );
         }
         if driver.finishing && visible {
-            let mut bytes = tail;
+            let mut bytes = ptr(0xc000 + player_world::TAIL_WORD + owner * 7);
             bytes[0u16] = 0;
             bytes[1u16] = 0;
             let timer = bytes[2u16];

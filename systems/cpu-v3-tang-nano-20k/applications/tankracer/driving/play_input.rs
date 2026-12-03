@@ -103,13 +103,9 @@ pub fn pause(pressed: u16) -> bool {
 }
 
 pub fn restart(pressed: u16) -> bool {
-    pressed & DS2_TRIANGLE != 0
+    pressed & (DS2_SELECT | DS2_TRIANGLE) != 0
 }
 
 pub fn rear(buttons: u16) -> bool {
     buttons & DS2_R2 != 0
-}
-
-pub fn quit(buttons: u16) -> bool {
-    buttons & DS2_SELECT != 0
 }

@@ -75,17 +75,17 @@ fn insert(
     if !component(store, id) || id >= ctx.count {
         return n(-1);
     }
-    let collider: Buf<u16, 60> = Buf::new([0; 60]);
-    let raw = collider.as_array();
-    if !scene_world::load_collider(world, id, raw) {
+    let placement: Buf<u16, 7> = Buf::new([0; 7]);
+    let words = placement.as_array();
+    if !scene_world::load_collider_placement(world, id, words) {
         return n(-1);
     }
     let added = spatial::insert(
         &mut world.grid,
         fix32::from_words(id, 0),
-        at(raw, 2),
+        words,
         at(ctx.objects, id * 6)[3u16] != 0,
-        raw[56u16],
+        words[6u16],
     );
     if added.status != 0 {
         return error(added.status);

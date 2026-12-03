@@ -20,6 +20,7 @@ const FLOCKS_FIRST: u16 = 183;
 const WEAPON_PAYLOAD: u16 = 30;
 const NO_VISUAL: u16 = 65535;
 const BROKEN_VISUAL_ONLY: u16 = 65534;
+const SHATTER_MODEL: u16 = 0x4000;
 
 pub struct SceneModels {
     definitions: Ptr,
@@ -53,12 +54,91 @@ pub struct Publication {
     groups: u16,
     special: bool,
     gpu_idle: bool,
+    box_bounds: PlacedBounds,
 }
 
 impl Publication {
-    pub fn new() -> Self {
-        Self { at: 0, groups: 0, special: false, gpu_idle: false }
+    pub fn new(view: &Mat3x4) -> Self {
+        Self { at: 0, groups: 0, special: false, gpu_idle: false, box_bounds: placed_bounds(view) }
     }
+}
+
+struct PlacedBounds {
+    x_min: fix32,
+    x_max: fix32,
+    z_min: fix32,
+    z_max: fix32,
+    valid: bool,
+    source_units: bool,
+}
+
+#[inline]
+fn inside_box(point: vec3, limit: u16) -> bool {
+    let span = limit * 2;
+    point.x().hi_bits() + limit < span && point.y().hi_bits() + limit < span
+        && point.z().hi_bits() + limit < span
+}
+
+fn placed_bounds(view: &Mat3x4) -> PlacedBounds {
+    let a = view.row0;
+    let b = view.row1;
+    let c = view.row2;
+    let x = vec3::new(a.x, b.x, c.x);
+    let y = vec3::new(a.y, b.y, c.y);
+    let z = vec3::new(a.z, b.z, c.z);
+    let shift = vec3::new(a.w, b.w, c.w);
+    let mut bounds = PlacedBounds {
+        x_min: fix32::zero(), x_max: fix32::zero(),
+        z_min: fix32::zero(), z_max: fix32::zero(), valid: false, source_units: false,
+    };
+    if !inside_box(x, 2) || !inside_box(y, 2) || !inside_box(z, 2) || !inside_box(shift, 256) {
+        return bounds;
+    }
+    let xy = fdot(x, y).abs();
+    let xz = fdot(x, z).abs();
+    let yz = fdot(y, z).abs();
+    let limit = fix!(0.001953125);
+    let one = fix32::one();
+    if (fdot(x, x) - one).abs() + xy + xz > limit
+        || (fdot(y, y) - one).abs() + xy + yz > limit
+        || (fdot(z, z) - one).abs() + xz + yz > limit {
+        return bounds;
+    }
+    let eye = vec2::new(-fdot(x, shift), -fdot(z, shift));
+    let right = vec2::new(a.x.abs(), a.z.abs());
+    let up = vec2::new(b.x.abs(), b.z.abs());
+    let back = vec2::new(c.x, c.z);
+    let near = fix!(-2);
+    let far = fix!(20.75);
+    let near_center = eye - back * near;
+    let far_center = eye - back * far;
+    let near_span = right * (near * fix!(0.8) + fix!(2))
+        + up * (near * fix!(0.5) + fix!(2));
+    let far_span = right * (far * fix!(0.8) + fix!(2))
+        + up * (far * fix!(0.5) + fix!(2));
+    let nlow = near_center - near_span;
+    let flow = far_center - far_span;
+    let nhigh = near_center + near_span;
+    let fhigh = far_center + far_span;
+    // Transpose error is at most (1/512 + 3 Q16 counts) times a
+    // 64-unit position. Both projection and the box endpoints are Q16.
+    let guard = fix!(0.25);
+    bounds.x_min = (if nlow.x() < flow.x() { nlow.x() } else { flow.x() }) - guard;
+    bounds.x_max = (if nhigh.x() > fhigh.x() { nhigh.x() } else { fhigh.x() }) + guard;
+    bounds.z_min = (if nlow.y() < flow.y() { nlow.y() } else { flow.y() }) - guard;
+    bounds.z_max = (if nhigh.y() > fhigh.y() { nhigh.y() } else { fhigh.y() }) + guard;
+    // For this asset transform a bounded Q10 coordinate maps to exactly
+    // eight output counts. Move the interval conversion out of the object loop.
+    if MAP_CENTERED && MAP_SCALE_LO == 8192 && MAP_SCALE_HI == 0 {
+        bounds.source_units = true;
+        let to_source = fix!(0.125);
+        bounds.x_min = bounds.x_min * to_source;
+        bounds.x_max = bounds.x_max * to_source;
+        bounds.z_min = bounds.z_min * to_source;
+        bounds.z_max = bounds.z_max * to_source;
+    }
+    bounds.valid = true;
+    bounds
 }
 
 pub fn publish(
@@ -184,6 +264,12 @@ fn publish_list(
         if flags & 1 == 0 || (model == BROKEN_VISUAL_ONLY && !broken) {
             continue;
         }
+        if model != BROKEN_VISUAL_ONLY && model & SHATTER_MODEL != 0 {
+            model &= !SHATTER_MODEL;
+            if progress.special && live_fragments::publish_shatter(models, state, object, view) {
+                continue;
+            }
+        }
         if object == 125 || object == 239 {
             let train = if object == 125 { 0 } else { 60 };
             unsafe { write_dseg_page(3, effects_page) };
@@ -205,6 +291,30 @@ fn publish_list(
         let pose = unsafe { bank.add((object * COLLIDER_WORDS) as i16).as_u16_array() };
         let basis = if pose[58u16] != 0 { 26 } else { 8 };
         let pickup = object >= 186 && object < 216;
+        if progress.box_bounds.valid && !surface && !broken && !pickup
+            && LIVE_PLACED_BOX[object >> 4] & (1u16 << (object & 15)) != 0 {
+            let bounds = &progress.box_bounds;
+            if bounds.source_units {
+                // In [-8,8) high words, the two fixed multiplies cannot wrap.
+                // Points outside this proven interval take the regular model test.
+                if pose[3u16] + 8 < 16 && pose[5u16] + 8 < 16 && pose[7u16] + 8 < 16 {
+                    let x = fix32::load_words(pose, 2);
+                    let z = fix32::load_words(pose, 6);
+                    if x < bounds.x_min || x > bounds.x_max || z < bounds.z_min || z > bounds.z_max {
+                        continue;
+                    }
+                }
+                models.publish_live_columns(pose, basis, 2, model, view);
+            } else {
+                let point = live_pose::part_position(pose, 2);
+                if !inside_box(point, 64)
+                    || (point.x() >= bounds.x_min && point.x() <= bounds.x_max
+                        && point.z() >= bounds.z_min && point.z() <= bounds.z_max) {
+                    models.publish_live_columns_at(pose, basis, point, model, view);
+                }
+            }
+            continue;
+        }
         // The airborne parachute shares the pickup's pose. Fragments can remap the source page.
         if broken || pickup {
             live_pose::part_columns(output, pose, basis, 2, model);
@@ -248,13 +358,17 @@ fn publish_weapon(models: &mut Models, frame: &live_fx::Frame,
         return;
     }
     let kind = scene_creation::component_kind(weapons, object);
-    if kind != 1 && kind != 2 {
+    if kind != 1 && kind != 2 && kind != 4 {
         return;
     }
     let slot = weapons.directory[object * weapons.directory_stride + 1];
     unsafe { write_dseg_page(3, scene_creation::page(weapons, kind, slot)) };
     let mesh = scene_creation::record(weapons, object, 3);
     if mesh[2u16] == 0 {
+        return;
+    }
+    // Exploded projectiles keep their component for the fading trails.
+    if kind == 1 && mesh[WEAPON_PAYLOAD + 8] & 1 != 0 {
         return;
     }
     let mut model = LIVE_HOMING;
@@ -264,10 +378,19 @@ fn publish_weapon(models: &mut Models, frame: &live_fx::Frame,
             return;
         }
         model = LIVE_MINE;
+    } else if kind == 4 {
+        // The UFO disc always uses its sprite; the beam has its own active phase.
+        if mesh[WEAPON_PAYLOAD + 2] & 4 == 0 {
+            return;
+        }
     }
     unsafe { write_dseg_page(3, frame.dynamic_page) };
     let at = (object - frame.fixed_objects) * DYNAMIC_COLLIDER_WORDS;
     let pose = unsafe { Ptr::from_addr(0xc000).add(at as i16).as_u16_array() };
     let basis = if pose[58u16] != 0 { 26 } else { 8 };
-    models.publish_live_columns(pose, basis, 2, model, view);
+    if kind == 4 {
+        models.publish_ufo_beam(pose, basis, view);
+    } else {
+        models.publish_live_columns(pose, basis, 2, model, view);
+    }
 }

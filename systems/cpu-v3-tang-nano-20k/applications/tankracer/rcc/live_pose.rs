@@ -7,27 +7,36 @@ pub fn position(words: Array<u16>, at: u16, axis: u16) -> fix32 {
     map_position(fmul_lo32(fix32::load_words(words, at), fix32::from_words(64, 0)), axis)
 }
 
+#[inline]
+fn relative_to_map(scaled: vec3) -> vec3 {
+    if MAP_CENTERED {
+        scaled
+    } else {
+        scaled - vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0)
+    }
+}
+
 pub fn sprite_position(words: Array<u16>) -> vec3 {
     // Source sprites share the pool's 1/8-unit grid on all three axes.
     let grid = vec3::load_words(words, 0) * fix!(0.125);
-    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-    let origin = vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0);
-    (grid * fix!(512)) * scale - origin
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let scaled = (grid * fix!(512)) * scale;
+    relative_to_map(scaled)
 }
 
 // The effect pool stores world positions after an arithmetic shift by three.
 #[inline]
 pub fn quad_position(words: Array<u16>, at: u16) -> vec3 {
     let raw = vec3::load_words(words, at);
-    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-    let origin = vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0);
-    (raw * fix!(512)) * scale - origin
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let scaled = (raw * fix!(512)) * scale;
+    relative_to_map(scaled)
 }
 
 fn map_position(value: fix32, axis: u16) -> fix32 {
-    let origin = fix32::from_words(MAP_LIVE_ORIGIN[axis], MAP_LIVE_ORIGIN[axis + 1]);
-    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-    value * scale - origin
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let scaled = value * scale;
+    if MAP_CENTERED { scaled } else { scaled - fix32::from_words(MAP_LIVE_ORIGIN[axis], MAP_LIVE_ORIGIN[axis + 1]) }
 }
 
 pub fn part_words(output: Array<u16>, source: Array<u16>, model: u16) {
@@ -67,9 +76,9 @@ pub fn part_columns(
 #[inline]
 pub fn part_position(source: Array<u16>, translation: u16) -> vec3 {
     let position_q10 = vec3::load_words(source, translation);
-    let scale = fix32::from_words(MAP_LIVE_SCALE[0u16], MAP_LIVE_SCALE[1u16]);
-    let origin = vec3::load_words(MAP_LIVE_ORIGIN.as_array(), 0);
-    (position_q10 * fix!(64)) * scale - origin
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let scaled = (position_q10 * fix!(64)) * scale;
+    relative_to_map(scaled)
 }
 
 pub fn world_words(mut output: Array<u16>, source: Array<u16>, basis: u16, translation: u16) {

@@ -11,6 +11,48 @@ use boot_resources::*;
 use dynamic::Models;
 use gpu_window::gpu_window_asset_read;
 
+// Authored :shatter3d has separate rigid pieces. The private face-motion path
+// below owns :shatter meshes and must not replace or draw these pieces.
+pub fn publish_shatter(
+    models: &mut Models,
+    state: &scene_parent::State,
+    object: u16,
+    view: &Mat3x4,
+) -> bool {
+    let mut row = 0u16;
+    while row < LIVE_SHATTER_OBJECTS && LIVE_SHATTER_TABLE[row * 3] != object {
+        row += 1;
+    }
+    let mut owner = 0u16;
+    while owner < state.actor_count && state.actors[owner].fragments.id != object {
+        owner += 1;
+    }
+    if row == LIVE_SHATTER_OBJECTS || owner == state.actor_count {
+        halt(0x7e3b);
+    }
+    let actor = &state.actors[owner];
+    let debris = &actor.debris[0u16];
+    if debris.count != LIVE_SHATTER_TABLE[row * 3 + 2] {
+        halt(0x7e3b);
+    }
+    let saved = read_dseg_page(3);
+    unsafe { write_dseg_page(3, actor.fragments.motion_page) };
+    let active = debris.header[0u16] & 1024 != 0;
+    if active {
+        let first = LIVE_SHATTER_TABLE[row * 3 + 1];
+        let mut i = 0u16;
+        while i < debris.count {
+            let piece = unsafe { debris.pieces.as_ptr().add((i * 42) as i16).as_u16_array() };
+            if piece[38u16] & 2 == 0 {
+                models.publish_live_columns(piece, 12, 0, LIVE_SHATTER_MODELS[first + i], view);
+            }
+            i += 1;
+        }
+    }
+    unsafe { write_dseg_page(3, saved) };
+    active
+}
+
 pub fn publish(
     models: &mut Models,
     frame: &live_fx::Frame,

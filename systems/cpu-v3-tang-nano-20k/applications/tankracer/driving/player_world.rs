@@ -46,6 +46,7 @@ pub struct Player {
     pub finish_old: u16,
     pub finish_stage: u16,
     pub finish_rank: u16,
+    pub finish_time: fix32,
     pub opponent_state: Array<u16>,
     pub opponent_tuning: Buf<u16, 60>,
     pub threatened: bool,
@@ -116,6 +117,7 @@ pub fn load(
         finish_old: 65535,
         finish_stage: 0,
         finish_rank: 0,
+        finish_time: n(0),
         opponent_state: ptr(0),
         opponent_tuning: Buf::new([0; 60]),
         threatened: false,
@@ -572,12 +574,15 @@ pub fn clock(state: &scene_parent::State, player: &mut Player, frame: Array<u16>
     }
     n(0)
 }
-pub fn tank_input(car: &driving::Car, player: &Player, frame: Array<u16>, mut out: Array<u16>) {
-    let mut i = 0u16;
-    while i < 60 {
-        out[i] = 0;
-        i += 1;
+pub fn tank_input(car: &driving::Car, player: &Player, frame: Array<u16>, out: Array<u16>) {
+    // The remaining columns are set below from the frame or the vehicle.
+    let zero = fix32::zero();
+    let mut word = 8u16;
+    while word < 38 {
+        fix32::store_words(out, word, zero);
+        word += 2;
     }
+    fix32::store_words(out, 58, zero);
     p(out, 0, g(frame, 0));
     p(out, 1, g(frame, 1));
     p(out, 2, fix32::from_words(car.player as u16, 0));

@@ -317,11 +317,10 @@ fn emit_selected(
             .as_u16_array()
     };
     let base = vec3::load_words(origin, 0) + vec3::load_words(off, 0);
-    let coordinates: Buf<u16, 12> = Buf::new([0; 12]);
     let mut template = 0u16;
     let mut spin = 0u16;
     let mut full_batch = true;
-    let points = coordinates.as_array();
+    let mut first_line = 0u16;
     i = 0;
     while i < 10 {
         p(c.seed, 0, random::next(g(c.seed, 0)));
@@ -350,13 +349,14 @@ fn emit_selected(
         particle.colors[2u16] = 255 | (green << 8);
         particle.colors[3u16] = 0;
         let a = angles(yaw, pitch, c.sine);
-        vec3::store_words(points, 0, base + endpoint(n(1000), a));
-        vec3::store_words(points, 6, base + endpoint(n(1800), a));
-        let colors: Buf<u16, 4> = Buf::new([0; 4]);
-        let mut color = colors.as_array();
-        color[1u16] = 256;
-        color[2u16] = 255 | (green << 8);
-        particle.line = effect_pool::allocate(&mut c.pool, points, color);
+        let start = base + endpoint(n(1000), a);
+        let end = base + endpoint(n(1800), a);
+        let colors = vec2::new(fix32::from_words(0, 256), fix32::from_words(255 | (green << 8), 0));
+        particle.line = effect_pool::allocate_endpoints(&mut c.pool, first_line, start, end, colors);
+        if particle.line.hi_bits() == 0 {
+            // Resume at the last selected slot within this emission batch.
+            first_line = particle.line.lo_bits();
+        }
         particle.has_direction = false;
         if particle.line.hi_bits() != 0 || particle.line.lo_bits() >= 100 {
             full_batch = false;
