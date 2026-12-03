@@ -9,7 +9,7 @@ cpu-v3-boot-format = { path = "boot-format" }
 serde_json = "1"
 sha2 = "0.10.9"
 syn = { version = "1", features = ["full", "visit"] }
-gpu-v2 = { path = "../../ip/gpu-v2" }
+gpu-v2 = { path = "../../ip/gpu-v2", features = ["functional-batch"] }
 cpu-v3 = { path = "../../ip/cpu-v3" }
 rcc = { path = "../../compiler/rcc" }
 digital-design-ip-common = { path = "../../ip/common" }

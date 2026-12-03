@@ -50,6 +50,8 @@ fn list_help_and_invalid_requests_work_without_a_cargo_or_python_process() {
         vec!["preview", "demo-showcase", "--max-steps", "0"],
         vec!["preview", "demo-showcase", "--seconds", "7201"],
         vec!["run", "demo-showcase", "--window", "--headless"],
+        vec!["run", "bench-tankracer-combined", "--gpu-mode", "unknown"],
+        vec!["run", "bench-tankracer-combined", "--raster-threads", "0"],
         vec![
             "preview",
             "demo-showcase",

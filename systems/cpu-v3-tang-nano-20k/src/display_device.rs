@@ -101,6 +101,10 @@ impl DisplayDevice {
         self.pending.get()
     }
 
+    pub(crate) fn pending_framebuffer(&self) -> Option<u32> {
+        self.pending.get().then(|| self.pending_base.get())
+    }
+
     pub fn linear_rgb565(&self) -> bool {
         self.active_linear.get()
     }
@@ -166,6 +170,10 @@ impl DisplayDevice {
 }
 
 impl Device for DisplayDevice {
+    fn accesses_physical_memory(&self, _channel: u8, _write: bool) -> bool {
+        false
+    }
+
     fn read(&mut self, _memory: &mut [Word], channel: u8) -> Word {
         match channel {
             DISPLAY_FRAME_INDEX => {

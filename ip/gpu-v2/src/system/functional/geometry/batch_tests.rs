@@ -110,6 +110,15 @@ pub(super) fn stage_isolation(
 
 #[test]
 fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
+    assert_batch_preserves_state_and_writes(false);
+}
+
+#[test]
+fn tile_commits_record_identical_writes_to_serial() {
+    assert_batch_preserves_state_and_writes(true);
+}
+
+fn assert_batch_preserves_state_and_writes(visible: bool) {
     let mut state = State::default();
     let target = [0x20000, 0x40000];
     state.target = Some(target);
@@ -130,7 +139,9 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
         global[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
     state.global = Some(shading::Global::decode(global).unwrap());
-    state.render = Some(shading::RenderState::decode([0; 32]).unwrap());
+    let mut render = [0; 32];
+    render[8] = 32 | 16 | 8 | 3; // Unlit, Q6 blend, depth write, LessEqual.
+    state.render = Some(shading::RenderState::decode(render).unwrap());
     let mut uniform = [0u32; 32];
     for i in [0, 5, 10, 12, 16, 20, 21] {
         uniform[i] = 65536;
@@ -140,7 +151,8 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
         state.local[1280 + i * 2] = word as u16;
         state.local[1280 + i * 2 + 1] = (word >> 16) as u16;
     }
-    // All z are negative: DRAW bindings remain real events without any Pixels.
+    // A negative z still binds DRAW state with no pixel writes.
+    let z = if visible { 4 * 65536 } else { -4 * 65536 };
     state.pages[0] = Some(Meshlet {
         vertices: vec![
             [0, 0, 255],
@@ -148,7 +160,7 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
             [256 | (256 << 10), 0, 255 << 16],
         ],
         triangles: vec![[0, 1, 2]],
-        origin: [-65536, -32768, -4 * 65536],
+        origin: [-65536, -32768, z],
         shift: 8,
         normal18: false,
         billboard: false,
@@ -177,9 +189,14 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
         original[i * 2 + 1] = (word >> 16) as u16;
     }
     let mut reference_words = original.clone();
+    let mut reference_writes = super::super::super::WriteSet::default();
+    reference_writes.reset(original.len());
+    let mut actual_writes = super::super::super::WriteSet::default();
+    actual_writes.reset(original.len());
     let mut reference = Memory {
         words: &mut reference_words,
         access: None,
+        writes: Some(&mut reference_writes),
         effects: Effects::default(),
     };
     let mut reference_state = state.clone();
@@ -191,6 +208,7 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
     let mut actual = Memory {
         words: &mut original,
         access: None,
+        writes: Some(&mut actual_writes),
         effects: Effects::default(),
     };
     let mut stats = BatchStats::default();
@@ -203,7 +221,7 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
         RebinMode::TileScan,
         &mut stats,
     ) else {
-        panic!("empty draws must still execute the enum batch");
+        panic!("both draws must execute in a single batch");
     };
     assert_eq!(pc, 6);
     assert_eq!(next.report, reference_state.report);
@@ -214,7 +232,16 @@ fn empty_draw_events_and_later_pixel_free_state_are_both_preserved() {
     assert_eq!(next.stored, reference_state.stored);
     assert_eq!(actual.effects, reference.effects);
     assert!(actual.words == reference.words);
-    assert_eq!(stats.messages, [2, 0, 2, 800]);
+    if visible {
+        let mut expected = vec![123; original.len()];
+        let mut actual = expected.clone();
+        let written = reference_writes.merge(&reference_words, &mut expected);
+        assert!(written > 0);
+        assert_eq!(actual_writes.merge(&original, &mut actual), written);
+        assert!(actual == expected);
+    } else {
+        assert_eq!(stats.messages, [2, 0, 2, 800]);
+    }
 }
 pub(super) fn compare_shared_rebin(
     path: &str,

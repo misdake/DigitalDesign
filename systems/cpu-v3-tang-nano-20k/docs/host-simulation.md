@@ -121,9 +121,8 @@ compile or embed a default application. It defaults to `--cpu-mode instruction`,
 architectural interpreter. `--max-cpu-steps` bounds its step calls; there are no
 caches, memory-controller delays or instruction-to-clock conversion. Explicit
 `--cpu-mode native` selects the composed core/cache/native-memory model and uses
-`--max-cpu-cycles` instead. Both default bounds are 5000000; a bound for the wrong
-mode is rejected. `--package PATH` selects an exact CB06 package; otherwise the
-runner uses its build-generated package. Both backends use the same installer,
+`--max-cpu-cycles` instead. Both default bounds are 5000000; the runner requires
+the budget option for the selected mode. Both backends use the same installer,
 functional devices, event loop and Display1 RGB565/linear-RGB565 renderer.
 
 The deterministic default `--host-tick-us 16667` supplies an elapsed event at each
@@ -134,8 +133,17 @@ with actual logic edges, including hardware initialization and CPU holds.
 are not fitted HDMI timing. `--realtime`, `--window` or `--xinput-slot` polls
 monotonic host time/input during work; native timers still use modeled clocks.
 A window supplies focus; explicitly enabled headless input has no focus gate.
-The default does not query XInput. Halt stops further CPU work while remaining
-bounded host samples can show the image.
+The default leaves host input disabled. `--keyboard --window` publishes an active
+keyboard snapshot through the same Device5 path. A held keyboard control takes
+priority when XInput is also set. `--paced` uses monotonic time and schedules
+vblank at the host tick interval. It updates the visible image after a swap
+and skips expired deadlines. `--wall-seconds` bounds a paced session.
+`--tankracer` selects the [Tank Racer Xbox bindings](../applications/tankracer/README.md#play-the-england-race-on-the-host)
+and adds the measured vblank interval to the window title and frame counters.
+
+`--gpu-mode parallel` enables the asynchronous functional GPU for instruction
+mode. `--gpu-mode serial` uses the default synchronous submission path.
+`--raster-threads N` overrides Rayon's default pool size in either mode.
 
 `--stop-after-present N` stops after N actual pending swaps become active fronts,
 not after N host samples. `--ppm` writes the current HDMI-sized Display1-converted

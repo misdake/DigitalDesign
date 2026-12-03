@@ -419,8 +419,15 @@ without such an executor busy remains asserted. `CpuV3SystemSim::with_functional
 selects a synchronous [native functional executor](/ip/gpu-v2/docs/functional.md)
 that writes the actual shared memory before completing. Unsupported native
 commands fail with sticky transport error and a retained command diagnostic.
-The debugger and display runner select this backend; Prepared capture keeps the
-control-only default. GPU raw RGB565/depth bytes and Display interpretation remain
+The debugger uses synchronous execution. The display runner also supports
+`with_parallel_functional_gpu`, which runs one submission at a time on a persistent
+host worker. START snapshots the physical SDRAM and sets BUSY. A status read
+tries to retire a completed job. SDK blocking waits arm a System Control value
+watch on BUSY. Guest memory access and Display handoff synchronize only for
+overlapping potential outputs. Retirement merges the words actually written,
+including MEMCPY and writes preceding a command fault, before publishing status.
+Host code can drain outstanding work with `sync_gpu` before inspecting memory.
+Prepared capture keeps the control-only default. GPU raw RGB565/depth bytes and Display interpretation remain
 separate. In `PauseOnFrameIndexWait` mode, either a pending Display swap or a
 repeated FrameIndex wait yields to an explicit host vblank; status reads and GPU
 completion do not acknowledge a swap. The Rust circuit emulator has

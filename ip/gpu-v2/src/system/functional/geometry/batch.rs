@@ -634,6 +634,9 @@ pub(in crate::system::functional) fn try_execute(
         for (plane, base) in tile.base.into_iter().enumerate() {
             memory.words[base..base + 256]
                 .copy_from_slice(&tile.words[plane * 256..plane * 256 + 256]);
+            if let (Some(writes), Some(masks)) = (&mut memory.writes, &tile.writes) {
+                writes.record_tile(base, &masks[plane * 4..plane * 4 + 4]);
+            }
             if let (Some(access), Some(flags)) = (&mut memory.access, &tile.flags) {
                 access[base * 2..base * 2 + 512]
                     .copy_from_slice(&flags[plane * 512..plane * 512 + 512]);
@@ -789,6 +792,7 @@ struct Tile {
     base: [usize; 2],
     words: [u16; 512],
     flags: Option<[u8; 1024]>,
+    writes: Option<[u64; 8]>,
     effects: Effects,
     worker: u64,
     samples: usize,
@@ -800,6 +804,7 @@ impl Tile {
             base,
             words: [0; 512],
             flags: memory.access.as_ref().map(|_| [0; 1024]),
+            writes: memory.writes.as_ref().map(|_| [0; 8]),
             effects: Effects::default(),
             worker: worker(),
             samples: 0,
@@ -854,6 +859,9 @@ impl shading::PixelMemory for Tile {
             for f in flags {
                 *f |= 1;
             }
+        }
+        if let Some(masks) = &mut self.writes {
+            masks[slot / 64] |= 1 << (slot & 63);
         }
         self.words[slot] = value;
         merge_writes(

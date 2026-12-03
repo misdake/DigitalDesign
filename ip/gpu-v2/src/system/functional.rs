@@ -3,7 +3,10 @@
 //! Uses physical halfwords directly; successful completion means every write is
 //! done. Geometry and shading follow the selected native integer contracts.
 use super::command::{self as abi, Command, CommandSlice, DeviceSubmission};
-use std::fmt;
+use std::{fmt, ops::Range};
+#[path = "functional/write_set.rs"]
+mod write_set;
+pub use write_set::{PotentialWrites, WriteSet};
 #[path = "functional/geometry.rs"]
 mod geometry;
 #[path = "functional/lighting.rs"]
@@ -137,6 +140,27 @@ impl Executor {
             &mut Memory {
                 words: memory,
                 access: None,
+                writes: None,
+                effects: Effects::default(),
+            },
+            submission,
+        )
+    }
+
+    /// Execute normally while recording every written physical halfword, including
+    /// same-value writes and writes completed before an execution error.
+    pub fn execute_tracking_writes(
+        &mut self,
+        memory: &mut [u16],
+        submission: DeviceSubmission,
+        writes: &mut WriteSet,
+    ) -> Result<Report, ExecutionError> {
+        writes.reset(memory.len().min(MEMORY_WORDS));
+        self.execute_memory(
+            &mut Memory {
+                words: memory,
+                access: None,
+                writes: Some(writes),
                 effects: Effects::default(),
             },
             submission,
@@ -167,6 +191,7 @@ impl Executor {
             &mut Memory {
                 words: memory,
                 access: Some(access),
+                writes: None,
                 effects: Effects::default(),
             },
             submission,
@@ -206,32 +231,8 @@ impl Executor {
             reason,
             effects: Effects::default(),
         };
-        let submission =
-            DeviceSubmission::from_device_words(submission.count_minus_one, submission.base_sector)
-                .map_err(|reason| error(0, 0, reason.into()))?;
-        let mut spans = [(0, 0); DeviceSubmission::MAX_SEGMENTS];
-        let span_count = if let Some(count) = submission.segment_count() {
-            let table_base = usize::from(submission.base_sector) * 64;
-            let table = memory
-                .read(table_base..table_base + 64)
-                .map_err(|reason| error(0, 0, reason))?;
-            let entries = table[64 - count * 2..].as_chunks::<2>().0;
-            for (span, pair) in spans.iter_mut().zip(entries) {
-                let slice = CommandSlice::decode(pair[0], pair[1])
-                    .map_err(|reason| error(0, 0, reason.into()))?;
-                *span = (
-                    slice.first_byte as usize / 2,
-                    slice.valid_bytes as usize / 4,
-                );
-            }
-            count
-        } else {
-            spans[0] = (
-                usize::from(submission.base_sector) * 64,
-                usize::from(submission.count_minus_one) + 1,
-            );
-            1
-        };
+        let (spans, span_count) = submission_spans(submission, |range| memory.read(range))
+            .map_err(|reason| error(0, 0, reason))?;
         let mut state = State::default();
         if self.texture_probe {
             state.report.textures = Some(TextureProbe::default());
@@ -300,9 +301,39 @@ impl Executor {
     }
 }
 
+fn submission_spans<'a>(
+    submission: DeviceSubmission,
+    read_table: impl FnOnce(Range<usize>) -> Result<&'a [u16], String>,
+) -> Result<([(usize, usize); DeviceSubmission::MAX_SEGMENTS], usize), String> {
+    let submission =
+        DeviceSubmission::from_device_words(submission.count_minus_one, submission.base_sector)?;
+    let mut spans = [(0, 0); DeviceSubmission::MAX_SEGMENTS];
+    let span_count = if let Some(count) = submission.segment_count() {
+        let table_base = usize::from(submission.base_sector) * 64;
+        let table = read_table(table_base..table_base + 64)?;
+        let entries = table[64 - count * 2..].as_chunks::<2>().0;
+        for (span, pair) in spans.iter_mut().zip(entries) {
+            let slice = CommandSlice::decode(pair[0], pair[1])?;
+            *span = (
+                slice.first_byte as usize / 2,
+                slice.valid_bytes as usize / 4,
+            );
+        }
+        count
+    } else {
+        spans[0] = (
+            usize::from(submission.base_sector) * 64,
+            usize::from(submission.count_minus_one) + 1,
+        );
+        1
+    };
+    Ok((spans, span_count))
+}
+
 struct Memory<'a> {
     words: &'a mut [u16],
     access: Option<&'a mut [u8]>,
+    writes: Option<&'a mut WriteSet>,
     effects: Effects,
 }
 
@@ -336,6 +367,9 @@ impl Memory<'_> {
             for flags in bytes {
                 *flags |= 1;
             }
+        }
+        if let Some(writes) = &mut self.writes {
+            writes.record(range.clone());
         }
         let first = (range.start * 2) as u32;
         let end = (range.end * 2) as u32;
@@ -486,17 +520,7 @@ impl State {
         match word >> 28 {
             0 if word == Command::NOP.0 => {}
             1 => {
-                let source = ((word >> 10) & 0x3ffff) * 32;
-                let slot = ((word >> 3) & 127) as usize;
-                let size = match (word >> 1) & 3 {
-                    0 => 32,
-                    1 => 64,
-                    2 => 128,
-                    _ => return Err("DMA_LOCAL size".into()),
-                };
-                if Command::dma_local(source, (slot * 4) as u16, size)?.0 != word {
-                    return Err("DMA_LOCAL reserved bits".into());
-                }
+                let (source, slot, size) = decode_local_dma(word)?;
                 let count = size as usize / 2;
                 let range = bounds(memory, source as usize / 2, count)?;
                 self.charge(count, maximum)?;
@@ -670,18 +694,7 @@ impl State {
             10 => {
                 self.fenced(true)?;
                 let object = self.object::<32>(word, false)?;
-                let descriptor = u64::from_le_bytes(object[..8].try_into().unwrap());
-                let color = ((descriptor & 0x3fff) * 512) as u32;
-                let depth = (((descriptor >> 14) & 0x3fff) * 512) as u32;
-                let surface = crate::framebuffer::ports::MaterializedSurface {
-                    width: 400,
-                    height: 240,
-                    color_base_bytes: color,
-                    depth_base_bytes: depth,
-                };
-                if abi::target_params(surface)? != object {
-                    return Err("SET_TARGET reserved data".into());
-                }
+                let [color, depth] = decode_target(object)?;
                 bounds(memory, color as usize / 2, PLANE_WORDS)?;
                 bounds(memory, depth as usize / 2, PLANE_WORDS)?;
                 self.target = Some([color as usize / 2, depth as usize / 2]);
@@ -764,13 +777,7 @@ impl State {
                 }
                 self.fenced(true)?;
                 let object = self.object::<32>(word, false)?;
-                let descriptor = u64::from_le_bytes(object[..8].try_into().unwrap());
-                let source = ((descriptor & 0x3fff) * 512) as u32;
-                let destination = (((descriptor >> 14) & 0x3fff) * 512) as u32;
-                let bytes = (((descriptor >> 28) & 0x7ff) + 1) as u32 * 512;
-                if abi::memcpy_params(source, destination, bytes)? != object {
-                    return Err("MEMCPY reserved data".into());
-                }
+                let (source, destination, bytes) = decode_memcpy(object)?;
                 let from = bounds(memory, source as usize / 2, bytes as usize / 2)?;
                 let to = bounds(memory, destination as usize / 2, bytes as usize / 2)?;
                 self.charge(bytes as usize, maximum)?;
@@ -784,4 +791,46 @@ impl State {
         }
         Ok(false)
     }
+}
+
+fn decode_local_dma(word: u32) -> Result<(u32, usize, u32), &'static str> {
+    let source = ((word >> 10) & 0x3ffff) * 32;
+    let slot = ((word >> 3) & 127) as usize;
+    let size = match (word >> 1) & 3 {
+        0 => 32,
+        1 => 64,
+        2 => 128,
+        _ => return Err("DMA_LOCAL size"),
+    };
+    if Command::dma_local(source, (slot * 4) as u16, size)?.0 != word {
+        return Err("DMA_LOCAL reserved bits");
+    }
+    Ok((source, slot, size))
+}
+
+fn decode_target(object: [u8; 32]) -> Result<[u32; 2], String> {
+    let descriptor = u64::from_le_bytes(object[..8].try_into().unwrap());
+    let color = ((descriptor & 0x3fff) * 512) as u32;
+    let depth = (((descriptor >> 14) & 0x3fff) * 512) as u32;
+    let surface = crate::framebuffer::ports::MaterializedSurface {
+        width: 400,
+        height: 240,
+        color_base_bytes: color,
+        depth_base_bytes: depth,
+    };
+    if abi::target_params(surface)? != object {
+        return Err("SET_TARGET reserved data".into());
+    }
+    Ok([color, depth])
+}
+
+fn decode_memcpy(object: [u8; 32]) -> Result<(u32, u32, u32), &'static str> {
+    let descriptor = u64::from_le_bytes(object[..8].try_into().unwrap());
+    let source = ((descriptor & 0x3fff) * 512) as u32;
+    let destination = (((descriptor >> 14) & 0x3fff) * 512) as u32;
+    let bytes = (((descriptor >> 28) & 0x7ff) + 1) as u32 * 512;
+    if abi::memcpy_params(source, destination, bytes)? != object {
+        return Err("MEMCPY reserved data");
+    }
+    Ok((source, destination, bytes))
 }

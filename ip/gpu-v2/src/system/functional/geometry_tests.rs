@@ -440,6 +440,7 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
             let mut expected = Memory {
                 words: &mut expected_words,
                 access: Some(&mut expected_flags),
+                writes: None,
                 effects: Effects::default(),
             };
             let mut expected_report = Report::default();
@@ -471,6 +472,7 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
                 let mut actual = Memory {
                     words: &mut words,
                     access: Some(&mut actual_flags),
+                    writes: None,
                     effects: Effects::default(),
                 };
                 let mut report = Report::default();

@@ -30,6 +30,10 @@ impl ObservationDevice {
     }
 }
 impl Device for ObservationDevice {
+    fn accesses_physical_memory(&self, _channel: u8, _write: bool) -> bool {
+        false
+    }
+
     fn read(&mut self, _: &mut [Word], channel: u8) -> Word {
         if channel == FIXTURE_INPUT_CHANNEL {
             return self.input.get_mut().pop_front().unwrap_or(0);

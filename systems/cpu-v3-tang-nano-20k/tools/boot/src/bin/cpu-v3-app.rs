@@ -36,17 +36,31 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
             let mut output = None;
             let mut snapshot = None;
             let mut seen = std::collections::BTreeSet::new();
+            let race_run = action == "run" && definition.name == "bench-tankracer-combined";
             let mut preview = Preview {
                 window: action == "run",
-                samples: if action == "run" { 3600 } else { 120 },
-                steps: if action == "run" {
+                samples: if race_run {
+                    usize::MAX
+                } else if action == "run" {
+                    3600
+                } else {
+                    120
+                },
+                steps: if race_run {
+                    usize::MAX
+                } else if action == "run" {
                     100_000_000
                 } else {
                     8_000_000
                 },
                 presents: if action == "run" { None } else { Some(2) },
-                seconds: 120,
+                seconds: if race_run { 1800 } else { 120 },
                 xinput: None,
+                paced: race_run,
+                keyboard: false,
+                tankracer: race_run,
+                parallel_gpu: race_run,
+                raster_threads: None,
             };
             let mut settings = std::collections::BTreeMap::new();
             while let Some(flag) = args.next() {
@@ -62,6 +76,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                     );
                     if action != "build" {
                         println!("  --headless | --window\n  --presents N  --samples N  --max-steps N  --seconds N  --xinput-slot 0..3");
+                        println!("  --gpu-mode serial|parallel  --raster-threads N");
                     }
                     for option in applications::COMMON_OPTIONS
                         .iter()
@@ -101,8 +116,16 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                             preview.window = true;
                             continue;
                         }
+                        "--gpu-mode" => {
+                            preview.parallel_gpu = match args.next().as_deref() {
+                                Some("serial") => false,
+                                Some("parallel") => true,
+                                _ => return Err("--gpu-mode requires serial or parallel".into()),
+                            };
+                            continue;
+                        }
                         "--presents" | "--samples" | "--max-steps" | "--seconds"
-                        | "--xinput-slot" => {
+                        | "--xinput-slot" | "--raster-threads" => {
                             let n = args
                                 .next()
                                 .ok_or_else(|| format!("{flag} needs a value"))?
@@ -121,6 +144,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                                     "--presents" => preview.presents = Some(n),
                                     "--samples" => preview.samples = n,
                                     "--max-steps" => preview.steps = n,
+                                    "--raster-threads" => preview.raster_threads = Some(n),
                                     _ => {
                                         if n > 7200 {
                                             return Err("--seconds must be at most 7200".into());
@@ -159,6 +183,21 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                 return Err(
                     "--snapshot uses existing bytes; omit application build options".into(),
                 );
+            }
+            if race_run
+                && snapshot.is_none()
+                && !settings.contains_key("TANKRACER_RACE_SNAPSHOT")
+                && settings
+                    .get("TANKRACER_DRIVING_SCOPE")
+                    .is_none_or(|scope| scope == "world")
+                && settings
+                    .get("TANKRACER_LIVE_INPUT")
+                    .is_none_or(|live| live == "1")
+            {
+                settings.entry("TANKRACER_LIVE_INPUT").or_insert("1".into());
+                settings
+                    .entry("TANKRACER_DRIVING_SCOPE")
+                    .or_insert("world".into());
             }
             if action == "build" {
                 let output =
@@ -219,8 +258,16 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                             return Err("snapshot has a different application entry point".into());
                         }
                     }
-                    if preview.window && !seen.contains("--xinput-slot") {
+                    preview.keyboard = race_run && preview.window;
+                    if cfg!(windows) && preview.window && !seen.contains("--xinput-slot") {
                         preview.xinput = Some(0);
+                    }
+                    if race_run
+                        && preview.raster_threads.is_none()
+                        && std::env::var_os("RAYON_NUM_THREADS").is_none()
+                    {
+                        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+                        preview.raster_threads = Some(threads.saturating_sub(1).clamp(1, 8));
                     }
                     workflow::preview(&snapshot, &output, &preview)?;
                     Ok(())

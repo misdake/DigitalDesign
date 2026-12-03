@@ -70,6 +70,15 @@ Use `--headless` or `--window`, `--presents N`, `--samples N`, `--max-steps N`,
 `--seconds N` (1..7200) and `--xinput-slot 0..3` to override these defaults.
 All counts must be positive. Explicit XInput also enables realtime sampling in
 headless mode. An unmet present target fails after saving outputs.
+`--gpu-mode serial|parallel` selects synchronous GPU submission or a GPU worker
+alongside the instruction CPU. `--raster-threads N` sets the functional raster
+pool size in either mode.
+
+`run bench-tankracer-combined` defaults to the live race build, parallel GPU,
+keyboard, and a 30-minute session with paced vblank. See the
+[Tank Racer play instructions](../applications/tankracer/README.md#play-the-england-race-on-the-host)
+for the reference checkout requirement, controls and a fixed controller A/B.
+
 Host samples and instruction steps establish bounded functional execution;
 they are not measurements of hardware frame time. Use the
 [profiling workflow](/systems/cpu-v3-tang-nano-20k/docs/application-profiling.md)

@@ -4,9 +4,14 @@ use cpu_v3::StepOutcome;
 use cpu_v3_tang_nano_20k::display::{render_frame_at, write_ppm};
 #[cfg(feature = "display-window")]
 use cpu_v3_tang_nano_20k::display::{ACTIVE_DISPLAY_CONFIG, HDMI_HEIGHT, HDMI_WIDTH};
-use cpu_v3_tang_nano_20k::host_io::{HostIo, RealtimeHostIo};
+use cpu_v3_tang_nano_20k::host_io::{HostIo, RealtimeHostIo, XInputProfile, XInputSource};
 use cpu_v3_tang_nano_20k::system_emu::{CpuV3SystemEmu, DeviceWrite};
 use cpu_v3_tang_nano_20k::system_sim::{CpuV3SystemSim, VBlankMode};
+#[cfg(feature = "display-window")]
+use cpu_v3_tang_nano_20k::{
+    host_io::ControllerSource,
+    input_device::{ControllerSnapshot, InputMode},
+};
 use cpu_v3_tang_nano_20k::{DeviceSubmission, GPU_COMMAND_COUNT, GPU_COMMAND_START, GPU_DEVICE};
 use std::io::{BufWriter, Write};
 use std::{
@@ -18,15 +23,114 @@ type PreviewWindow = minifb::Window;
 #[cfg(not(feature = "display-window"))]
 type PreviewWindow = ();
 
-fn window_focus(window: &mut Option<PreviewWindow>) -> bool {
+#[cfg(feature = "display-window")]
+#[derive(Clone, Default)]
+struct Keyboard(std::rc::Rc<std::cell::RefCell<KeyboardState>>);
+#[cfg(not(feature = "display-window"))]
+#[derive(Clone, Default)]
+struct Keyboard;
+
+#[cfg(feature = "display-window")]
+const KEYBOARD_BUTTONS: &[(minifb::Key, u16)] = {
+    use minifb::Key;
+    &[
+        (Key::Backspace, 0), // Select
+        (Key::Enter, 3),     // Start
+        (Key::W, 4),
+        (Key::Up, 4),
+        (Key::D, 5),
+        (Key::Right, 5),
+        (Key::S, 6),
+        (Key::Down, 6),
+        (Key::A, 7),
+        (Key::Left, 7),
+        (Key::LeftShift, 8), // L2
+        (Key::R, 9),         // R2
+        (Key::Q, 10),        // L1
+        (Key::E, 11),        // R1
+        (Key::T, 12),        // Triangle
+        (Key::Space, 13),    // Circle
+        (Key::F, 15),        // Square
+    ]
+};
+
+#[cfg(feature = "display-window")]
+#[derive(Default)]
+struct KeyboardState {
+    down: [bool; KEYBOARD_BUTTONS.len()],
+    pressed_until: [Option<Instant>; KEYBOARD_BUTTONS.len()],
+    escape: bool,
+}
+
+#[cfg(feature = "display-window")]
+impl minifb::InputCallback for Keyboard {
+    fn add_char(&mut self, _char: u32) {}
+
+    fn set_key_state(&mut self, key: minifb::Key, down: bool) {
+        let mut state = self.0.borrow_mut();
+        if key == minifb::Key::Escape && down {
+            state.escape = true;
+        }
+        if let Some(index) = KEYBOARD_BUTTONS.iter().position(|&(bound, _)| key == bound) {
+            if down && !state.down[index] {
+                // Preserve a press and release drained by one minifb update through
+                // the next host input poll and 30 Hz game sample.
+                state.pressed_until[index] = Some(Instant::now() + Duration::from_millis(50));
+            }
+            state.down[index] = down;
+        }
+    }
+}
+
+#[cfg(feature = "display-window")]
+struct WindowInput {
+    keyboard: Keyboard,
+    xinput: Option<XInputSource>,
+}
+
+#[cfg(feature = "display-window")]
+impl ControllerSource for WindowInput {
+    fn poll(&mut self) -> Option<ControllerSnapshot> {
+        let gamepad = self.xinput.as_mut().and_then(XInputSource::poll);
+        let now = Instant::now();
+        let state = self.keyboard.0.borrow();
+        let mut held = 0;
+        for (index, &(_, button)) in KEYBOARD_BUTTONS.iter().enumerate() {
+            if state.down[index] || state.pressed_until[index].is_some_and(|until| now < until) {
+                held |= 1 << button;
+            }
+        }
+        if held == 0 {
+            if let Some(snapshot) = gamepad {
+                return Some(snapshot);
+            }
+        }
+        Some(ControllerSnapshot {
+            mode: InputMode::Digital,
+            buttons_active_low: !held,
+            left: [128; 2],
+            right: [128; 2],
+        })
+    }
+}
+
+fn window_focus(window: &mut Option<PreviewWindow>, keyboard: &Keyboard) -> Option<bool> {
     #[cfg(feature = "display-window")]
     if let Some(window) = window {
         window.update();
-        return window.is_active();
+        let mut state = keyboard.0.borrow_mut();
+        let focused = window.is_active();
+        if !focused {
+            *state = KeyboardState::default();
+        }
+        if !window.is_open() || state.escape || window.is_key_down(minifb::Key::Escape) {
+            return None;
+        }
+        return Some(focused);
     }
     #[cfg(not(feature = "display-window"))]
-    let _ = window;
-    true
+    let _ = (window, keyboard);
+    Some(true)
 }
 
 enum CpuBackend {
@@ -189,16 +293,23 @@ impl CpuBackend {
             Self::Native(s) => s.advance_vblank(),
         }
     }
+    fn display_index(&self) -> u16 {
+        match self {
+            Self::Instruction(sim) => sim.display_state().frame_index,
+            Self::Native(emu) => emu.display_state().frame_index,
+        }
+    }
     fn can_yield_vblank(&self) -> bool {
         // Only the architectural backend has an explicit host-event time base.
         // Native Device0 and memory need every clock; a CPU hold is insufficient
         // proof that those owners can be skipped.
         matches!(self, Self::Instruction(s) if s.blocked_on_vblank())
     }
-    fn render(&self) -> Vec<u32> {
+    fn render(&mut self) -> Vec<u32> {
         match self {
             Self::Native(s) => s.render_frame(),
             Self::Instruction(s) => {
+                s.synchronize_active_framebuffer();
                 if s.cpu()
                     .device::<cpu_v3_tang_nano_20k::DisplayDevice>(
                         cpu_v3_tang_nano_20k::DISPLAY_DEVICE,
@@ -232,6 +343,12 @@ struct Options {
     ppm: bool,
     window: bool,
     realtime: bool,
+    paced: bool,
+    keyboard: bool,
+    tankracer: bool,
+    parallel_gpu: bool,
+    raster_threads: Option<usize>,
+    wall_seconds: Option<u64>,
     host_tick_us: u32,
     xinput_slot: Option<u32>,
 }
@@ -251,6 +368,12 @@ fn options() -> Result<Options, String> {
         ppm: false,
         window: false,
         realtime: false,
+        paced: false,
+        keyboard: false,
+        tankracer: false,
+        parallel_gpu: false,
+        raster_threads: None,
+        wall_seconds: None,
         host_tick_us: 16_667,
         xinput_slot: None,
     };
@@ -318,6 +441,35 @@ fn options() -> Result<Options, String> {
                 options.realtime = true;
             }
             "--realtime" => options.realtime = true,
+            "--paced" => {
+                options.paced = true;
+                options.realtime = true;
+            }
+            "--keyboard" => options.keyboard = true,
+            "--tankracer" => options.tankracer = true,
+            "--wall-seconds" => {
+                options.wall_seconds = Some(
+                    args.next()
+                        .ok_or("--wall-seconds requires a value")?
+                        .parse()
+                        .map_err(|_| "invalid --wall-seconds")?,
+                );
+            }
+            "--gpu-mode" => {
+                options.parallel_gpu = match args.next().as_deref() {
+                    Some("serial") => false,
+                    Some("parallel") => true,
+                    _ => return Err("--gpu-mode requires serial or parallel".into()),
+                };
+            }
+            "--raster-threads" => {
+                options.raster_threads = Some(
+                    args.next()
+                        .ok_or("--raster-threads requires a value")?
+                        .parse()
+                        .map_err(|_| "invalid --raster-threads")?,
+                );
+            }
             "--host-tick-us" => {
                 options.host_tick_us = args
                     .next()
@@ -360,6 +512,21 @@ fn options() -> Result<Options, String> {
     if options.host_tick_us == 0 || options.host_tick_us > 1_000_000 {
         return Err("--host-tick-us must be between 1 and 1000000".into());
     }
+    if options.keyboard && !options.window {
+        return Err("--keyboard requires --window".into());
+    }
+    if options.native && options.parallel_gpu {
+        return Err("--gpu-mode parallel requires --cpu-mode instruction".into());
+    }
+    if options.raster_threads == Some(0) {
+        return Err("--raster-threads must be positive".into());
+    }
+    if options
+        .wall_seconds
+        .is_some_and(|seconds| !options.paced || !(1..=7200).contains(&seconds))
+    {
+        return Err("--wall-seconds requires --paced and a value between 1 and 7200".into());
+    }
     Ok(options)
 }
 
@@ -377,10 +544,14 @@ fn run() -> Result<(), String> {
         .skip(1)
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
-        println!("cpu-v3-display-sim --package EXISTING-CB06 [--cpu-mode instruction|native] [--frames N] [--max-cpu-steps N | --max-cpu-cycles N] [--out-dir DIR] [--ppm] [--window]");
+        println!("cpu-v3-display-sim --package EXISTING-CB06 [--cpu-mode instruction|native]\n  [--gpu-mode serial|parallel] [--raster-threads N]\n  [--frames N] [--max-cpu-steps N | --max-cpu-cycles N] [--out-dir DIR] [--ppm]\n  [--window] [--keyboard] [--xinput-slot 0..3] [--paced [--wall-seconds N]]\n  [--tankracer]  Tank Racer controller bindings and vblank title");
         return Ok(());
     }
     let options = options()?;
+    if let Some(threads) = options.raster_threads {
+        // Rayon reads this when creating the first functional raster pool.
+        std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
+    }
     let package_path = options.package.as_ref().ok_or(
         "--package requires an existing CB06 image; build one with cpu-v3-app build APPLICATION --out NEW-DIRECTORY",
     )?;
@@ -407,11 +578,13 @@ fn run() -> Result<(), String> {
                 .with_functional_gpu(),
         ))
     } else {
-        CpuBackend::Instruction(Box::new(
-            CpuV3SystemSim::from_single_flash(&package, 0xd00d, VBlankMode::Manual)
-                .map_err(|e| format!("load application: {e}"))?
-                .with_functional_gpu(),
-        ))
+        let instruction = CpuV3SystemSim::from_single_flash(&package, 0xd00d, VBlankMode::Manual)
+            .map_err(|e| format!("load application: {e}"))?;
+        CpuBackend::Instruction(Box::new(if options.parallel_gpu {
+            instruction.with_parallel_functional_gpu()
+        } else {
+            instruction.with_functional_gpu()
+        }))
     };
     let budget = if options.native {
         options.max_cpu_cycles
@@ -425,19 +598,34 @@ fn run() -> Result<(), String> {
     };
     let started = Instant::now();
 
+    let keyboard = Keyboard::default();
     #[cfg(feature = "display-window")]
-    let mut window = options.window.then(|| {
-        minifb::Window::new(
-            &format!(
+    let mut window = if options.window {
+        let title = if options.tankracer {
+            "Tank Racer 20K".into()
+        } else {
+            format!(
                 "CPU V3 400x240 framebuffer ({} HDMI preview)",
                 ACTIVE_DISPLAY_CONFIG.name
-            ),
+            )
+        };
+        let mut window = minifb::Window::new(
+            &title,
             HDMI_WIDTH,
             HDMI_HEIGHT,
             minifb::WindowOptions::default(),
         )
-        .expect("create display preview window")
-    });
+        .map_err(|error| format!("create display preview window: {error}"))?;
+        if options.paced {
+            window.limit_update_rate(None);
+        }
+        if options.keyboard {
+            window.set_input_callback(Box::new(keyboard.clone()));
+        }
+        Some(window)
+    } else {
+        None
+    };
     #[cfg(not(feature = "display-window"))]
     if options.window {
         return Err("--window requires --features display-window".into());
@@ -445,11 +633,27 @@ fn run() -> Result<(), String> {
 
     #[cfg(not(feature = "display-window"))]
     let mut window: Option<PreviewWindow> = None;
-    let io = if let Some(slot) = options.xinput_slot {
-        HostIo::with_xinput(slot).map_err(|error| error.to_string())?
+    let profile = if options.tankracer {
+        XInputProfile::TankRacer
     } else {
-        HostIo::default()
+        XInputProfile::Standard
     };
+    let xinput = options
+        .xinput_slot
+        .map(|slot| XInputSource::with_profile(slot, profile))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    #[cfg(feature = "display-window")]
+    let io = if options.keyboard {
+        HostIo::with_input(WindowInput {
+            keyboard: keyboard.clone(),
+            xinput,
+        })
+    } else {
+        xinput.map(HostIo::with_input).unwrap_or_default()
+    };
+    #[cfg(not(feature = "display-window"))]
+    let io = xinput.map(HostIo::with_input).unwrap_or_default();
     let mut realtime = options.realtime.then(|| RealtimeHostIo::new(io));
     // This explicit deterministic event schedule is independent of CPU progress.
     // The per-event CPU budget is a work limit, never a clock conversion.
@@ -461,11 +665,31 @@ fn run() -> Result<(), String> {
     let mut cpu_fault = None;
     let mut samples = 0;
     let mut presented = 0;
+    let mut last_present_index = system.display_index();
+    #[cfg(feature = "display-window")]
+    let mut title_vblanks = None;
     let mut frame_counters = vec![system.frame_counters(0, 0)];
     let mut vblank_yields = 0_usize;
     let mut focus_checked = Instant::now();
+    let mut timer_pumped = focus_checked;
+    let tick = Duration::from_micros(u64::from(options.host_tick_us));
+    let mut deadline = focus_checked;
+    let wall_limit = options.wall_seconds.map(Duration::from_secs);
+    let mut paced_stop = None;
     'samples: for _ in 0..options.frames {
-        let mut focused = window_focus(&mut window);
+        let sample_start = Instant::now();
+        if wall_limit.is_some_and(|limit| started.elapsed() >= limit) {
+            paced_stop = Some("wall-limit");
+            break;
+        }
+        deadline += tick;
+        if deadline <= sample_start {
+            deadline = sample_start + tick;
+        }
+        let Some(mut focused) = window_focus(&mut window, &keyboard) else {
+            paced_stop = Some("window-closed");
+            break;
+        };
         if let Some(host) = realtime.as_mut() {
             system.realtime_input(host, focused);
         } else {
@@ -475,18 +699,37 @@ fn run() -> Result<(), String> {
                 focused,
             );
         }
-        let next = executed.saturating_add(chunk).min(budget);
+        let next = if options.paced {
+            budget
+        } else {
+            executed.saturating_add(chunk).min(budget)
+        };
         while executed < next && !halted {
             if options.vblank_fast_forward && system.can_yield_vblank() {
                 vblank_yields += 1;
                 break;
             }
             if let Some(host) = realtime.as_mut() {
-                if focus_checked.elapsed() >= Duration::from_millis(8) {
-                    focused = window_focus(&mut window);
-                    focus_checked = Instant::now();
+                if !options.paced || executed.is_multiple_of(256) {
+                    let now = Instant::now();
+                    if options.paced && now >= deadline {
+                        break;
+                    }
+                    if now.duration_since(focus_checked) >= Duration::from_millis(8) {
+                        let Some(current_focus) = window_focus(&mut window, &keyboard) else {
+                            paced_stop = Some("window-closed");
+                            break 'samples;
+                        };
+                        focused = current_focus;
+                        focus_checked = now;
+                    }
+                    if !options.paced
+                        || now.duration_since(timer_pumped) >= Duration::from_millis(1)
+                    {
+                        system.realtime_input(host, focused);
+                        timer_pumped = now;
+                    }
                 }
-                system.realtime_input(host, focused);
             }
             let stopped = match system.step(&mut pause) {
                 Ok(Some(stopped)) => stopped,
@@ -506,24 +749,45 @@ fn run() -> Result<(), String> {
             }
             executed += 1;
         }
-        if system.vblank() {
+        if options.paced && !halted && executed < budget {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
+        let swapped = system.vblank();
+        if swapped {
             presented += 1;
-            frame_counters.push(system.frame_counters(presented, executed));
+            let mut counters = system.frame_counters(presented, executed);
+            if options.tankracer {
+                let index = system.display_index();
+                let vblanks = index.wrapping_sub(last_present_index);
+                last_present_index = index;
+                counters["vblanks"] = serde_json::json!(vblanks);
+                #[cfg(feature = "display-window")]
+                if let Some(window) = window.as_mut().filter(|_| title_vblanks != Some(vblanks)) {
+                    let unit = if vblanks == 1 { "vblank" } else { "vblanks" };
+                    window.set_title(&format!("Tank Racer 20K | {vblanks} {unit}"));
+                    title_vblanks = Some(vblanks);
+                }
+            }
+            frame_counters.push(counters);
         }
         samples += 1;
-        pixels = system.render();
-        if options.stop_after_present.is_some_and(|n| presented >= n) {
+        if pixels.is_empty() || swapped || !options.paced {
+            pixels = system.render();
+            #[cfg(feature = "display-window")]
+            if let Some(window) = window.as_mut() {
+                window
+                    .update_with_buffer(&pixels, HDMI_WIDTH, HDMI_HEIGHT)
+                    .map_err(|error| format!("window update failed: {error}"))?;
+            }
+        }
+        if options.stop_after_present.is_some_and(|n| presented >= n)
+            || options.paced && (halted || executed == budget || system.gpu_error().is_some())
+        {
             break;
         }
-        #[cfg(feature = "display-window")]
-        if let Some(window) = window.as_mut() {
-            if !window.is_open() {
-                break;
-            }
-            window
-                .update_with_buffer(&pixels, HDMI_WIDTH, HDMI_HEIGHT)
-                .map_err(|error| format!("window update failed: {error}"))?;
-        }
+    }
+    if let CpuBackend::Instruction(sim) = &mut system {
+        sim.sync_gpu();
     }
     let diagnostic = diagnostics
         .as_ref()
@@ -609,6 +873,9 @@ fn run() -> Result<(), String> {
         return Err(format!("GPU START {target} not reached within {executed} CPU advances; observed {} START writes",pause.seen));
     }
     if options.ppm {
+        if pixels.is_empty() {
+            pixels = system.render();
+        }
         let path = options.output.join("frame-final.ppm");
         write_ppm(&path, &pixels).map_err(|error| format!("write {}: {error}", path.display()))?;
         println!("wrote {}", path.display());
@@ -631,6 +898,8 @@ fn run() -> Result<(), String> {
             "present-limit"
         } else if halted {
             "halt"
+        } else if let Some(reason) = paced_stop {
+            reason
         } else {
             "cycle-limit"
         };
@@ -677,6 +946,8 @@ fn run() -> Result<(), String> {
             "present-limit"
         } else if halted {
             "halt"
+        } else if let Some(reason) = paced_stop {
+            reason
         } else if executed < budget {
             "sample-limit"
         } else {
@@ -715,6 +986,38 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     summary["halt_signal"] = serde_json::json!(pause.halt.map(|h| h.0));
     summary["cpu_fault"] = serde_json::json!(cpu_fault);
+    summary["gpu_mode"] = serde_json::json!(if options.parallel_gpu {
+        "parallel"
+    } else {
+        "serial"
+    });
+    summary["raster_threads"] = serde_json::json!(options.raster_threads);
+    summary["paced"] = serde_json::json!(options.paced);
+    summary["keyboard"] = serde_json::json!(options.keyboard);
+    summary["tankracer"] = serde_json::json!(options.tankracer);
+    summary["input"] = serde_json::json!(match (options.keyboard, options.xinput_slot.is_some()) {
+        (true, true) => "keyboard-and-xinput",
+        (true, false) => "keyboard",
+        (false, true) => "xinput",
+        (false, false) => "none",
+    });
+    if let CpuBackend::Instruction(sim) = &system {
+        if let Some(stats) = sim.gpu_parallel_stats() {
+            summary["gpu_parallel"] = serde_json::json!({
+                "submissions": stats.submissions,
+                "completed": stats.completed,
+                "snapshot_ns": stats.snapshot_ns,
+                "preflight_ns": stats.preflight_ns,
+                "execute_ns": stats.execute_ns,
+                "wait_ns": stats.wait_ns,
+                "merge_ns": stats.merge_ns,
+                "merged_words": stats.merged_words,
+                "busy_polls": stats.busy_polls,
+                "guard_waits": stats.guard_waits,
+                "raster_batches": stats.raster_batches,
+            });
+        }
+    }
     std::fs::write(summary_path, serde_json::to_vec_pretty(&summary).unwrap())
         .map_err(|e| e.to_string())?;
     if let Some(error) = system.gpu_error() {

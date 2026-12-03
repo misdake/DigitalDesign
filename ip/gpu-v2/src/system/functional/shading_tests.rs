@@ -36,6 +36,7 @@ fn final_alpha_gates_only_depth_and_preserves_blended_color() {
             let mut memory = super::super::Memory {
                 words: &mut words,
                 access: None,
+                writes: None,
                 effects: Default::default(),
             };
             let result = rop(&mut memory, [0, 0], 50, [255, 0, 0, alpha], &state).unwrap();
@@ -86,6 +87,7 @@ fn atlas_grid_clamps_each_mip_and_never_samples_a_neighboring_cell() {
             let memory = super::super::Memory {
                 words: &mut words,
                 access: None,
+                writes: None,
                 effects: Default::default(),
             };
             for cell in 0..(1 << grid) {
@@ -128,6 +130,7 @@ fn uv_probe_observes_before_clamp_and_only_nonzero_weight_taps() {
     let memory = super::super::Memory {
         words: &mut data,
         access: None,
+        writes: None,
         effects: Default::default(),
     };
     let texture = Texture::decode((1 << 16) | (1 << 21) | (1 << 25)).unwrap();
@@ -161,6 +164,7 @@ fn sample_alpha(alphas: [u16; 3], filter: u8, lod: u8, uv: [i128; 2]) -> u8 {
     let memory = super::super::Memory {
         words: &mut words,
         access: None,
+        writes: None,
         effects: Default::default(),
     };
     let texture =

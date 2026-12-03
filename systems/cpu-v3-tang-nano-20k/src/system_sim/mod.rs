@@ -70,7 +70,7 @@ impl CpuV3SystemSim {
         let mut cpu = self.cpu.fork_without_devices();
         cpu.attach_device(SYSTEM_CONTROL_DEVICE, Box::new(control.clone()));
         cpu.attach_device(DISPLAY_DEVICE, Box::new(self.display().clone()));
-        cpu.attach_device(GPU_DEVICE, Box::new(self.gpu().clone()));
+        Self::attach_gpu(&mut cpu, self.gpu().clone());
         cpu.attach_device(INPUT_DEVICE, Box::new(input.clone()));
         cpu.attach_device(7, Box::new(observation.clone()));
         Ok(Self {
@@ -123,12 +123,36 @@ impl CpuV3SystemSim {
     /// The default remains control-only for Prepared captures and protocol peers.
     pub fn with_functional_gpu(mut self) -> Self {
         assert!(!self.gpu().busy(), "cannot replace an active GPU executor");
-        self.cpu
-            .attach_device(GPU_DEVICE, Box::new(GpuDevice::functional()));
+        Self::attach_gpu(&mut self.cpu, GpuDevice::functional());
         self
     }
 
+    /// Select a host worker and capture the device input at each accepted START.
+    pub fn with_parallel_functional_gpu(mut self) -> Self {
+        assert!(!self.gpu().busy(), "cannot replace an active GPU executor");
+        Self::attach_gpu(&mut self.cpu, GpuDevice::functional_worker());
+        self
+    }
+
+    fn attach_gpu(cpu: &mut CpuV3Sim, gpu: GpuDevice) {
+        let envelope = gpu.worker_write_envelope();
+        cpu.attach_device(GPU_DEVICE, Box::new(gpu));
+        if let Some(envelope) = envelope {
+            cpu.set_memory_guard_device(GPU_DEVICE, Some(envelope));
+        }
+    }
+
+    pub fn gpu_parallel_stats(&self) -> Option<&crate::GpuWorkerStats> {
+        self.gpu().worker_stats()
+    }
+
+    /// Retire all device writes before a host checkpoint or unrestricted access.
+    pub fn sync_gpu(&mut self) {
+        self.cpu.fence_memory_guard();
+    }
+
     pub fn cpu_mut(&mut self) -> &mut CpuV3Sim {
+        self.sync_gpu();
         &mut self.cpu
     }
 
@@ -192,6 +216,10 @@ impl CpuV3SystemSim {
 
     /// Advances one display vblank and reports whether it published a swap.
     pub fn advance_vblank(&mut self) -> bool {
+        if let Some(base) = self.display().pending_framebuffer() {
+            self.cpu
+                .synchronize_memory_range(base as usize, crate::FRAMEBUFFER_SLOT_WORDS as usize);
+        }
         self.display().advance_frame()
     }
 
@@ -223,6 +251,21 @@ impl CpuV3SystemSim {
             })
     }
 
+    /// Read the front buffer after synchronizing any outstanding writes to its slot.
+    pub fn synchronize_active_framebuffer(&mut self) {
+        if self.display().front_valid() {
+            let base = self.display().active_base();
+            self.cpu
+                .synchronize_memory_range(base as usize, crate::FRAMEBUFFER_SLOT_WORDS as usize);
+        }
+    }
+
+    pub fn render_active_framebuffer_synced(&mut self) -> Vec<u32> {
+        self.synchronize_active_framebuffer();
+        self.render_active_framebuffer()
+    }
+
+    /// Snapshot of published display memory. Live scanout uses the synced entry.
     pub fn render_active_framebuffer(&self) -> Vec<u32> {
         if self.display().front_valid() {
             render_framebuffer_at(&self.cpu, self.display().active_base())
@@ -302,6 +345,70 @@ mod tests {
         assert_eq!(sim.display_state().active_base, FRAMEBUFFER_B_BASE_WORD);
         assert_eq!(sim.display_state().frame_index, 1);
         assert!(!sim.display_state().swap_pending);
+    }
+
+    #[test]
+    fn vblank_retires_only_writes_to_the_requested_color_slot() {
+        use gpu_v2::system::vliw_command::{self as abi, Command, DeviceSubmission};
+        let mut sim = CpuV3SystemSim::default().with_parallel_functional_gpu();
+        let destination = FRAMEBUFFER_B_BASE_WORD;
+        let cb = 0x4000;
+        let args = 0x5000;
+        let source = 0x6000;
+        let commands = [
+            Command::wait(false, true),
+            Command::FLUSH,
+            Command::dma_local(args, 264, 32).unwrap(),
+            Command::wait(true, false),
+            Command::memcpy(264).unwrap(),
+            Command::END,
+        ];
+        let submission = DeviceSubmission::new(cb, commands.len() as u32 * 4).unwrap();
+        let memory = sim.cpu_mut().physical_memory_mut();
+        for (index, bytes) in abi::memcpy_params(source, destination * 2, 512)
+            .unwrap()
+            .chunks_exact(2)
+            .enumerate()
+        {
+            memory[args as usize / 2 + index] = u16::from_le_bytes([bytes[0], bytes[1]]);
+        }
+        for (index, command) in commands.iter().enumerate() {
+            memory[cb as usize / 2 + index * 2] = command.0 as u16;
+            memory[cb as usize / 2 + index * 2 + 1] = (command.0 >> 16) as u16;
+        }
+        memory[source as usize / 2] = 0xf800;
+        let mut program = Vec::new();
+        for (device, channel, value) in [
+            (
+                GPU_DEVICE,
+                crate::GPU_COMMAND_COUNT,
+                submission.count_minus_one,
+            ),
+            (GPU_DEVICE, crate::GPU_COMMAND_START, submission.base_sector),
+            (DISPLAY_DEVICE, DISPLAY_FRAMEBUFFER_LOW, destination as u16),
+            (
+                DISPLAY_DEVICE,
+                DISPLAY_FRAMEBUFFER_HIGH,
+                (destination >> 16) as u16,
+            ),
+            (DISPLAY_DEVICE, DISPLAY_CONTROL, DISPLAY_NEXT_SWAP),
+        ] {
+            program.extend(crate::load_immediate16(1, value));
+            program.push(device_send(1, device, channel));
+        }
+        program.push(halt());
+        sim.cpu_mut().load_program(0, &program).unwrap();
+        assert!(matches!(sim.run(32), Ok(RunOutcome::Halted { .. })));
+        assert!(sim.gpu().busy());
+        assert!(sim
+            .render_active_framebuffer_synced()
+            .iter()
+            .all(|p| *p == 0));
+        assert!(sim.gpu().busy());
+        assert!(sim.advance_vblank());
+        assert!(!sim.gpu().busy());
+        assert_eq!(sim.render_active_framebuffer_synced()[0], 0xff0000);
+        assert_eq!(sim.gpu_parallel_stats().unwrap().merged_words, 256);
     }
 
     #[test]

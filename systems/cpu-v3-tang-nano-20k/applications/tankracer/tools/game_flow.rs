@@ -28,6 +28,7 @@ const PLAYER_BODY_MATRIX: usize = 18;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 mod ordinary_camera_check;
+mod ordinary_gpu_ab;
 
 fn sim_io(sim: &CpuV3SystemSim) -> &ObservationDevice {
     sim.cpu().device(OBSERVATION).unwrap()
@@ -401,6 +402,24 @@ impl PreparedProps {
 
 fn main() -> Result<()> {
     let args = std::env::args_os().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|arg| arg == "--ordinary-gpu-ab") {
+        if args.len() != 7 {
+            return Err(
+                "usage: tankracer-game-flow --ordinary-gpu-ab ARTIFACT PAD FRAMES RASTER-THREADS OUTPUT"
+                    .into(),
+            );
+        }
+        return ordinary_gpu_ab::run(
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+            args[4].to_str().ok_or("invalid frame count")?.parse()?,
+            args[5]
+                .to_str()
+                .ok_or("invalid raster thread count")?
+                .parse()?,
+            Path::new(&args[6]),
+        );
+    }
     if args.get(1).is_some_and(|arg| arg == "--ordinary-camera") {
         if args.len() != 4 {
             return Err("usage: tankracer-game-flow --ordinary-camera ARTIFACT OUTPUT".into());

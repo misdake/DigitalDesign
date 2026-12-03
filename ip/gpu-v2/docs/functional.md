@@ -17,6 +17,8 @@ The core exposes these synchronous calls:
 Executor::execute(&mut [u16], DeviceSubmission) -> Result<Report, ExecutionError>
 Executor::execute_captured(&mut [u16], &mut [u8], DeviceSubmission)
     -> Result<Report, ExecutionError>
+Executor::execute_tracking_writes(&mut [u16], DeviceSubmission, &mut WriteSet)
+    -> Result<Report, ExecutionError>
 ```
 
 The caller owns physical halfword memory; GPU byte addresses are bounded to
@@ -29,7 +31,23 @@ Captured mode takes one access byte per physical byte: bit0 means known, bit1
 means writable. Reads of unknown bytes and writes outside declared ranges fail;
 successful writes make bytes known for following commands. UI grid reads check
 only the addressed byte; atlas and texture validity checks cover actual reads,
-so a capture need not invent a whole atlas. Both modes use one execution body.
+so a capture need not invent a whole atlas. All three calls use one execution
+body.
+
+Tracked execution records every physical halfword written by CLEAR, DRAW,
+UI_GRID and MEMCPY, including stores whose value already matched the preimage.
+It retains writes that succeeded before an error. With functional batching,
+private tile stores contribute to the shared write set only when the batch
+commits. The caller can run on a copy of physical memory and use
+`WriteSet::merge` to apply those writes to shared memory before signaling
+completion.
+
+`PotentialWrites::for_submission` is a separate preflight on the START image.
+It follows the same submission table, DMA_LOCAL, SET_TARGET and MEMCPY
+encodings and collects physical word ranges for possible outputs. The guard
+covers the full memory extent when a GPU output can change a future instruction
+or an output descriptor before it is loaded. Preflight ranges are for ordering
+CPU accesses, while the tracked write set is for merging results.
 
 Both `Report` and `ExecutionError` carry `Effects`:
 
@@ -58,8 +76,8 @@ flowchart LR
   M --> V[Display / final-result viewer]
 ```
 
-Arrows are synchronous calls, writes and returns. Device completion follows the
-actual memory writes. The independent dump adapter constructs no CPU/device;
+The diagram shows the synchronous path. Device completion follows the actual
+memory writes in both that path and the 20K worker adapter. The independent dump adapter constructs no CPU/device;
 the CPU adapter imports no profiling UI.
 
 The CLI adapter exports the same completion target/write envelope beside its

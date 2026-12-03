@@ -3,7 +3,9 @@ use crate::{input_device::ControllerSnapshot, system_sim::CpuV3SystemSim};
 use std::time::{Duration, Instant};
 
 mod xinput;
-pub use xinput::{map_xinput, XInputError, XInputSample, XInputSource};
+pub use xinput::{
+    map_xinput, TankRacerXInput, XInputError, XInputProfile, XInputSample, XInputSource,
+};
 
 pub trait ControllerSource {
     fn poll(&mut self) -> Option<ControllerSnapshot>;

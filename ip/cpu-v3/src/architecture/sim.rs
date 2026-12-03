@@ -13,7 +13,9 @@ use super::{
     FpuOpcode, FpuScalarSubop, FpuSinCosMode, FpuVectorLength, FpuVectorSubop, PhysicalWordAddress,
     FPU_REGISTER_COUNT,
 };
+use std::cell::Cell;
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 /// Fitted 8-MiB SDRAM on the initial Tang Nano 20K target.
 pub const DEFAULT_PHYSICAL_MEMORY_WORDS: usize = 1 << 22;
@@ -61,6 +63,18 @@ struct Prefix {
 pub trait Device {
     fn read(&mut self, memory: &mut [Word], channel: u8) -> Word;
     fn write(&mut self, memory: &mut [Word], channel: u8, value: Word);
+    /// Sample a channel while the CPU is explicitly held on its expected value.
+    fn read_for_watch(&mut self, memory: &mut [Word], channel: u8, _expected: Word) -> Word {
+        self.read(memory, channel)
+    }
+    /// Whether a device operation can touch physical memory. Devices with
+    /// register-only channels can opt out of synchronization for those channels.
+    fn accesses_physical_memory(&self, _channel: u8, _write: bool) -> bool {
+        true
+    }
+    /// An attached memory guard synchronizes its asynchronous writes before
+    /// the CPU or a different device touches the same physical memory.
+    fn before_cpu_memory_access(&mut self, _memory: &mut [Word], _access: CpuMemoryAccess) {}
     /// Downcast support for test assertions on attached models.
     fn as_any(&self) -> &dyn std::any::Any;
     /// Optional CPU-local hold driven by a device-channel value watch.
@@ -79,12 +93,44 @@ pub struct DeviceWrite {
     pub value: Word,
 }
 
+/// A physical memory access about to occur in the architectural simulator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuMemoryAccess {
+    /// A contiguous range of physical words, already translated by the CPU.
+    Words {
+        start: PhysicalWordAddress,
+        words: usize,
+    },
+    /// A device operation whose physical memory range is not known to the CPU.
+    Device(DeviceMemoryAccess),
+    /// An explicit drain of the guard, including work without memory writes.
+    Fence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMemoryAccess {
+    pub device: u8,
+    pub channel: u8,
+    pub write: bool,
+}
+
+/// Producer-owned, half-open envelope of pending writes in physical words.
+/// The guard publishes it before guest execution resumes. An empty cell means
+/// there are no pending writes.
+pub type CpuMemoryWriteEnvelope = Rc<Cell<Option<(usize, usize)>>>;
+
+struct MemoryGuard {
+    device: u8,
+    write_envelope: Option<CpuMemoryWriteEnvelope>,
+}
+
 pub struct CpuV3Sim {
     registers: [Word; 16],
     fpu_registers: [i32; FPU_REGISTER_COUNT],
     fpu_accumulator: i64,
     memory: Box<[Word]>,
     devices: [Option<Box<dyn Device>>; 8],
+    memory_guard: Option<MemoryGuard>,
     /// Optional BSRAM boot-window image: instruction fetches from the lowest
     /// physical words read this image instead of main memory, matching the
     /// hardware split between the boot BSRAM (instruction side) and SDRAM
@@ -120,6 +166,7 @@ impl CpuV3Sim {
             fpu_accumulator: self.fpu_accumulator,
             memory: self.memory.clone(),
             devices: std::array::from_fn(|_| None),
+            memory_guard: None,
             boot_window: self.boot_window.clone(),
             pc: self.pc,
             code_segment: self.code_segment,
@@ -155,6 +202,7 @@ impl CpuV3Sim {
             fpu_accumulator: 0,
             memory: vec![0; words].into_boxed_slice(),
             devices: std::array::from_fn(|_| None),
+            memory_guard: None,
             boot_window: None,
             pc: 0,
             code_segment: 0,
@@ -237,11 +285,13 @@ impl CpuV3Sim {
     }
 
     /// Borrowed physical storage for shared renderers and observation tools.
+    /// The host must drain asynchronous writers before observing their output.
     pub fn physical_memory_slice(&self) -> &[Word] {
         &self.memory
     }
 
     /// Mutable view of the physical memory, for DMA-style host models.
+    /// The host coordinates any asynchronous writers before using this view.
     pub fn physical_memory_mut(&mut self) -> &mut [Word] {
         &mut self.memory
     }
@@ -249,10 +299,53 @@ impl CpuV3Sim {
     /// Attaches a device to one of the eight architectural DEV slots.
     pub fn attach_device(&mut self, device: u8, handler: Box<dyn Device>) {
         assert!(device < 8, "CpuV3 device index {device} exceeds 3 bits");
+        self.detach_memory_guard(device);
         self.devices[usize::from(device)] = Some(handler);
     }
 
+    /// Route guest physical-memory accesses through this device's guard. The
+    /// device remains responsible for its own memory accesses and status reads.
+    /// An optional write envelope filters unrelated accesses before dispatch.
+    pub fn set_memory_guard_device(
+        &mut self,
+        device: u8,
+        write_envelope: Option<CpuMemoryWriteEnvelope>,
+    ) {
+        assert!(device < 8, "CpuV3 device index {device} exceeds 3 bits");
+        self.memory_guard = Some(MemoryGuard {
+            device,
+            write_envelope,
+        });
+    }
+
+    /// Drain all outstanding guard work before a host ordering boundary.
+    pub fn fence_memory_guard(&mut self) {
+        if let Some(guard) = &self.memory_guard {
+            self.guard_memory_access(guard.device, CpuMemoryAccess::Fence);
+        }
+    }
+
+    /// Synchronize a host view of physical words before observing their data.
+    pub fn synchronize_memory_range(&mut self, start: usize, words: usize) {
+        let words = words.min(self.memory.len().saturating_sub(start));
+        if words != 0 {
+            self.guard_memory_words(PhysicalWordAddress::new(start as u32), words);
+        }
+    }
+
+    fn detach_memory_guard(&mut self, device: u8) {
+        if self
+            .memory_guard
+            .as_ref()
+            .is_some_and(|guard| guard.device == device)
+        {
+            self.fence_memory_guard();
+            self.memory_guard = None;
+        }
+    }
+
     pub fn take_device(&mut self, device: u8) -> Option<Box<dyn Device>> {
+        self.detach_memory_guard(device);
         self.devices.get_mut(usize::from(device))?.take()
     }
 
@@ -270,14 +363,17 @@ impl CpuV3Sim {
             .downcast_ref()
     }
 
-    /// Performs one device read without retiring a CPU instruction so an
-    /// autonomous target can advance while a watch holds the CPU.
-    fn cycle_device_read(&mut self, device: u8, channel: u8) -> Word {
+    /// Shared read path for DEVRECV and non-retiring device-watch polls.
+    fn cycle_device_read(&mut self, device: u8, channel: u8, expected: Option<Word>) -> Word {
+        self.guard_device_memory_access(device, channel, false);
         let (devices, memory) = (&mut self.devices, &mut self.memory);
         devices
             .get_mut(usize::from(device))
             .and_then(Option::as_mut)
-            .map_or(0, |handler| handler.read(memory, channel))
+            .map_or(0, |handler| match expected {
+                Some(expected) => handler.read_for_watch(memory, channel, expected),
+                None => handler.read(memory, channel),
+            })
     }
 
     /// Installs the BSRAM boot-window image (see the `boot_window` field).
@@ -343,7 +439,7 @@ impl CpuV3Sim {
             }));
         }
 
-        if let Some((owner, device, channel)) =
+        if let Some((owner, device, channel, expected)) =
             self.devices
                 .iter()
                 .enumerate()
@@ -351,10 +447,10 @@ impl CpuV3Sim {
                     handler
                         .as_ref()
                         .and_then(|handler| handler.cpu_hold_watch())
-                        .map(|(device, channel, _)| (owner, device, channel))
+                        .map(|(device, channel, expected)| (owner, device, channel, expected))
                 })
         {
-            let value = self.cycle_device_read(device, channel);
+            let value = self.cycle_device_read(device, channel, Some(expected));
             if let Some(handler) = self.devices[owner].as_mut() {
                 handler.observe_cpu_hold(value);
             }
@@ -683,18 +779,17 @@ impl CpuV3Sim {
     }
 
     fn execute_device(&mut self, instruction: Word) -> ExecuteResult {
-        let device = usize::from(field(instruction, 8) & 7);
+        let device = field(instruction, 8) & 7;
         let channel = field(instruction, 4);
         let register = usize::from(field(instruction, 0));
         if instruction & 0x800 != 0 {
             let value = self.registers[register];
-            if let Some(handler) = self.devices[device].as_mut() {
+            self.guard_device_memory_access(device, channel, true);
+            if let Some(handler) = self.devices[usize::from(device)].as_mut() {
                 handler.write(&mut self.memory, channel, value);
             }
         } else {
-            self.registers[register] = self.devices[device]
-                .as_mut()
-                .map_or(0, |handler| handler.read(&mut self.memory, channel));
+            self.registers[register] = self.cycle_device_read(device, channel, None);
         }
         Ok(StepOutcome::Running)
     }
@@ -972,6 +1067,8 @@ impl CpuV3Sim {
                         address: destination,
                     });
                 }
+                self.guard_memory_words(source, 16);
+                self.guard_memory_words(destination, 16);
                 let mut line = [0; 16];
                 line.copy_from_slice(&self.memory[source_start..source_end]);
                 self.memory[destination_start..destination_end].copy_from_slice(&line);
@@ -1067,11 +1164,13 @@ impl CpuV3Sim {
         self.write_physical(address, value)
     }
 
-    fn read_physical(&self, address: PhysicalWordAddress) -> Result<Word, FaultKind> {
-        self.memory
-            .get(address.get() as usize)
-            .copied()
-            .ok_or(FaultKind::PhysicalAddressOutOfRange { address })
+    fn read_physical(&mut self, address: PhysicalWordAddress) -> Result<Word, FaultKind> {
+        let index = address.get() as usize;
+        if index >= self.memory.len() {
+            return Err(FaultKind::PhysicalAddressOutOfRange { address });
+        }
+        self.guard_memory_words(address, 1);
+        Ok(self.memory[index])
     }
 
     fn write_physical(
@@ -1079,12 +1178,65 @@ impl CpuV3Sim {
         address: PhysicalWordAddress,
         value: Word,
     ) -> Result<(), FaultKind> {
-        let word = self
-            .memory
-            .get_mut(address.get() as usize)
-            .ok_or(FaultKind::PhysicalAddressOutOfRange { address })?;
-        *word = value;
+        let index = address.get() as usize;
+        if index >= self.memory.len() {
+            return Err(FaultKind::PhysicalAddressOutOfRange { address });
+        }
+        self.guard_memory_words(address, 1);
+        self.memory[index] = value;
         Ok(())
+    }
+
+    #[inline]
+    fn guard_memory_words(&mut self, start: PhysicalWordAddress, words: usize) {
+        let Some(guard) = &self.memory_guard else {
+            return;
+        };
+        if let Some(envelope) = &guard.write_envelope {
+            let Some((output_start, output_end)) = envelope.get() else {
+                return;
+            };
+            let access_start = start.get() as usize;
+            if access_start >= output_end || output_start >= access_start + words {
+                return;
+            }
+        }
+        self.guard_memory_access(guard.device, CpuMemoryAccess::Words { start, words });
+    }
+
+    fn guard_device_memory_access(&mut self, device: u8, channel: u8, write: bool) {
+        let Some(guard) = &self.memory_guard else {
+            return;
+        };
+        if device == guard.device
+            || guard
+                .write_envelope
+                .as_ref()
+                .is_some_and(|range| range.get().is_none())
+        {
+            return;
+        }
+        let accesses_memory = self
+            .devices
+            .get(usize::from(device))
+            .and_then(Option::as_ref)
+            .is_some_and(|handler| handler.accesses_physical_memory(channel, write));
+        if accesses_memory {
+            self.guard_memory_access(
+                guard.device,
+                CpuMemoryAccess::Device(DeviceMemoryAccess {
+                    device,
+                    channel,
+                    write,
+                }),
+            );
+        }
+    }
+
+    fn guard_memory_access(&mut self, device: u8, access: CpuMemoryAccess) {
+        if let Some(handler) = self.devices[usize::from(device)].as_mut() {
+            handler.before_cpu_memory_access(&mut self.memory, access);
+        }
     }
 }
 

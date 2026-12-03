@@ -1,7 +1,7 @@
 //! Bounded real-RCC reads and injected host events; no controller or RTL needed.
 use cpu_v3::{rcc_backend, Device, RunOutcome, StepOutcome};
 use cpu_v3_tang_nano_20k::{
-    host_io::{map_xinput, ControllerSource, HostIo, XInputSample, XInputSource},
+    host_io::{map_xinput, ControllerSource, HostIo, TankRacerXInput, XInputSample, XInputSource},
     input_device::{ControllerSnapshot, InputMode, InputSnapshotDevice},
     system_sim::CpuV3SystemSim,
 };
@@ -153,6 +153,62 @@ fn xinput_buttons_axes_and_independent_trigger_boundaries_match_the_abi() {
     assert!(XInputSource::new(4).is_err());
     #[cfg(not(windows))]
     assert!(XInputSource::new(0).is_err());
+}
+
+#[test]
+fn tankracer_xinput_maps_action_buttons_and_releases_rear_view() {
+    let mut profile = TankRacerXInput::default();
+    for (button, expected) in [
+        (0x0010, 3),  // Menu
+        (0x0020, 0),  // View
+        (0x8000, 9),  // Y
+        (0x1000, 13), // A
+        (0x2000, 13), // B
+        (0x0200, 13), // RB
+        (0x0100, 15), // LB
+        (0x4000, 15), // X
+    ] {
+        let snapshot = profile.map(XInputSample {
+            buttons: button,
+            ..XInputSample::default()
+        });
+        assert_eq!(snapshot.mode, InputMode::Digital);
+        assert_eq!(snapshot.buttons_active_low, !(1 << expected));
+        assert_eq!(snapshot.left, [128; 2]);
+        assert_eq!(snapshot.right, [128; 2]);
+        assert_eq!(
+            profile.map(XInputSample::default()).buttons_active_low,
+            u16::MAX
+        );
+    }
+}
+
+#[test]
+fn tankracer_xinput_has_independent_trigger_and_stick_hysteresis() {
+    let mut profile = TankRacerXInput::default();
+    for (right_trigger, left_trigger, left, right, held) in [
+        (31, 31, -8_999, 8_999, 0),
+        (32, 0, -9_000, 9_000, (1 << 14) | (1 << 7) | (1 << 11)),
+        (
+            24,
+            32,
+            -6_000,
+            6_000,
+            (1 << 14) | (1 << 6) | (1 << 7) | (1 << 11),
+        ),
+        (23, 24, 8_999, -8_999, 1 << 6),
+        (0, 23, i16::MAX, i16::MIN, (1 << 5) | (1 << 10)),
+        (0, 0, 5_999, -5_999, 0),
+    ] {
+        let snapshot = profile.map(XInputSample {
+            left_trigger,
+            right_trigger,
+            left: [left, i16::MAX],
+            right: [right, i16::MIN],
+            ..XInputSample::default()
+        });
+        assert_eq!(snapshot.buttons_active_low, !held);
+    }
 }
 
 struct FakeInput(Rc<Cell<usize>>);

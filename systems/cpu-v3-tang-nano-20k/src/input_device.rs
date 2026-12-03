@@ -62,6 +62,10 @@ impl InputSnapshotDevice {
 }
 
 impl Device for InputSnapshotDevice {
+    fn accesses_physical_memory(&self, _channel: u8, _write: bool) -> bool {
+        false
+    }
+
     fn read(&mut self, _memory: &mut [Word], channel: u8) -> Word {
         let state = self.state.get();
         match channel {

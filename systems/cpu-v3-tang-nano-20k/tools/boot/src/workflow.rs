@@ -163,6 +163,11 @@ pub struct Preview {
     pub presents: Option<usize>,
     pub seconds: u64,
     pub xinput: Option<u32>,
+    pub paced: bool,
+    pub keyboard: bool,
+    pub tankracer: bool,
+    pub parallel_gpu: bool,
+    pub raster_threads: Option<usize>,
 }
 pub fn preview(snapshot: &Path, output: &Path, options: &Preview) -> Result<(), String> {
     let logs = output.join("logs");
@@ -228,16 +233,36 @@ pub fn preview(snapshot: &Path, output: &Path, options: &Preview) -> Result<(), 
     if options.window || options.xinput.is_some() {
         command.arg("--realtime");
     }
+    if options.paced {
+        command
+            .arg("--paced")
+            .arg("--wall-seconds")
+            .arg(options.seconds.to_string());
+    }
+    if options.keyboard {
+        command.arg("--keyboard");
+    }
+    if options.tankracer {
+        command.arg("--tankracer");
+    }
+    if options.parallel_gpu {
+        command.args(["--gpu-mode", "parallel"]);
+    }
+    if let Some(threads) = options.raster_threads {
+        command.arg("--raster-threads").arg(threads.to_string());
+    }
     if let Some(slot) = options.xinput {
         command.arg("--xinput-slot").arg(slot.to_string());
     }
-    let result = process::logged(&mut command, &logs, "run", options.seconds)?;
+    let deadline = options.seconds + if options.paced { 5 } else { 0 };
+    let result = process::logged(&mut command, &logs, "run", deadline)?;
     let receipt = serde_json::json!({"schema":"digitaldesign.application-run","version":1,
         "artifact_id":verified["artifact_id"],"snapshot":snapshot,"success":result.success,"timed_out":result.timed_out,"exit_code":result.code,
         "runner":executable,"runner_identity":runner_identity,
         "package_identity":std::fs::metadata(output.join("output/application.cb06")).ok().map(|_|identity(&output.join("output/application.cb06"))).transpose()?,
         "diagnostic_reader_identity":identity(&system_root()?.join("tools/application_artifact.py"))?,
-        "fault_decoder_identity":identity(&system_root()?.join("tools/gpu_fault.py"))?,"samples":options.samples,"max_cpu_steps":options.steps,"presents":options.presents,"window":options.window,"realtime":options.window || options.xinput.is_some(),"xinput_slot":options.xinput,
+        "fault_decoder_identity":identity(&system_root()?.join("tools/gpu_fault.py"))?,"samples":options.samples,"max_cpu_steps":options.steps,"presents":options.presents,"window":options.window,"realtime":options.paced || options.window || options.xinput.is_some(),"xinput_slot":options.xinput,
+        "paced":options.paced,"keyboard":options.keyboard,"tankracer":options.tankracer,"gpu_mode":if options.parallel_gpu {"parallel"} else {"serial"},"raster_threads":options.raster_threads,
         "summary":"output/summary-instruction.json","diagnostic":"output/diagnostic.json","logs":"logs"});
     write_receipt(output, receipt)?;
     if !result.success {

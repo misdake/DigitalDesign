@@ -43,6 +43,73 @@ pub fn map_xinput(sample: XInputSample) -> ControllerSnapshot {
     }
 }
 
+/// The ordinary racing game consumes digital buttons with its own input ramp.
+#[derive(Default)]
+pub struct TankRacerXInput {
+    held: u16,
+}
+
+impl TankRacerXInput {
+    pub fn map(&mut self, sample: XInputSample) -> ControllerSnapshot {
+        let mut held = 0;
+        for (source, destination) in [
+            (0x0020, 0),                    // Back -> Select
+            (0x0010, 3),                    // Start
+            (0x8000, 9),                    // Y -> R2 (rear view)
+            (0x1000 | 0x2000 | 0x0200, 13), // A, B, RB -> Circle (fire)
+            (0x0100 | 0x4000, 15),          // LB, X -> Square (handbrake)
+        ] {
+            if sample.buttons & source != 0 {
+                held |= 1 << destination;
+            }
+        }
+        for (value, destination) in [
+            (i32::from(sample.right_trigger), 14), // Cross (throttle)
+            (i32::from(sample.left_trigger), 6),   // Down (brake and reverse)
+        ] {
+            held |= self.hysteresis(value, destination, 32, 24);
+        }
+        let left = i32::from(sample.left[0]);
+        let right = i32::from(sample.right[0]);
+        for (value, destination) in [
+            (-left, 7),   // Left (steer)
+            (left, 5),    // Right (steer)
+            (-right, 10), // L1 (turret)
+            (right, 11),  // R1 (turret)
+        ] {
+            held |= self.hysteresis(value, destination, 9_000, 6_000);
+        }
+        self.held = held;
+        ControllerSnapshot {
+            mode: InputMode::Digital,
+            buttons_active_low: !held,
+            left: [128; 2],
+            right: [128; 2],
+        }
+    }
+
+    fn hysteresis(&self, value: i32, bit: u16, engage: i32, release: i32) -> u16 {
+        let mask = 1 << bit;
+        let threshold = if self.held & mask == 0 {
+            engage
+        } else {
+            release
+        };
+        if value >= threshold {
+            mask
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum XInputProfile {
+    #[default]
+    Standard,
+    TankRacer,
+}
+
 fn ds2_axes([x, y]: [i16; 2]) -> [u8; 2] {
     let (x, y) = (f64::from(x), f64::from(y));
     let travel = x.abs().max(y.abs());
@@ -80,19 +147,29 @@ impl std::error::Error for XInputError {}
 pub struct XInputSource {
     #[cfg(windows)]
     slot: u32,
+    #[cfg(windows)]
+    tankracer: Option<TankRacerXInput>,
 }
 
 impl XInputSource {
     pub fn new(slot: u32) -> Result<Self, XInputError> {
+        Self::with_profile(slot, XInputProfile::Standard)
+    }
+
+    pub fn with_profile(slot: u32, profile: XInputProfile) -> Result<Self, XInputError> {
         if slot > 3 {
             return Err(XInputError::InvalidSlot);
         }
         #[cfg(windows)]
         {
-            Ok(Self { slot })
+            Ok(Self {
+                slot,
+                tankracer: (profile == XInputProfile::TankRacer).then(TankRacerXInput::default),
+            })
         }
         #[cfg(not(windows))]
         {
+            let _ = profile;
             Err(XInputError::UnsupportedPlatform)
         }
     }
@@ -107,16 +184,23 @@ impl ControllerSource for XInputSource {
             let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
             // The initialized output lives through the synchronous official call.
             if unsafe { XInputGetState(self.slot, &mut state) } != 0 {
+                if let Some(profile) = self.tankracer.as_mut() {
+                    *profile = TankRacerXInput::default();
+                }
                 return None;
             }
             let g = state.Gamepad;
-            Some(map_xinput(XInputSample {
+            let sample = XInputSample {
                 buttons: g.wButtons,
                 left_trigger: g.bLeftTrigger,
                 right_trigger: g.bRightTrigger,
                 left: [g.sThumbLX, g.sThumbLY],
                 right: [g.sThumbRX, g.sThumbRY],
-            }))
+            };
+            Some(match self.tankracer.as_mut() {
+                Some(profile) => profile.map(sample),
+                None => map_xinput(sample),
+            })
         }
         #[cfg(not(windows))]
         {

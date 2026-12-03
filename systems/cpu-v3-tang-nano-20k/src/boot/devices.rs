@@ -59,6 +59,10 @@ impl SystemControlDevice {
 }
 
 impl Device for SystemControlDevice {
+    fn accesses_physical_memory(&self, _channel: u8, _write: bool) -> bool {
+        false
+    }
+
     fn read(&mut self, _memory: &mut [Word], channel: u8) -> Word {
         if channel == SYSCTL_MILLISECONDS {
             self.milliseconds.get()
