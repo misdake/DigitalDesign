@@ -102,7 +102,16 @@ quad_rgb,draw_unlit,1'b0}
 quad_rgb,draw_unlit,draw_bank}
 `endif
 ;
- wire[18:0]issue_meta,light_meta,publish_meta;
+`ifdef GPU_V2_COMMAND_PORTS
+ // The command parent reads only the issue bypass nibble.
+ wire[2:0]issue_meta;
+`else
+ wire[18:0]issue_meta;
+`endif
+ wire[18:0]light_meta;
+`ifndef GPU_V2_COMMAND_PORTS
+ wire[18:0]publish_meta;
+`endif
 `ifdef GPU_V2_COMMAND_PORTS
  gpu_v2_vliw_pool_meta #(.WIDTH(24)) ci(clk,reset,allocate,allocated[4:0],quad_color[23:0],descriptor_issue_slot,issue_color);
 `endif
@@ -118,28 +127,50 @@ wire[2:0]sample_meta;
  assign prefetch_tile=header_tile;
  assign descriptor_head_tile={head_meta[18:15],head_meta[11:7]};
  assign descriptor_next_tile={next_meta[18:15],next_meta[11:7]};
- wire[3:0]issue_mask,head_mask,next_mask,light_mask,sample_mask,publish_mask;
+ wire[3:0]issue_mask,head_mask,next_mask,light_mask,sample_mask;
+`ifndef GPU_V2_COMMAND_PORTS
+ wire[3:0]publish_mask;
+`endif
  wire[7:0]sample_lod;
  // Every physical read view is paid, including independent publish/empty heads.
+ // The command parent consumes only the issue bypass nibble and the head/next
+ // coordinate fields, so those views keep no payload bit nobody reads.
+`ifdef GPU_V2_COMMAND_PORTS
+ gpu_v2_vliw_pool_meta #(.WIDTH(3)) mi(clk,reset,allocate,allocated[4:0],header_write[2:0],descriptor_issue_slot,issue_meta);
+ gpu_v2_vliw_pool_meta #(.WIDTH(19),.LOW(4)) mh(clk,reset,allocate,allocated[4:0],header_write,retired[4:0],head_meta);
+ gpu_v2_vliw_pool_meta #(.WIDTH(19),.LOW(4)) mn(clk,reset,allocate,allocated[4:0],header_write,next_slot,next_meta);
+`else
  gpu_v2_vliw_pool_meta #(.WIDTH(19)) mi(clk,reset,allocate,allocated[4:0],header_write,descriptor_issue_slot,issue_meta);
  gpu_v2_vliw_pool_meta #(.WIDTH(19)) mh(clk,reset,allocate,allocated[4:0],header_write,retired[4:0],head_meta);
  gpu_v2_vliw_pool_meta #(.WIDTH(19)) mn(clk,reset,allocate,allocated[4:0],header_write,next_slot,next_meta);
+`endif
  gpu_v2_vliw_pool_meta #(.WIDTH(19)) ml(clk,reset,allocate,allocated[4:0],header_write,light_cursor[4:0],light_meta);
  gpu_v2_vliw_pool_meta #(.WIDTH(3)) ms(clk,reset,allocate,allocated[4:0],header_write[2:0],sample_cursor[4:0],sample_meta);
- gpu_v2_vliw_pool_meta #(.WIDTH(19)) mp(clk,reset,allocate,allocated[4:0],header_write,publish_ptr[4:0],publish_meta); // gowin-lint: allow NL0002 -- Publication payload is optional and unused by the command parent.
+`ifndef GPU_V2_COMMAND_PORTS
+ gpu_v2_vliw_pool_meta #(.WIDTH(19)) mp(clk,reset,allocate,allocated[4:0],header_write,publish_ptr[4:0],publish_meta);
+`endif
  gpu_v2_vliw_pool_meta #(.WIDTH(4)) fi(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,descriptor_issue_slot,issue_mask);
  gpu_v2_vliw_pool_meta #(.WIDTH(4)) fh(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,retired[4:0],head_mask);
  gpu_v2_vliw_pool_meta #(.WIDTH(4)) fn(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,next_slot,next_mask);
  gpu_v2_vliw_pool_meta #(.WIDTH(4)) fl(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,light_cursor[4:0],light_mask);
  gpu_v2_vliw_pool_meta #(.WIDTH(4)) fs(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,sample_cursor[4:0],sample_mask);
- gpu_v2_vliw_pool_meta #(.WIDTH(4)) fp(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,publish_ptr[4:0],publish_mask); // gowin-lint: allow NL0002 -- Publication payload is optional and unused by the command parent.
+`ifndef GPU_V2_COMMAND_PORTS
+ gpu_v2_vliw_pool_meta #(.WIDTH(4)) fp(clk,reset,mask_write,attr_pixel[6:2],next_depth_mask,publish_ptr[4:0],publish_mask);
+`endif
  gpu_v2_vliw_pool_meta #(.WIDTH(8)) ls(clk,reset,uv_lod_event,complete_tail[4:0],lod_value,sample_cursor[4:0],sample_lod);
  // Publication and the two parent descriptor views never arbitrate a read port.
  assign published_slot=publish_ptr[4:0];
  wire complete_head=publish_ptr!=complete_tail;
  assign published=backend_ce&&publish_ready&&complete_head&&!reset&&!fault;
+`ifdef GPU_V2_COMMAND_PORTS
+ // The command backend never observes the publication payload.
+ assign published_begin=23'd0;
+ assign descriptor_issue={16'd0,issue_meta,issue_mask};
+`else
  assign published_begin={publish_meta,publish_mask};
- assign descriptor_issue={issue_meta,issue_mask};assign descriptor_head={head_meta,head_mask};assign descriptor_next={next_meta,next_mask};
+ assign descriptor_issue={issue_meta,issue_mask};
+`endif
+ assign descriptor_head={head_meta,head_mask};assign descriptor_next={next_meta,next_mask};
  assign retire_slot=retired[4:0];
  assign empty_head=publish_ptr!=retired&&head_mask==0&&!reset;
  assign empty_skip_ready=empty_head&&light_cursor!=retired&&sample_cursor!=retired&&!fault;
@@ -440,18 +471,22 @@ wire[35:0]raw;assign q=raw[15:0];
 endmodule
 
 // One asynchronous reader per explicit instance; 32 rows cost two16-row halves.
-module gpu_v2_vliw_pool_meta #(parameter WIDTH=4)(input clk,reset,we,input[4:0]wa,
+// LOW names payload bits no consumer of this view reads: they own no storage and
+// read back as zero instead of leaving a swept lane behind.
+module gpu_v2_vliw_pool_meta #(parameter WIDTH=4,parameter LOW=0)(input clk,reset,we,input[4:0]wa,
  input[WIDTH-1:0]wd,input[4:0]ra,output[WIDTH-1:0]q);
 `ifdef GPU_VLIW_POOL_PORTABLE
- reg[WIDTH-1:0]memory[0:31];assign q=memory[ra];
+ reg[WIDTH-1:0]memory[0:31];assign q=(memory[ra]>>LOW)<<LOW;
  always @(posedge clk)if(we&&!reset)memory[wa]<=wd;
 `else
- localparam LANES=(WIDTH+3)/4;wire[LANES*4-1:0]padded={{(LANES*4-WIDTH){1'b0}},wd};
+ localparam ACTIVE=WIDTH-LOW;
+ localparam LANES=(ACTIVE+3)/4;wire[LANES*4-1:0]padded={{(LANES*4-ACTIVE){1'b0}},wd[WIDTH-1:LOW]};
  wire[LANES*4-1:0]lo,hi;genvar j;
  generate for(j=0;j<LANES;j=j+1)begin:lane
-  RAM16SDP4 a(.DO(lo[j*4+:4]),.DI(padded[j*4+:4]),.WAD(wa[3:0]),.RAD(ra[3:0]),.WRE(we&&!reset&&!wa[4]),.CLK(clk)); // gowin-lint: allow NL0001 instances=mi/lane[1:4].a,mh/lane[0].a,mn/lane[0].a,mp/lane[0:4].a,fp/lane[0].a -- This reader specialization does not consume these metadata nibbles.
-  RAM16SDP4 b(.DO(hi[j*4+:4]),.DI(padded[j*4+:4]),.WAD(wa[3:0]),.RAD(ra[3:0]),.WRE(we&&!reset&&wa[4]),.CLK(clk)); // gowin-lint: allow NL0001 instances=mi/lane[1:4].b,mh/lane[0].b,mn/lane[0].b,mp/lane[0:4].b,fp/lane[0].b -- This reader specialization does not consume these metadata nibbles.
+  RAM16SDP4 a(.DO(lo[j*4+:4]),.DI(padded[j*4+:4]),.WAD(wa[3:0]),.RAD(ra[3:0]),.WRE(we&&!reset&&!wa[4]),.CLK(clk));
+  RAM16SDP4 b(.DO(hi[j*4+:4]),.DI(padded[j*4+:4]),.WAD(wa[3:0]),.RAD(ra[3:0]),.WRE(we&&!reset&&wa[4]),.CLK(clk));
  end endgenerate
- wire[LANES*4-1:0]selected=ra[4]?hi:lo;assign q=selected[WIDTH-1:0];
+ wire[LANES*4-1:0]selected=ra[4]?hi:lo;
+ assign q=({WIDTH{1'b0}}|(selected[ACTIVE-1:0]<<LOW));
 `endif
 endmodule

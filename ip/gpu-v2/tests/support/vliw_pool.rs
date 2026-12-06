@@ -1,6 +1,16 @@
 use crate::{vertex_support::rtl::Pin, Edge};
 use gpu_v2::system::vliw_cycle::vertex::Bits;
 use std::fmt::Write as _;
+
+/// Bits outside `keep` are not stored by this composition: expect a known zero
+/// there and keep the model's known/unknown semantics for the stored bits.
+fn stored(b: Bits, keep: u64, width: u32) -> Bits {
+    let all = (1u64 << width) - 1;
+    Bits {
+        value: b.value & keep,
+        known: (b.known & keep) | (all & !keep),
+    }
+}
 pub fn fields(e: &Edge) -> Vec<Pin> {
     let i = e.i;
     let o = e.o;
@@ -100,10 +110,24 @@ pub fn fields(e: &Edge) -> Vec<Pin> {
         pin!(n, width, v, true);
     }
     for (n, width, v) in [
-        ("published_begin", 23, o.published_begin),
-        ("descriptor_issue", 23, o.descriptor_issue),
-        ("descriptor_head", 23, o.descriptor_head),
-        ("descriptor_next", 23, o.descriptor_next),
+        // The command composition keeps no publication payload and no unread
+        // descriptor nibbles; those fields read as a known zero.
+        ("published_begin", 23, stored(o.published_begin, 0, 23)),
+        (
+            "descriptor_issue",
+            23,
+            stored(o.descriptor_issue, 0x0000_007f, 23),
+        ),
+        (
+            "descriptor_head",
+            23,
+            stored(o.descriptor_head, 0x007f_ff0f, 23),
+        ),
+        (
+            "descriptor_next",
+            23,
+            stored(o.descriptor_next, 0x007f_ff0f, 23),
+        ),
         ("descriptor_head_tile", 9, o.descriptor_head_tile),
         ("descriptor_next_tile", 9, o.descriptor_next_tile),
         ("issue_color", 24, o.issue_color),
