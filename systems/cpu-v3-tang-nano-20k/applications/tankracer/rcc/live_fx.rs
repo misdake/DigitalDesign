@@ -882,8 +882,9 @@ fn track_spray(models: &mut Models, sprites: &Sprites, spray: Array<u16>, mut so
     // The hardware blend modes and RGB bytes come from the six 0x5321b0 style rows.
     let material: Buf<u16, 6> = Buf::new([FILTH, CRAP, FILTH, SPLASH2, FILTH_LIGHT, FILTH_LIGHT]);
     // SPLASH2's fixed (30,30,30) tint is baked into its opacity.
-    let red_green: Buf<u16, 6> = Buf::new([0x501e, 0x3c55, 0x736e, 0x8080, 0x8080, 0x5a3c]);
-    let blue: Buf<u16, 6> = Buf::new([6, 32, 75, 128, 128, 128]);
+    // Tint the road's FILTH particles warm gray so their soft highlights read as dust.
+    let red_green: Buf<u16, 6> = Buf::new([0x501e, 0x3c55, 0x736e, 0x8080, 0x8080, 0x5258]);
+    let blue: Buf<u16, 6> = Buf::new([6, 32, 75, 128, 128, 72]);
     let mut i = 0u16;
     while i < 8 {
         let particle = words_at(spray, 6 + i * 24);
