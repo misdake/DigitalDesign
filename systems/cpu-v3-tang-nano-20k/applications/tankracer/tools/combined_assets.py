@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 import runtime_assets
@@ -56,22 +57,47 @@ def main():
                else 'Live vehicles, scene props and particles with recorded camera input.'))
     # Code placement is application-owned. The SDK retains its ordinary source.
     for name in ['world', 'range_map', 'prepared_map', 'pvs', 'playback', 'dynamic',
-                 'effects', 'race_props', 'render_settings', 'live_pose', 'live_renderer',
+                 'effects', 'race_props', 'render_settings', 'live_pose', 'live_renderer', 'frame_present',
                  'live_mesh', 'live_fragments', 'live_scene', 'live_fx', 'live_flame', 'live_shield',
                  'live_camera', 'pickup_mesh', 'live_shadow', 'live_hud']:
         original = owner.parent / 'rcc' / (name + '.rs')
         manifest['sources'].append(dict(file=str(original), sha256=hashlib.sha256(original.read_bytes()).hexdigest()))
         source = original.read_text()
         source = source.replace('boot_resources', 'static_resources')
+        recording = {
+            'dynamic': {
+                'record_units', 'record_unit_alpha', 'record_depth_writers', 'record_shell_draws',
+                'record_packed_depth_writers', 'record_alpha', 'record_billboard_run', 'record_beams',
+                'record_asset_draws', 'draw_single_pickup', 'draw_light_texture', 'expand_world',
+                'expand_wide_sprite_world', 'wide_sprite_column', 'copy_card_center',
+                'expand_sprite_fractions', 'add_card_pose', 'add_smoke_bounds', 'same_single_alpha_row',
+                'is_smoke_card', 'is_tiled_smoke', 'billboard_page', 'sprite_draw_row',
+            },
+            'world': {
+                'record_prefix', 'record_cutout_seed', 'record_group_seed', 'draw_range_seed',
+            },
+            'range_map': {'link_ranges'},
+        }.get(name, set())
+        if recording:
+            def annotate(match):
+                prefix, function = match.groups()
+                if function in recording:
+                    return prefix + '#[link_cseg = "record"]\n' + match[0]
+                return match[0]
+            source = re.sub(r'^([ \t]*)(?:pub )?fn (\w+)\(', annotate, source, flags=re.M)
         (modules / (name + '.rs')).write_text('#![link_cseg = "render"]\n' + source)
+    # Flight, trail updates and sprite records share the weapon dispatch bank.
     for name, segment in [('impact', 'frame'), ('tank_response', 'frame'), ('ground', 'frame'),
                           ('scene_query', 'world'), ('ground_response', 'frame'),
                           ('deform_contact', 'frame'),
-                          ('projectile_trail', 'frame'), ('particle_sprite', 'app'), ('quad_pool', 'app'),
+                          ('projectile_trail', 'world'), ('particle_sprite', 'world'), ('quad_pool', 'app'),
                           ('mesh_break', 'parents')]:
         original = owner.parent / 'rcc' / (name + '.rs')
         manifest['sources'].append(dict(file=str(original), sha256=hashlib.sha256(original.read_bytes()).hexdigest()))
         source = original.read_text()
+        if name == 'quad_pool':
+            source = source.replace('pub fn reserve_projected_band(',
+                                    '#[link_cseg = "world"]\npub fn reserve_projected_band(')
         (modules / (name + '.rs')).write_text(f'#![link_cseg = "{segment}"]\n' + source)
     source = (render / 'map_stage.rs').read_text().replace('boot_resources', 'static_resources')
     (modules / 'map_stage.rs').write_text('#![link_cseg = "render"]\n' + source)
@@ -92,12 +118,15 @@ pub use live_renderer::Renderer;
 pub use live_fx::Frame;
 pub use live_camera::Chase;
 pub const LIVE_VIEW: bool = true;
-static SCENE_CHANGED: Buf<u16, 15> = Buf::new([65535; 15]);
+static SCENE_CHANGED: Buf<u16, 30> = Buf::new([65535; 30]);
 
 pub fn scene_changed(object: u16) {
     if object < 240 {
         let mut bits = SCENE_CHANGED.as_array();
-        bits[object >> 4] |= 1u16 << (object & 15);
+        let word = object >> 4;
+        let bit = 1u16 << (object & 15);
+        bits[word] |= bit;
+        bits[word + 15] |= bit;
     }
 }
 

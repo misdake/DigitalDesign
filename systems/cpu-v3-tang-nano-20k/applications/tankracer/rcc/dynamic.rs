@@ -6,6 +6,7 @@ mod gpu_api;
 mod gpu_board;
 mod gpu_layout;
 mod gpu_window;
+mod static_buffer;
 mod live_pose;
 mod map_stage;
 mod pickup_mesh;
@@ -20,12 +21,13 @@ use effects::Effects;
 use gpu_api::*;
 use gpu_board::*;
 use gpu_layout::gpu_asset_bank_end;
-use gpu_window::{gpu_memory_faulted, gpu_window_asset_read};
+use gpu_window::{gpu_memory_faulted, gpu_window_asset_read, gpu_window_asset_read_row8};
 use playback::Playback;
 use prepared_map::PreparedMap;
 use race_props::RaceProps;
 use range_map::RangeMap;
 use render_settings::*;
+use static_buffer::StaticBuffer;
 use world::{DrawSpan, Selection, World};
 
 // Use the wider table for packages with substantially more distinct models.
@@ -36,9 +38,24 @@ const MODEL_CACHE_ROWS: u16 = if LIVE_MATERIALS != 0 {
 } else {
     64
 };
+
+#[static_buffer]
+const MESH_SECTOR_RUNS: StaticBuffer = StaticBuffer::new(
+    if LIVE_MESH_SLOT_ROWS == 0 { 128 } else { LIVE_MESH_SLOT_ROWS as usize * 8 }, 128);
+
+fn mesh_sector_runs() -> MeshSectorRuns {
+    MeshSectorRuns {
+        memory: GpuMemory::from_buffer(MESH_SECTOR_RUNS),
+        ranges: LIVE_MESH_RANGES.as_array(),
+        range_count: LIVE_MESH_RANGE_COUNT,
+        meshlet_count: LIVE_MESH_SLOT_ROWS,
+    }
+}
 const MODEL_CACHE_MASK: u16 = MODEL_CACHE_ROWS - 1;
 const MODEL_CACHE_FOLD_SHIFT: u16 = if MODEL_CACHE_ROWS == 64 { 6 } else { 5 };
 const LIGHT_PART: u16 = 0x8000;
+// Opaque and cutout counts share the bit position used by LIGHT_PART in alpha.
+const DEPTH_TINT_RUN: u16 = 0x8000;
 const VEHICLE_RANGE: u16 = 2;
 const LATE_BEAM: u16 = 4;
 const LIVE_TINT: u16 = 0x4000;
@@ -71,7 +88,7 @@ const SHIELD_FACE_FIRST: u16 = 0x3e00;
 const SHIELD_FACE_WORDS: u16 = 4;
 const SHIELD_FACE_COUNT: u16 = LIVE_SHIELD_OWNERS * LIVE_SHIELD_SOURCE_FACES;
 const SHIELD_FACES_PER_OWNER: u16 = if LIVE_SHIELD_SOURCE_FACES != 0 { LIVE_SHIELD_SOURCE_FACES } else { 1 };
-const SHIELD_POSE_WORDS: u16 = 15;
+const SHIELD_POSE_WORDS: u16 = 17;
 const SHIELD_FOLDED_ALPHA: u16 = 0x8000;
 pub const SHELL_PART: u16 = 0x4000;
 // The source pose already has nine signed Q12 basis words and six Q16
@@ -80,6 +97,10 @@ const PART_WORDS: u16 = 23;
 const SPRITE_DRAW_CACHE_ROWS: u16 = 8;
 const PART_POSE: u16 = 6;
 const PART_DEPTH: u16 = 21;
+const DEPTH_ORDER_CAPACITY: u16 = 32;
+const DEPTH_ORDER_STRIDE: u16 = DEPTH_ORDER_CAPACITY + 1;
+const DEPTH_ORDER_STORAGE: u16 = if map_stage::HEAP_WORDS != 0
+    && GROUP_SCRATCH_WORDS >= DEPTH_ORDER_CAPACITY { 2 * DEPTH_ORDER_STRIDE } else { 0 };
 // These models have no cutout draws. Their unused cutout offset marks
 // the per-face bounds used to delimit the reference light runs.
 const PROFILE_PARACHUTE: u16 = 65535;
@@ -90,39 +111,42 @@ const ALL_PARTS: u16 = 0;
 const SHELL_WORDS: u16 = 4;
 const SHELL_CAPACITY: u16 = 9;
 
-// One frame owns the consecutive dim/medium linked GLOW rows. Keep the
+// The sprite catalog owns the consecutive dim/medium linked GLOW rows. Keep the
 // original catalog bounds while bypassing general phase dispatch for trails.
 pub struct TrailRows {
     rows: Buf<u16, 16>,
-    status: u16,
+    ready: bool,
     radius: fix32,
     far: fix32,
 }
 
 impl TrailRows {
-    pub fn new() -> Self {
-        TrailRows { rows: Buf::new([0; 16]), status: 0, radius: fix32::zero(), far: fix32::zero() }
+    pub fn new(first: u16, fixed_uv: bool) -> Self {
+        let mut table = TrailRows {
+            rows: Buf::new([0; 16]),
+            ready: false,
+            radius: fix32::zero(),
+            far: fix32::zero(),
+        };
+        if !fixed_uv || first == 0 || first >= 8191 || first + 1 >= DYN_MODEL_COUNT {
+            return table;
+        }
+        let rows = table.rows.as_array();
+        if !gpu_window_asset_read(rows, DYN_MODELS.first_sector, first * 8, 16) { halt(0x7c15); }
+        if rows[3u16] == 0 && rows[4u16] == 0 && rows[5u16] == 1
+            && rows[11u16] == 0 && rows[12u16] == 0 && rows[13u16] == 1
+            && rows[6u16] == rows[14u16] && rows[7u16] == rows[15u16]
+        {
+            let radius = rows[6u16];
+            let distance = rows[7u16];
+            table.radius = fix32::from_words(radius << 8, ((radius as i16) >> 8) as u16);
+            table.far = fix32::from_words(distance << 8, ((distance as i16) >> 8) as u16) + table.radius;
+            table.ready = true;
+        }
+        table
     }
 
-    pub fn resolve(&mut self, first: u16) -> bool {
-        if self.status == 0 {
-            self.status = 1;
-            if first == 0 || first >= 8191 || first + 1 >= DYN_MODEL_COUNT { return false; }
-            let rows = self.rows.as_array();
-            if !gpu_window_asset_read(rows, DYN_MODELS.first_sector, first * 8, 16) { halt(0x7c15); }
-            if rows[3u16] == 0 && rows[4u16] == 0 && rows[5u16] == 1
-                && rows[11u16] == 0 && rows[12u16] == 0 && rows[13u16] == 1
-                && rows[6u16] == rows[14u16] && rows[7u16] == rows[15u16]
-            {
-                let radius = rows[6u16];
-                let distance = rows[7u16];
-                self.radius = fix32::from_words(radius << 8, ((radius as i16) >> 8) as u16);
-                self.far = fix32::from_words(distance << 8, ((distance as i16) >> 8) as u16) + self.radius;
-                self.status = 2;
-            }
-        }
-        self.status == 2
-    }
+    pub fn ready(&self) -> bool { self.ready }
 }
 
 pub struct Models {
@@ -142,6 +166,7 @@ pub struct Models {
     light: RenderState,
     effects: Effects,
     pickup: pickup_mesh::Batch,
+    second_slot: bool,
     shell_color: RenderState,
     // Far to near: center depth and the owner's contiguous published part range.
     shells: Ptr,
@@ -149,7 +174,6 @@ pub struct Models {
     next_alpha: u16,
     profile_work: u16,
     beam_head: u16,
-    live_textures_dirty: bool,
 }
 
 // Read each axis after the previous frustum plane has accepted the model.
@@ -174,12 +198,22 @@ fn sprite_draw_row(cache: Ptr, word: u16) -> Array<u16> {
 
 impl Models {
     pub fn new(mesh: Mesh, transform: Transform) -> Self {
+        if LIVE_MESH_SLOT_ROWS != 0 {
+            unsafe { mesh.pack_meshlet_sectors(LIVE_MESH_SLOTS, &mesh_sector_runs()) };
+        }
         let state = RenderStateDesc::opaque(Lighting::ambient(fix32::one()))
             .with_depth(DepthFunc::LessEqual, true)
             .with_filter(TextureFilter::Trilinear);
         // Immutable model metadata stays hot while the posed parts change.
         // Eight contiguous descriptor words per model, then one tag per row.
-        let model_cache = malloc(MODEL_CACHE_ROWS * 9);
+        let model_cache = malloc(MODEL_CACHE_ROWS * 9 + DEPTH_ORDER_STORAGE);
+        if DEPTH_ORDER_STORAGE != 0 {
+            let order = model_cache.add((MODEL_CACHE_ROWS * 9) as i16);
+            unsafe {
+                order.write(0, 0);
+                order.write(DEPTH_ORDER_STRIDE as i16, 0);
+            }
+        }
         let mut tags = unsafe { model_cache.add((MODEL_CACHE_ROWS * 8) as i16).as_u16_array() };
         let mut index: u16 = 0;
         while index < MODEL_CACHE_ROWS {
@@ -221,6 +255,7 @@ impl Models {
             },
             effects: Effects::new(),
             pickup: pickup_mesh::Batch::new(),
+            second_slot: false,
             transform,
             opaque,
             cutout,
@@ -245,7 +280,6 @@ impl Models {
             next_alpha: 1,
             profile_work: 0,
             beam_head: 0,
-            live_textures_dirty: false,
             sprite_draw_rows: {
                 let ptr = malloc(SPRITE_DRAW_CACHE_ROWS * 6);
                 let mut cache = unsafe { ptr.as_u16_array() };
@@ -353,6 +387,20 @@ impl Models {
         pickup_mesh::restore(saved);
     }
 
+    pub fn select_recording_slot(&mut self, second: bool) {
+        if (self.second_slot as u16) != second as u16 {
+            if LIVE_MESH_SLOT_ROWS != 0 {
+                unsafe { self.mesh.select_meshlet_sectors(&mesh_sector_runs(), second) };
+            }
+            self.pickup.select_slot(second);
+            self.second_slot = second;
+        }
+    }
+
+    pub fn second_recording_slot(&self) -> bool {
+        self.second_slot
+    }
+
     #[inline]
     fn append_alpha(&self, part: u16) {
         let saved = pickup_mesh::bind_order();
@@ -368,7 +416,14 @@ impl Models {
         parts[0u16] = next;
     }
 
-    fn publish_position(&mut self, token: u16, point: vec3, item: u16, view: &Mat3x4, flags: u16) -> u16 {
+    fn publish_position(
+        &mut self,
+        token: u16,
+        point: vec3,
+        item: u16,
+        view: &Mat3x4,
+        flags: u16,
+    ) -> u16 {
         if token == 65535 {
             return 65535;
         }
@@ -377,20 +432,19 @@ impl Models {
         if id >= DYN_MODEL_COUNT {
             halt(0x7c11);
         }
-        let key = (id ^ (id >> MODEL_CACHE_FOLD_SHIFT)) & MODEL_CACHE_MASK;
+        let hash = if LIVE_MATERIALS != 0 {
+            // Live model IDs cluster in adjacent variants. Fold higher ID bits
+            // into the same 32 slots without reserving extra render-heap space.
+            (id * 29) ^ (id >> 6)
+        } else {
+            id ^ (id >> MODEL_CACHE_FOLD_SHIFT)
+        };
+        let key = hash & MODEL_CACHE_MASK;
         let model = unsafe { cache.add((key * 8) as i16).as_u16_array() };
         let mut tags = unsafe { cache.add((MODEL_CACHE_ROWS * 8) as i16).as_u16_array() };
         if tags[key] != id {
-            if DYN_MODEL_COUNT <= 8192 {
-                if !gpu_window_asset_read(model, DYN_MODELS.first_sector, id * 8, 8) {
-                    halt(0x7c15);
-                }
-            } else {
-                let sector = DYN_MODELS.first_sector + (id >> 3);
-                let offset = (id & 7) * 8;
-                if !gpu_window_asset_read(model, sector, offset, 8) {
-                    halt(0x7c15);
-                }
+            if !gpu_window_asset_read_row8(model, DYN_MODELS.first_sector, id) {
+                halt(0x7c15);
             }
             tags[key] = id;
         }
@@ -410,56 +464,69 @@ impl Models {
             && (fdot(vec3::load_words(axes, 0), point) + view.row0.w).abs() < z * fix!(0.8) + radius
             && (fdot(vec3::load_words(axes, 8), point) + view.row1.w).abs() < z * fix!(0.5) + radius
         {
-            let needed = 1 + (flags & 1);
-            if item + needed > DYN_INSTANCES {
-                self.live_overflow += needed;
-                return 65535;
-            }
-            let mut records = unsafe { self.parts.as_u16_array() };
-            let mut visible = unsafe { self.phase_parts.as_u16_array() };
-            let at = item * PART_WORDS;
-            records[at] = model[0u16];
-            records[at + 1] = if LIVE_PROFILE_FACES != 0 && id == LIVE_PROFILE_MODEL {
-                PROFILE_PARACHUTE
-            } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS0 {
-                PROFILE_ROLLS0
-            } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS1 {
-                PROFILE_ROLLS1
-            } else {
-                model[1u16]
-            };
-            records[at + 2] = model[2u16];
-            let opaque = model[3u16];
-            let cutout = model[4u16];
-            let alpha = model[5u16];
-            records[at + 3] = opaque;
-            records[at + 4] = cutout;
-            records[at + 5] = alpha | (flags & LIGHT_PART);
-            let mut part = at | (token & 0x8000);
-            if flags & VEHICLE_RANGE != 0 {
-                part |= token & SHELL_PART;
-            }
-            if opaque != 0 {
-                let n = visible[0u16] + 1;
-                visible[n] = part;
-                visible[0u16] = n;
-            }
-            if cutout != 0 {
-                let n = visible[DYN_INSTANCES + 1] + 1;
-                visible[DYN_INSTANCES + 1 + n] = part;
-                visible[DYN_INSTANCES + 1] = n;
-            }
-            if flags & LATE_BEAM != 0 {
-                // The packed beam has only alpha draws, so its unused cutout offset can link the late pass.
-                records[at + 1] = self.beam_head;
-                self.beam_head = at + 1;
-            } else if alpha != 0 {
-                self.append_alpha(part);
-            }
-            fix32::store_words(records, at + PART_DEPTH, z);
-            return at + PART_POSE;
+            return self.publish_visible(model, token, item, flags, z);
         }
         65535
+    }
+
+    fn publish_visible(
+        &mut self,
+        model: Array<u16>,
+        token: u16,
+        item: u16,
+        flags: u16,
+        depth: fix32,
+    ) -> u16 {
+        let id = token & 16383;
+        let needed = 1 + (flags & 1);
+        if item + needed > DYN_INSTANCES {
+            self.live_overflow += needed;
+            return 65535;
+        }
+        let at = item * PART_WORDS;
+        let row = self.parts.add(at as i16);
+        let mut record = unsafe { row.as_u16_array() };
+        let mut visible = unsafe { self.phase_parts.as_u16_array() };
+        record[0u16] = model[0u16];
+        record[1u16] = if LIVE_PROFILE_FACES != 0 && id == LIVE_PROFILE_MODEL {
+            PROFILE_PARACHUTE
+        } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS0 {
+            PROFILE_ROLLS0
+        } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS1 {
+            PROFILE_ROLLS1
+        } else {
+            model[1u16]
+        };
+        record[2u16] = model[2u16];
+        let opaque = model[3u16];
+        let cutout = model[4u16];
+        let alpha = model[5u16];
+        record[3u16] = opaque;
+        record[4u16] = cutout;
+        record[5u16] = alpha | (flags & LIGHT_PART);
+        let mut part = at | (token & 0x8000);
+        if flags & VEHICLE_RANGE != 0 {
+            part |= token & SHELL_PART;
+        }
+        if opaque != 0 {
+            let n = visible[0u16] + 1;
+            visible[n] = part;
+            visible[0u16] = n;
+        }
+        if cutout != 0 {
+            let n = visible[DYN_INSTANCES + 1] + 1;
+            visible[DYN_INSTANCES + 1 + n] = part;
+            visible[DYN_INSTANCES + 1] = n;
+        }
+        if flags & LATE_BEAM != 0 {
+            // The packed beam has only alpha draws, so its unused cutout offset can link the late pass.
+            record[1u16] = self.beam_head;
+            self.beam_head = at + 1;
+        } else if alpha != 0 {
+            self.append_alpha(part);
+        }
+        fix32::store_words(record, PART_DEPTH, depth);
+        at + PART_POSE
     }
 
     #[inline]
@@ -541,6 +608,14 @@ impl Models {
         }
     }
 
+    pub fn select_track_draw(&mut self, part: u16, offset: u16) {
+        let mut records = unsafe { self.parts.as_u16_array() };
+        let at = part * PART_WORDS;
+        records[at] += offset;
+        records[at + 1] += offset;
+        records[at + 2] += offset;
+    }
+
     pub fn part_count(&self) -> u16 {
         self.next_live
     }
@@ -573,7 +648,7 @@ impl Models {
         self.shell_count += 1;
     }
 
-    pub fn publish_shield(&mut self, owner: u16, rows: Array<u16>, faces: Array<u16>) {
+    pub fn publish_shield(&mut self, owner: u16, rows: Array<u16>, faces: Array<u16>, rg: u16, ba: u16) {
         let saved = pickup_mesh::bind_order();
         let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
         let mut shield = pickup_mesh::shield_order();
@@ -581,6 +656,8 @@ impl Models {
         vec3::store_words(shield, pose + 6, vec3::load_words(rows, 7));
         fix32::store_words(shield, pose + 12, fix32::load_words(rows, 13));
         shield[pose + 14] = rows[15u16];
+        shield[pose + 15] = rg;
+        shield[pose + 16] = ba;
 
         let mut visible = self.alpha_parts();
         let next = visible[0u16] + 1;
@@ -629,9 +706,9 @@ impl Models {
         self.parts.add((at + PART_POSE) as i16)
     }
 
-    pub fn finish_trails(&self, first: u16) {
+    pub fn append_alpha_range(&self, first: u16) {
         if first == self.next_live { return; }
-        // The source projectile lives in DSEG3, as does the alpha list.
+        // Effects and the alpha list borrow different DSEG3 mappings.
         // Append consecutive reserved offsets before any fallback publishes.
         let saved = pickup_mesh::bind_order();
         let mut parts = self.alpha_parts();
@@ -683,9 +760,37 @@ impl Models {
         records[part + 5] |= LIVE_TINT;
     }
 
+    // The linked tiled sprite has one alpha row and fixed view bounds.
     // The caller finishes the returned pose before reserving another draw.
-    pub fn reserve_sprite(&mut self, token: u16, center: vec3, view: &Mat3x4) -> u16 {
-        self.publish_position(token, center, self.next_live, view, LIGHT_PART)
+    pub fn reserve_smoke_sprite(&mut self, center: vec3, view: &Mat3x4, deferred: bool) -> u16 {
+        let word = LIVE_TILED_SPRITE_DRAW_WORD;
+        if word == 65535 { return 65535; }
+        let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
+        let z = -fdot(vec3::load_words(axes, 16), center) - view.row2.w;
+        let radius = fix!(1.75);
+        if !(z > -radius && z < fix!(65.75)
+            && (fdot(vec3::load_words(axes, 0), center) + view.row0.w).abs() < z * fix!(0.8) + radius
+            && (fdot(vec3::load_words(axes, 8), center) + view.row1.w).abs() < z * fix!(0.5) + radius)
+        {
+            return 65535;
+        }
+        if self.next_live >= DYN_INSTANCES {
+            self.live_overflow += 1;
+            return 65535;
+        }
+        let mut records = unsafe { self.parts.as_u16_array() };
+        let at = self.next_live * PART_WORDS;
+        records[at] = word;
+        records[at + 1] = word;
+        records[at + 2] = word;
+        records[at + 3] = 0;
+        records[at + 4] = 0;
+        records[at + 5] = LIGHT_PART | 1;
+        if !deferred {
+            self.append_alpha(at);
+        }
+        fix32::store_words(records, at + PART_DEPTH, z);
+        at + PART_POSE
     }
 
     pub fn finish_sprite(
@@ -757,10 +862,6 @@ impl Models {
         }
     }
 
-    pub fn live_texture_changed(&mut self) {
-        self.live_textures_dirty = true;
-    }
-
     // A quad's two templates use the same anchor and bounds. Reserve both
     // slots when the first triangle passes visibility.
     pub fn publish_effect_triangle(
@@ -815,25 +916,26 @@ impl Models {
     pub fn sort_live_depth_writers(&self, view: &Mat3x4) {
         let records = unsafe { self.parts.as_u16_array() };
         let stride = DYN_INSTANCES + 1;
-        let forward = vec3::new(view.row2.x, view.row2.y, view.row2.z);
         let mut start = 0u16;
         while start <= stride {
             let phase = self.phase_parts.add(start as i16);
             let mut parts = unsafe { phase.as_u16_array() };
             let count = parts[0u16];
+            if DEPTH_ORDER_STORAGE != 0 && count >= 12 && count <= DEPTH_ORDER_CAPACITY {
+                let order_word = MODEL_CACHE_ROWS * 9
+                    + if start == 0 { 0 } else { DEPTH_ORDER_STRIDE };
+                let order = self.model_cache.add(order_word as i16);
+                sort_depth_order(records, parts, view, order, count);
+                start += stride;
+                continue;
+            }
             let mut item = 2u16;
             while item <= count {
                 let part = parts[item];
                 let at = part & 0x3fff;
-                let depth = fix32::load_words(records, at + PART_DEPTH);
-                let last = parts[item - 1] & 0x3fff;
-                let last_depth = fix32::load_words(records, last + PART_DEPTH);
-                if last_depth > depth {
-                    item += 1;
-                    continue;
-                }
-                let fraction = view_depth_tail(records, at, forward);
-                if last_depth == depth && view_depth_tail(records, last, forward) <= fraction {
+                let lo = records[at + PART_DEPTH];
+                let hi = records[at + PART_DEPTH + 1] as i16;
+                if depth_writer_precedes(records, parts[item - 1], at, lo, hi, view) {
                     item += 1;
                     continue;
                 }
@@ -842,9 +944,7 @@ impl Models {
                 let mut end = item - 1;
                 while first < end {
                     let mid = (first + end) >> 1;
-                    let from = parts[mid] & 0x3fff;
-                    let other = fix32::load_words(records, from + PART_DEPTH);
-                    if other > depth || (other == depth && view_depth_tail(records, from, forward) <= fraction) {
+                    if depth_writer_precedes(records, parts[mid], at, lo, hi, view) {
                         first = mid + 1;
                     } else {
                         end = mid;
@@ -883,7 +983,8 @@ impl Models {
             sort_alpha_parts(records, shield, visible, count);
         }
         if self.profile_work != 0 {
-            assign_sprite_profiles(records, shield, visible, count, view, self.profile_work);
+            let work = self.profile_work | ((self.second_slot as u16) << 15);
+            assign_sprite_profiles(records, shield, visible, count, view, work);
         }
         pickup_mesh::restore(saved);
     }
@@ -922,11 +1023,122 @@ impl Models {
         }
     }
 
-    fn record(&mut self, pass: &mut Pass, phase: u16, camera: CameraPtr, effects: MeshPtr, filter: u16) {
-        if phase == 2 && self.live_textures_dirty {
-            pass.invalidate_textures();
-            self.live_textures_dirty = false;
+    // Opaque and cutout draws have no billboard or alpha-merge scratch.
+    // The same sorted phase lists and material rows feed the recording path.
+    fn record_depth_writers(&mut self, pass: &mut Pass, phase: u16, camera: CameraPtr, filter: u16) {
+        let shell_color = filter != ALL_PARTS;
+        pass.set_camera(camera);
+        let mut state = self.opaque.ptr();
+        if phase == 1 {
+            state = self.cutout.ptr();
         }
+        if shell_color {
+            state = self.shell_color.ptr();
+        }
+        pass.set_state(state);
+        let materials = if LIVE_MATERIALS != 0 {
+            unsafe { self.materials.as_array::<UnlitMaterial>() }
+        } else {
+            dynamic_materials()
+        };
+        let saved = read_dseg_page(3);
+        let start = self.phase_parts.add((phase * (DYN_INSTANCES + 1)) as i16);
+        let visible = unsafe { start.as_u16_array() };
+        let records = unsafe { self.parts.as_u16_array() };
+        let count_visible = visible[0u16];
+        let mut linked =
+            unsafe { pass.linked_unlit_assets(&mut self.transform, &self.mesh) };
+        let raw_world: Buf<u16, 24> = Buf::new([0; 24]);
+        let fallback = raw_world.as_array();
+        let mut batch = UnlitAssetDraws {
+            asset: DYN_DRAWS,
+            word: 0,
+            count: 0,
+            half_color: false,
+        };
+        let mut shell_first = 0u16;
+        let mut shell_end = 0u16;
+        if shell_color {
+            let shell = unsafe { self.shells.as_u16_array() };
+            let row = (filter - 1) * SHELL_WORDS;
+            shell_first = shell[row + 2];
+            shell_end = shell[row + 3];
+        }
+        let mut item = 1u16;
+        while item <= count_visible {
+            let part = visible[item];
+            item += 1;
+            let at = part & 0x3fff;
+            if shell_color {
+                if at < shell_first || at >= shell_end { continue; }
+            } else if part & SHELL_PART != 0 {
+                continue;
+            }
+            let word = records[at + phase];
+            let draw_count = records[at + phase + 3];
+            let count = draw_count & !EFFECT_FLAGS;
+            let half = part & 0x8000 != 0;
+            let position = if shell_color {
+                fallback
+            } else {
+                unsafe { linked.position_words(fallback) }
+            };
+            expand_world(position, records, at + PART_POSE);
+            batch.word = word;
+            batch.count = count;
+            batch.half_color = half;
+            if shell_color {
+                self.record_shell_draws(pass, materials, position, &batch);
+            } else {
+                let mut word = batch.word;
+                let mut pending = batch.count;
+                while pending != 0 {
+                    let chunk = if pending > 8 { 8 } else { pending };
+                    batch.word = word;
+                    batch.count = chunk;
+                    // The linked draw ranges and their material indices were validated.
+                    if draw_count & DEPTH_TINT_RUN != 0 {
+                        unsafe { linked.draw_tint_run(materials, &batch, position) };
+                    } else {
+                        unsafe { linked.draw(materials, &batch, position) };
+                    }
+                    word += chunk * 5;
+                    pending -= chunk;
+                }
+            }
+        }
+        pickup_mesh::restore(saved);
+    }
+
+    fn record_shell_draws(
+        &mut self, pass: &mut Pass, materials: Array<UnlitMaterial>, position: Array<u16>,
+        batch: &UnlitAssetDraws,
+    ) {
+        let mut word = batch.word;
+        unsafe { self.transform.set_unlit_world(position) };
+        let data: Buf<u16, 5> = Buf::new([0; 5]);
+        let draw = data.as_array();
+        let mut remaining = batch.count;
+        while remaining != 0 {
+            if !gpu_window_asset_read(draw, DYN_DRAWS.first_sector, word, 5) {
+                halt(0x7c15);
+            }
+            let mut rg = draw[3u16];
+            let mut b = draw[4u16] & 255;
+            if batch.half_color {
+                rg = (rg >> 1) & 0x7f7f;
+                b >>= 1;
+            }
+            let alpha = (fix32::from_int((draw[4u16] >> 8) as i16)
+                * VEHICLE_OPACITY).to_int() as u16;
+            let row = UnlitDraw { first: draw[0u16], length: draw[1u16], rg, ba: b | (alpha << 8) };
+            pass.draw_unlit_material_from_owners(&self.transform, &self.mesh, &materials[draw[2u16]], &row);
+            word += 5;
+            remaining -= 1;
+        }
+    }
+
+    fn record_alpha(&mut self, pass: &mut Pass, camera: CameraPtr, effects: MeshPtr, filter: u16) {
         let records = unsafe { self.parts.as_u16_array() };
         let shield = pickup_mesh::shield_order();
         let materials = if LIVE_MATERIALS != 0 {
@@ -941,54 +1153,30 @@ impl Models {
             half_color: false,
         };
         pass.set_camera(camera);
-        let mut state = self.opaque.ptr();
-        if phase == 1 {
-            state = self.cutout.ptr();
-        }
-        if phase == 2 {
-            state = self.alpha.ptr();
-        }
-        // A nonzero filter selects the next shell boundary in the alpha phase,
-        // or that shell's own parts in the two depth-writer phases.
-        let shell_color = phase != 2 && filter != ALL_PARTS;
-        if shell_color {
-            state = self.shell_color.ptr();
-        }
+        let state = self.alpha.ptr();
         pass.set_state(state);
         let mut light_state = false;
-        let phase_start = self.phase_parts.add((phase * (DYN_INSTANCES + 1)) as i16);
-        let saved = read_dseg_page(3);
-        let visible = if phase == 2 {
-            pickup_mesh::bind_order();
-            self.alpha_parts()
-        } else {
-            unsafe { phase_start.as_u16_array() }
-        };
+        let saved = pickup_mesh::bind_order();
+        let visible = self.alpha_parts();
         let count_visible = visible[0u16];
         let raw_world: Buf<u16, 24> = Buf::new([0; 24]);
         let position = raw_world.as_array();
-        let mut shell_first = 0u16;
-        let mut shell_end = 0u16;
         let mut alpha_min = fix!(-32768);
         if filter != ALL_PARTS {
             let shell = unsafe { self.shells.as_u16_array() };
             let at = (filter - 1) * SHELL_WORDS;
-            if shell_color {
-                shell_first = shell[at + 2];
-                shell_end = shell[at + 3];
-            } else {
-                alpha_min = fix32::load_words(shell, at);
-            }
+            alpha_min = fix32::load_words(shell, at);
         }
-        let mut instance = if phase == 2 { self.next_alpha } else { 1 };
+        let mut instance = self.next_alpha;
         while instance <= count_visible {
             let mut part = visible[instance];
-            if phase == 2 && pickup_face(part) {
+            if pickup_face(part) {
                 let z = pickup_mesh::depth(part);
                 if z < alpha_min {
                     break;
                 }
-                if self.effects.record_until(pass, z, effects) || !light_state {
+                if (FX_ENABLED != 0 && self.effects.record_until(pass, z, effects)) || !light_state
+                {
                     pass.set_state(self.light.ptr());
                     light_state = true;
                 }
@@ -1013,12 +1201,12 @@ impl Models {
                     self.pickup.record(pass, first, atlas);
                 } else {
                     let transform = &mut self.transform;
-                    draw_single_pickup(pass, transform, self.mesh.ptr(), part, position);
+                    draw_single_pickup(pass, transform, &self.mesh, part, position);
                     instance += 1;
                 }
                 continue;
             }
-            if phase == 2 && part & 0x3fff >= SHIELD_FACE_FIRST {
+            if part & 0x3fff >= SHIELD_FACE_FIRST {
                 let logical_face = part - SHIELD_FACE_FIRST;
                 let face = logical_face * SHIELD_FACE_WORDS;
                 let meshlet = shield[face + 3];
@@ -1027,37 +1215,32 @@ impl Models {
                     break;
                 }
                 if meshlet != 65535 {
-                    if self.effects.record_until(pass, z, effects) || !light_state {
+                    if (FX_ENABLED != 0 && self.effects.record_until(pass, z, effects))
+                        || !light_state
+                    {
                         pass.set_state(self.light.ptr());
                         light_state = true;
                     }
                     let owner = logical_face / SHIELD_FACES_PER_OWNER;
                     let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
                     expand_world(position, shield, pose);
-                    let world = self.transform.ptr();
-                    world.set_unlit_world(position);
+                    unsafe { self.transform.set_unlit_world(position) };
                     let folded = shield[face + 2] & SHIELD_FOLDED_ALPHA != 0;
-                    let sector = live_shield_texture_sector(owner, folded);
-                    let mesh = self.mesh.ptr();
-                    let range = mesh.slice(meshlet, 1);
-                    draw_light_texture(pass, world, range, sector, 6);
+                    let sector = live_shield_texture_sector(folded);
+                    let draw = UnlitDraw { first: meshlet, length: 1, rg: shield[pose + 15], ba: shield[pose + 16] };
+                    draw_light_texture(pass, &self.transform, &self.mesh, &draw, sector, 6);
                 }
                 instance += 1;
                 continue;
             }
             let at = part & 0x3fff;
-            if shell_color {
-                if at < shell_first || at >= shell_end {
-                    instance += 1;
-                    continue;
-                }
-            } else if part & SHELL_PART != 0 {
+            if part & SHELL_PART != 0 {
                 instance += 1;
                 continue;
             }
-            let mut word = records[at + phase];
-            let count = records[at + phase + 3] & !EFFECT_FLAGS;
-            if phase == 2 {
+            let word = records[at + 2];
+            let count = records[at + 5] & !EFFECT_FLAGS;
+            {
                 // The offline light bake picked its area profile before clipping.
                 // Keep this card in the sort and omit it only when recording.
                 if records[at + 5] & CLIPPED_SPRITE != 0 {
@@ -1069,7 +1252,11 @@ impl Models {
                     break;
                 }
                 let light = records[at + 5] & LIGHT_PART != 0;
-                if self.effects.record_until(pass, z, effects) || (light as u16) != (light_state as u16) {
+                // A by-value mesh argument is copied before the callee can
+                // see the disabled effect stream.
+                if (FX_ENABLED != 0 && self.effects.record_until(pass, z, effects))
+                    || (light as u16) != (light_state as u16)
+                {
                     pass.set_state(if light { self.light.ptr() } else { state });
                     light_state = light;
                 }
@@ -1083,8 +1270,7 @@ impl Models {
                 if smoke || blast {
                     let pose = at + PART_POSE;
                     if options & SPRITE_WIDE_POSE != 0 {
-                        expand_wide_sprite_world(position, records, pose);
-                        copy_card_center(position, records, pose);
+                        expand_wide_sprite_world(position, records, pose, true);
                     } else {
                         expand_world(position, records, pose);
                         expand_sprite_fractions(position, records, pose);
@@ -1095,17 +1281,14 @@ impl Models {
                         } else {
                             records[pose + 8]
                         };
-                        let world = self.transform.ptr();
-                        world.set_unlit_world(position);
+                        unsafe { self.transform.set_unlit_world(position) };
                         let pages = live_blast_pages(frame);
-                        let range_count = if pages & 15 != 0 && pages >> 4 != 0 && pages & 15 != pages >> 4 { 2 } else { 1 };
-                        let mesh = self.mesh.ptr();
-                        let range = mesh.slice(live_small_blast_meshlet(frame), range_count);
+                        let length = if pages & 15 != 0 && pages >> 4 != 0 && pages & 15 != pages >> 4 { 2 } else { 1 };
+                        let draw = UnlitDraw { first: live_small_blast_meshlet(frame), length, rg: 65535, ba: 65535 };
                         let material = live_small_blast_material();
-                        pass.draw_unlit_material(world, range, &material, 65535, 65535);
+                        pass.draw_unlit_material_from_owners(&self.transform, &self.mesh, &material, &draw);
                     } else if smoke {
                         let tile = records[at];
-                        let mesh = self.mesh.ptr();
                         let material = LIVE_SMOKE_MATERIAL_FIRST + (tile >> 7);
                         let mut more = 0u16;
                         let scratch = map_stage::groups_scratch();
@@ -1124,19 +1307,17 @@ impl Models {
                                 { break; }
                                 let pose_at = part_at + PART_POSE;
                                 let dest = unsafe { scratch.add((more * 24) as i16).as_u16_array() };
-                                expand_wide_sprite_world(dest, records, pose_at);
-                                copy_card_center(dest, records, pose_at);
+                                expand_wide_sprite_world(dest, records, pose_at, true);
                                 list[more + 1] = LIVE_SMOKE_MESHLET_FIRST + (records[part_at] & 127);
                                 more += 1;
                             }
                         }
                         let first = LIVE_SMOKE_MESHLET_FIRST + (tile & 127);
                         if more == 0 {
-                            let range = mesh.slice(first, 1);
-                            let tint = UnlitTint { rg: 65535, ba: 65535 };
+                            let draw = UnlitDraw { first, length: 1, rg: 65535, ba: 65535 };
                             unsafe {
-                                pass.draw_unlit_material_at_world(
-                                    &mut self.transform, range, &materials[material], &tint, position,
+                                pass.draw_unlit_material_at_world_from_owners(
+                                    &mut self.transform, &self.mesh, &materials[material], &draw, position,
                                 );
                             }
                         } else {
@@ -1145,7 +1326,7 @@ impl Models {
                                 worlds: UnlitPositions { first: position, following, more },
                                 meshlets: list,
                             };
-                            unsafe { pass.draw_unlit_material_positions(&mut self.transform, mesh, &materials[material], &run); }
+                            unsafe { pass.draw_unlit_material_positions(&mut self.transform, self.mesh.ptr(), &materials[material], &run); }
                             instance += more;
                         }
                     } else {
@@ -1170,7 +1351,7 @@ impl Models {
             let transform = &mut self.transform;
             expand_world(position, records, at + PART_POSE);
             let sprite_options = if records[at + 5] & SPRITE_PART != 0 { records[at + 1] } else { 0 };
-            if phase == 2 && sprite_options & SPRITE_VIEW_EDGE != 0 {
+            if sprite_options & SPRITE_VIEW_EDGE != 0 {
                 expand_sprite_fractions(position, records, at + PART_POSE);
                 if self.pickup.room() {
                     let view = camera.view();
@@ -1207,63 +1388,33 @@ impl Models {
                     continue;
                 }
             }
-            if shell_color {
-                let world = transform.ptr();
-                world.set_unlit_world(position);
-                let mesh = self.mesh.ptr();
-                let data: Buf<u16, 5> = Buf::new([0; 5]);
-                let draw = data.as_array();
-                let mut remaining = count;
-                while remaining != 0 {
-                    if !gpu_window_asset_read(draw, DYN_DRAWS.first_sector, word, 5) {
-                        halt(0x7c15);
-                    }
-                    let mut rg = draw[3u16];
-                    let mut b = draw[4u16] & 255;
-                    if part & 0x8000 != 0 {
-                        rg = (rg >> 1) & 0x7f7f;
-                        b >>= 1;
-                    }
-                    let alpha = (fix32::from_int((draw[4u16] >> 8) as i16)
-                        * VEHICLE_OPACITY).to_int() as u16;
-                    let range = mesh.slice(draw[0u16], draw[1u16]);
-                    pass.draw_unlit_material(world, range, &materials[draw[2u16]], rg, b | (alpha << 8));
-                    word += 5;
-                    remaining -= 1;
-                }
-                instance += 1;
-                continue;
-            }
             let style = records[at + 5] & (LIVE_TINT | LIGHT_TEXTURE_TILE | TILED_SPRITE);
             let sprite_face = sprite_options & 3;
-            if phase == 2 && sprite_options & SPRITE_SMALL_BLAST != 0 {
+            if sprite_options & SPRITE_SMALL_BLAST != 0 {
                 let mut frame = records[at + PART_POSE + 8];
                 if sprite_options & SPRITE_NATIVE_BLAST != 0 {
                     frame = records[at + 3] >> 12;
-                    expand_wide_sprite_world(position, records, at + PART_POSE);
+                    expand_wide_sprite_world(position, records, at + PART_POSE, false);
                 }
                 let first = live_small_blast_meshlet(frame);
                 let start = if sprite_face == 0 { first } else { first + sprite_face - 1 };
-                let world = transform.ptr();
-                world.set_unlit_world(position);
-                let mesh = self.mesh.ptr();
-                let range = mesh.slice(start, 1);
+                unsafe { transform.set_unlit_world(position) };
+                let draw = UnlitDraw { first: start, length: 1, rg: 65535, ba: 65535 };
                 let material = live_small_blast_material();
-                pass.draw_unlit_material(world, range, &material, 65535, 65535);
+                pass.draw_unlit_material_from_owners(transform, &self.mesh, &material, &draw);
                 if sprite_options & REPEATED_SPRITE != 0 {
-                    pass.draw_unlit_material(world, range, &material, 65535, 65535);
+                    pass.draw_unlit_material_from_owners(transform, &self.mesh, &material, &draw);
                 }
                 instance += 1;
                 continue;
             }
-            if phase == 2 && (style != 0 || sprite_face != 0) {
+            if (style != 0 || sprite_face != 0) {
                 let draw = sprite_draw_row(self.sprite_draw_rows, word);
                 if sprite_options & SPRITE_WIDE_POSE != 0 {
-                    expand_wide_sprite_world(position, records, at + PART_POSE);
+                    expand_wide_sprite_world(position, records, at + PART_POSE, false);
                 } else if sprite_face != 0 {
                     expand_sprite_fractions(position, records, at + PART_POSE);
                 }
-                let mesh = self.mesh.ptr();
                 let first = draw[0u16];
                 let mut start = first;
                 let mut length = draw[1u16];
@@ -1271,45 +1422,49 @@ impl Models {
                     start += sprite_face - 1;
                     length = 1;
                 }
-                let range = mesh.slice(start, length);
+                let mut row = UnlitDraw { first: start, length, rg: 65535, ba: 65535 };
                 if style == LIVE_TINT {
                     let blue = if records[at + 5] & SPRITE_PART != 0 { at + 4 } else { at + 1 };
-                    let tint = UnlitTint { rg: records[at], ba: (draw[4u16] & 0xff00) | records[blue] };
+                    row.rg = records[at];
+                    row.ba = (draw[4u16] & 0xff00) | records[blue];
                     unsafe {
-                        pass.draw_unlit_material_at_world(
-                            transform, range, &materials[draw[2u16]], &tint, position,
+                        pass.draw_unlit_material_at_world_from_owners(
+                            transform, &self.mesh, &materials[draw[2u16]], &row, position,
                         );
                     }
                     instance += 1;
                     continue;
                 }
-                let world = transform.ptr();
-                world.set_unlit_world(position);
+                unsafe { transform.set_unlit_world(position) };
                 if style == TILED_SPRITE {
                     let sprite = records[at];
                     let sector = live_sprite_tile_base() + sprite * 8;
                     if sprite_face == 0 {
-                        let lower = mesh.slice(first, 1);
-                        let upper = mesh.slice(first + 1, 1);
-                        draw_light_texture(pass, world, lower, sector, 4);
-                        draw_light_texture(pass, world, upper, sector + 4, 4);
+                        row.length = 1;
+                        draw_light_texture(pass, transform, &self.mesh, &row, sector, 4);
+                        row.first = first + 1;
+                        draw_light_texture(pass, transform, &self.mesh, &row, sector + 4, 4);
                         if sprite_options & REPEATED_SPRITE != 0 {
-                            draw_light_texture(pass, world, lower, sector, 4);
-                            draw_light_texture(pass, world, upper, sector + 4, 4);
+                            row.first = first;
+                            draw_light_texture(pass, transform, &self.mesh, &row, sector, 4);
+                            row.first = first + 1;
+                            draw_light_texture(pass, transform, &self.mesh, &row, sector + 4, 4);
                         }
                     } else {
-                        draw_light_texture(pass, world, range, sector + (sprite_face - 1) * 4, 4);
+                        draw_light_texture(pass, transform, &self.mesh, &row, sector + (sprite_face - 1) * 4, 4);
                     }
                 } else if style == LIGHT_TEXTURE_TILE {
-                    draw_light_texture(pass, world, range, records[at], records[at + 1]);
+                    draw_light_texture(pass, transform, &self.mesh, &row, records[at], records[at + 1]);
                 } else {
-                    pass.draw_unlit_material(world, range, &materials[draw[2u16]], draw[3u16], draw[4u16]);
+                    row.rg = draw[3u16];
+                    row.ba = draw[4u16];
+                    pass.draw_unlit_material_from_owners(transform, &self.mesh, &materials[draw[2u16]], &row);
                 }
                 instance += 1;
                 continue;
             }
             batch.half_color = part & 32768 != 0;
-            if phase == 2 && FX_ENABLED == 0 && GROUP_SCRATCH_WORDS >= 7 * 24
+            if FX_ENABLED == 0 && GROUP_SCRATCH_WORDS >= 7 * 24
                 && self.shell_count == 0 && count == 1 && sprite_options == 0 && instance < count_visible
             {
                 let next = visible[instance + 1];
@@ -1342,28 +1497,12 @@ impl Models {
                     continue;
                 }
             }
-            let mut pending = count;
-            while pending != 0 {
-                let mut chunk = pending;
-                if chunk > 8 {
-                    chunk = 8;
-                }
-                batch.word = word;
-                batch.count = chunk;
-                // The linker validates the asset records and their material indices.
-                unsafe {
-                    pass.draw_unlit_asset_batch_at_world(
-                        transform, &self.mesh, materials, &batch, position,
-                    );
-                }
-                word += chunk * 5;
-                pending -= chunk;
-            }
+            batch.word = word;
+            batch.count = count;
+            record_asset_draws(pass, transform, &self.mesh, materials, &mut batch, position);
             instance += 1;
         }
-        if phase == 2 {
-            self.next_alpha = instance;
-        }
+        self.next_alpha = instance;
         pickup_mesh::restore(saved);
     }
 
@@ -1417,6 +1556,31 @@ impl Models {
     }
 }
 
+#[inline]
+fn record_asset_draws(
+    pass: &mut Pass, transform: &mut Transform, mesh: &Mesh, materials: Array<UnlitMaterial>,
+    batch: &mut UnlitAssetDraws, position: Array<u16>,
+) {
+    let mut word = batch.word;
+    let mut pending = batch.count;
+    while pending != 0 {
+        let mut chunk = pending;
+        if chunk > 8 {
+            chunk = 8;
+        }
+        batch.word = word;
+        batch.count = chunk;
+        // The linker validates the asset records and their material indices.
+        unsafe {
+            pass.draw_unlit_asset_batch_at_world(
+                transform, mesh, materials, batch, position,
+            );
+        }
+        word += chunk * 5;
+        pending -= chunk;
+    }
+}
+
 fn blast_atlas_tile(frame: u16, options: u16) -> u16 {
     let band = if options & SPRITE_SMALL_BLAST != 0 { 16 } else { 0 };
     (LIVE_PICKUP_STYLE_COUNT + frame + band) * 2
@@ -1461,15 +1625,6 @@ fn is_tiled_smoke(records: Array<u16>, at: u16) -> bool {
     is_smoke_card(records, at) && records[at + 5] & LIGHT_PART != 0
 }
 
-fn copy_card_center(mut output: Array<u16>, records: Array<u16>, pose: u16) {
-    let mut axis = 0u16;
-    while axis < 3 {
-        let translation = fix32::load_words(records, pose + 9 + axis * 2);
-        fix32::store_words(output, axis * 8 + 6, translation);
-        axis += 1;
-    }
-}
-
 fn billboard_page(records: Array<u16>, at: u16) -> u16 {
     if is_tiled_smoke(records, at) {
         if records[at + 1] & (SPRITE_WIDE_POSE | SPRITE_LOCAL_CARD) != SPRITE_WIDE_POSE { return 0; }
@@ -1498,26 +1653,29 @@ fn wide_sprite_column(records: Array<u16>, pose: u16, shift: u16) -> vec3 {
     )
 }
 
-fn expand_world(mut output: Array<u16>, records: Array<u16>, at: u16) {
+fn expand_world(output: Array<u16>, records: Array<u16>, at: u16) {
     // Each World row takes one component from each packed Q12 column.
-    let mut row = 0u16;
-    let mut basis = at;
-    let mut translation = at + 9;
-    while row < 24 {
-        let x = records[basis];
-        output[row] = x << 4;
-        output[row + 1] = ((x as i16) >> 12) as u16;
-        let y = records[basis + 3];
-        output[row + 2] = y << 4;
-        output[row + 3] = ((y as i16) >> 12) as u16;
-        let z = records[basis + 6];
-        output[row + 4] = z << 4;
-        output[row + 5] = ((z as i16) >> 12) as u16;
-        output[row + 6] = records[translation];
-        output[row + 7] = records[translation + 1];
-        row += 8;
-        basis += 1;
-        translation += 2;
+    let mut destination = output.as_ptr();
+    let mut column = records.as_ptr().add(at as i16);
+    let mut translation = column.add(9);
+    let end = translation.add(6).addr();
+    while translation.addr() != end {
+        unsafe {
+            let x = column.read(0);
+            let y = column.read(3);
+            let z = column.read(6);
+            destination.write(0, x << 4);
+            destination.write(1, ((x as i16) >> 12) as u16);
+            destination.write(2, y << 4);
+            destination.write(3, ((y as i16) >> 12) as u16);
+            destination.write(4, z << 4);
+            destination.write(5, ((z as i16) >> 12) as u16);
+            destination.write(6, translation.read(0));
+            destination.write(7, translation.read(1));
+        }
+        destination = destination.add(8);
+        column = column.add(1);
+        translation = translation.add(2);
     }
 }
 
@@ -1536,32 +1694,48 @@ fn expand_sprite_fractions(mut output: Array<u16>, records: Array<u16>, pose: u1
     }
 }
 
-fn expand_wide_sprite_world(mut output: Array<u16>, records: Array<u16>, pose: u16) {
-    let x = wide_sprite_column(records, pose, 0) * fix!(0.0625);
-    let y = wide_sprite_column(records, pose, 8) * fix!(0.0625);
-    fix32::store_words(output, 0, x.x());
-    fix32::store_words(output, 8, x.y());
-    fix32::store_words(output, 16, x.z());
-    fix32::store_words(output, 2, y.x());
-    fix32::store_words(output, 10, y.y());
-    fix32::store_words(output, 18, y.z());
-    let mut row = 0u16;
-    while row < 24 {
-        output[row + 4] = 0;
-        output[row + 5] = 0;
-        row += 8;
+fn expand_wide_sprite_world(
+    output: Array<u16>, records: Array<u16>, pose: u16, with_center: bool,
+) {
+    // The packed axes are divided by sixteen when the World consumes them.
+    // Split the shifted value directly into its low and signed high words.
+    let mut dest = output.as_ptr();
+    let mut axis = records.as_ptr().add(pose as i16);
+    let mut center = axis.add(9);
+    let end = axis.add(3).addr();
+    while axis.addr() != end {
+        unsafe {
+            let x = axis.read(0);
+            let y = axis.read(3);
+            let fractions = axis.read(6);
+            dest.write(0, (x << 4) | ((fractions >> 4) & 15));
+            dest.write(1, ((x as i16) >> 12) as u16);
+            dest.write(2, (y << 4) | (fractions >> 12));
+            dest.write(3, ((y as i16) >> 12) as u16);
+            dest.write(4, 0);
+            dest.write(5, 0);
+            if with_center {
+                dest.write(6, center.read(0));
+                dest.write(7, center.read(1));
+            };
+        }
+        dest = dest.add(8);
+        axis = axis.add(1);
+        center = center.add(2);
     }
 }
 
-fn draw_light_texture(pass: &mut Pass, world: TransformPtr, range: MeshPtr, sector: u16, size_log2: u16) {
+fn draw_light_texture(
+    pass: &mut Pass, world: &Transform, mesh: &Mesh, draw: &UnlitDraw, sector: u16, size_log2: u16,
+) {
     let sectors = if size_log2 == 6 { 64 } else if size_log2 == 5 { 16 } else { 4 };
     let memory = unsafe { GpuMemory::from_sectors(sector, sectors) };
     let desc = TextureDesc { memory, size_log2, full_mip: false, format: TextureFormat::Rgba4444 };
     let material = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);
-    pass.draw_unlit_material(world, range, &material, 65535, 65535);
+    pass.draw_unlit_material_from_owners(world, mesh, &material, draw);
 }
 
-fn draw_single_pickup(pass: &mut Pass, transform: &mut Transform, mesh: MeshPtr, part: u16, world: Array<u16>) {
+fn draw_single_pickup(pass: &mut Pass, transform: &mut Transform, mesh: &Mesh, part: u16, world: Array<u16>) {
     let stash: Buf<u16, 15> = Buf::new([0; 15]);
     let pose = stash.as_array();
     let sector = pickup_mesh::fallback(part, pose);
@@ -1576,14 +1750,123 @@ fn draw_single_pickup(pass: &mut Pass, transform: &mut Transform, mesh: MeshPtr,
         halt(0x7c15);
     }
     expand_world(world, pose, 0);
-    let handle = transform.ptr();
-    handle.set_unlit_world(world);
-    draw_light_texture(pass, handle, mesh.slice(data[0u16], data[1u16]), sector, 4);
+    unsafe { transform.set_unlit_world(world) };
+    let draw = UnlitDraw { first: data[0u16], length: data[1u16], rg: 65535, ba: 65535 };
+    draw_light_texture(pass, transform, mesh, &draw, sector, 4);
 }
 
 #[inline]
 fn pickup_face(part: u16) -> bool {
     LIVE_PICKUP_STYLE_COUNT != 0 && part >= pickup_mesh::FIRST_FACE && part < SHIELD_FACE_FIRST
+}
+
+#[inline]
+fn depth_writer_precedes(
+    records: Array<u16>, previous: u16, at: u16, lo: u16, hi: i16, view: &Mat3x4,
+) -> bool {
+    // Q16.16 order compares the signed high word and the unsigned low word.
+    let from = previous & 0x3fff;
+    let other_hi = records[from + PART_DEPTH + 1] as i16;
+    if other_hi != hi { return other_hi > hi; }
+    let other_lo = records[from + PART_DEPTH];
+    if other_lo != lo { return other_lo > lo; }
+    depth_writer_tie(records, from, at, view)
+}
+
+// Reuse publication ranks as a seed when the phase count matches. Every
+// item participates in the same exact depth comparison, regardless of
+// whether the current object at that rank changed.
+#[inline(never)]
+fn sort_depth_order(
+    records: Array<u16>, mut parts: Array<u16>, view: &Mat3x4, prior: Ptr, count: u16,
+) {
+    let mut order = unsafe { prior.as_u16_array() };
+    if order[0u16] != count {
+        order[0u16] = count;
+        let mut index = 1u16;
+        while index <= count {
+            order[index] = index;
+            index += 1;
+        }
+    }
+    let mut item = 2u16;
+    let mut previous = order[1u16];
+    while item <= count {
+        let rank = order[item];
+        let part = parts[rank] & 0x3fff;
+        let key = DepthOrderKey { rank, part, depth: fix32::load_words(records, part + PART_DEPTH) };
+        if depth_rank_precedes(records, parts, previous, &key, view) {
+            previous = rank;
+            item += 1;
+            continue;
+        }
+        let mut first = 1u16;
+        let mut end = item - 1;
+        while first < end {
+            let mid = (first + end) >> 1;
+            if depth_rank_precedes(records, parts, order[mid], &key, view) {
+                first = mid + 1;
+            } else {
+                end = mid;
+            }
+        }
+        let mut slot = item;
+        while slot > first {
+            order[slot] = order[slot - 1];
+            slot -= 1;
+        }
+        order[first] = rank;
+        item += 1;
+    }
+    let scratch = map_stage::groups_scratch();
+    let mut output = unsafe { scratch.as_u16_array() };
+    let mut index = 0u16;
+    while index < count {
+        output[index] = parts[order[index + 1]];
+        index += 1;
+    }
+    let mut from = scratch;
+    let mut to = parts.as_ptr().add(1);
+    let mut left = count;
+    while left >= 8 {
+        vec4::export(vec4::import(from), to);
+        from = from.add(8);
+        to = to.add(8);
+        left -= 8;
+    }
+    while left != 0 {
+        unsafe { to.write(0, from.read(0)); }
+        from = from.add(1);
+        to = to.add(1);
+        left -= 1;
+    }
+}
+
+struct DepthOrderKey {
+    rank: u16,
+    part: u16,
+    depth: fix32,
+}
+
+#[inline]
+fn depth_rank_precedes(
+    records: Array<u16>, parts: Array<u16>, rank: u16, current: &DepthOrderKey, view: &Mat3x4,
+) -> bool {
+    let before = parts[rank] & 0x3fff;
+    let depth = fix32::load_words(records, before + PART_DEPTH);
+    if depth != current.depth {
+        return depth > current.depth;
+    }
+    if rank < current.rank {
+        return depth_writer_tie(records, before, current.part, view);
+    }
+    !depth_writer_tie(records, current.part, before, view)
+}
+
+#[inline(never)]
+fn depth_writer_tie(records: Array<u16>, from: u16, at: u16, view: &Mat3x4) -> bool {
+    let forward = vec3::new(view.row2.x, view.row2.y, view.row2.z);
+    view_depth_tail(records, from, forward) <= view_depth_tail(records, at, forward)
 }
 
 fn view_depth_tail(records: Array<u16>, part: u16, row: vec3) -> u16 {
@@ -1627,10 +1910,61 @@ fn sort_cached_alpha(records: Array<u16>, shield: Array<u16>, mut visible: Array
         }
         item += 1;
     }
+    if count >= 32 && count <= GROUP_SCRATCH_WORDS / 5 {
+        sort_alpha_depth_buckets(visible, keys, count);
+    } else {
+        sort_cached_alpha_keys(visible, keys, count);
+    }
+    item = 1;
+    while item <= count {
+        visible[item] = keys[(visible[item] & 65534) + 3];
+        item += 1;
+    }
+}
+
+// Coarse depth buckets partition the list. Each bucket still uses the entire
+// sort key, including the original publication index for exact ties.
+#[inline(never)]
+fn sort_alpha_depth_buckets(mut visible: Array<u16>, keys: Array<u16>, count: u16) {
+    let heads: Buf<u16, 16> = Buf::new([65535; 16]);
+    let mut buckets = heads.as_array();
+    let mut links = unsafe { keys.as_ptr().add((count * 4) as i16).as_u16_array() };
+    let mut item = count;
+    // Prepend in reverse, so each bucket starts in publication order.
+    while item != 0 {
+        let entry = visible[item];
+        let row = entry & 65534;
+        let depth = keys[row + 1] as i16;
+        let bin = (depth >> 1) + 2;
+        let index = if bin < 0 { 0 } else if bin > 15 { 15 } else { bin as u16 };
+        links[row >> 2] = buckets[index];
+        buckets[index] = entry;
+        item -= 1;
+    }
+    let mut first = 1u16;
+    let mut index = 16u16;
+    while index != 0 {
+        index -= 1;
+        let mut entry = buckets[index];
+        let mut end = first;
+        while entry != 65535 {
+            visible[end] = entry;
+            end += 1;
+            entry = links[entry >> 2];
+        }
+        if end - first > 1 {
+            let group = unsafe { visible.as_ptr().add((first - 1) as i16).as_u16_array() };
+            sort_cached_alpha_keys(group, keys, end - first);
+        }
+        first = end;
+    }
+}
+
+fn sort_cached_alpha_keys(mut visible: Array<u16>, keys: Array<u16>, count: u16) {
     let mut gap = 1u16;
     while gap * 3 + 1 < count { gap = gap * 3 + 1; }
     while gap != 0 {
-        item = 1 + gap;
+        let mut item = 1 + gap;
         while item <= count {
             let entry = visible[item];
             let row = entry & 65534;
@@ -1658,11 +1992,6 @@ fn sort_cached_alpha(records: Array<u16>, shield: Array<u16>, mut visible: Array
             item += 1;
         }
         gap = (gap - 1) / 3;
-    }
-    item = 1;
-    while item <= count {
-        visible[item] = keys[(visible[item] & 65534) + 3];
-        item += 1;
     }
 }
 
@@ -1918,7 +2247,7 @@ fn rolls_radius(a: vec3, b: vec3, c: vec3) -> fix32 {
 }
 
 fn model_alpha_cuts(
-    records: Array<u16>, shield: Array<u16>, visible: Array<u16>, view: &Mat3x4, mut cuts: Array<u16>,
+    records: Array<u16>, shield: Array<u16>, visible: Array<u16>, view: &Mat3x4, mut cuts: Array<u16>, second: bool,
 ) {
     let count = visible[0u16];
     if LIVE_PROFILE_FACES == 0 || count < 2 {
@@ -1971,7 +2300,8 @@ fn model_alpha_cuts(
         if profile_mesh(records, at) {
             let kind = records[at + 1];
             let rolls = kind != PROFILE_PARACHUTE;
-            let source = if kind == PROFILE_ROLLS1 { LIVE_PROFILE_ROLLS_VERTEX_WORDS } else { 0 };
+            let source = (2 * second as u16 + (kind == PROFILE_ROLLS1) as u16)
+                * LIVE_PROFILE_ROLLS_VERTEX_WORDS;
             let mut bounds = vertices;
             if rolls {
                 let first = live_shield_folded_sector();
@@ -2062,7 +2392,7 @@ fn assign_sprite_profiles(
     if MAP_PVS_ONLY == 0 {
         static_alpha_cuts(records, shield, visible, count, view, cuts);
     }
-    model_alpha_cuts(records, shield, visible, view, cuts);
+    model_alpha_cuts(records, shield, visible, view, cuts, work & 32768 != 0);
     let mut fold_pixels_left = SHIELD_FOLD_COVERAGE;
     let mut first = 1u16;
     while first <= count {
@@ -2181,11 +2511,15 @@ fn light_run_area(
     let mut x1 = -x0;
     let mut y0 = x0;
     let mut y1 = x1;
-    let mut item = first;
-    while item < end {
+    // The zero-budget union is order independent. Close cards tend to cover
+    // more screen area, so give them the first chance to cross the cutoff.
+    let mut item = if stop_on_large { end - 1 } else { first };
+    let limit = if stop_on_large { first - 1 } else { end };
+    let step = if stop_on_large { 65535 } else { 1 };
+    while item != limit {
         let at = visible[item] & 0x3fff;
+        item += step;
         if profile_mesh(records, at) {
-            item += 1;
             continue;
         }
         if alpha_flags(records, at) & SPRITE_PART == 0 || fix32::load_words(records, at + PART_DEPTH) <= fix!(0.00390625) {
@@ -2247,7 +2581,6 @@ fn light_run_area(
                 *sprite_coverage = pixels;
             }
         }
-        item += 1;
     }
     (unit_screen(x1) - unit_screen(x0)) * (unit_screen(y1) - unit_screen(y0))
 }
@@ -2326,12 +2659,12 @@ fn record_tail(
     let effects = effect_mesh.ptr();
     {
         let mut pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
-        models.record(&mut pass, 0, world.camera(), effects, ALL_PARTS);
-        models.record(&mut pass, 1, world.camera(), effects, ALL_PARTS);
+        models.record_depth_writers(&mut pass, 0, world.camera(), ALL_PARTS);
+        models.record_depth_writers(&mut pass, 1, world.camera(), ALL_PARTS);
     }
     world.record_alpha(commands, selected, color, depth);
     let mut pass = commands.pass(color, depth, ColorLoad::load(), DepthLoad::load());
-    models.record(&mut pass, 2, world.camera(), effects, ALL_PARTS);
+    models.record_alpha(&mut pass, world.camera(), effects, ALL_PARTS);
     models
         .effects
         .record_until(&mut pass, fix!(-32768), effects);
@@ -2461,7 +2794,7 @@ fn run_prepared() {
 pub fn run_prepared_units() {
     let mut gpu = Gpu::init(board_gpu_config());
     if RACE_PROP_COUNT != 0 {
-        let commands = PreparedDraws::new(race_props::backing());
+        let commands = PreparedDraws::new(race_props::backing(false));
         replay_units(&mut gpu, RaceProps::prepare(commands.ptr()));
     } else {
         replay_units(&mut gpu, RaceProps::empty());
@@ -2607,9 +2940,8 @@ pub fn record_units(
                 shadows.transform, shadows.mesh, &UnlitMaterial::colored(), 65535, 0x80ff,
             );
         }
-        let mesh_input = models.mesh.ptr();
-        models.record(&mut pass, 0, camera, mesh_input, ALL_PARTS);
-        models.record(&mut pass, 1, camera, mesh_input, ALL_PARTS);
+        models.record_depth_writers(&mut pass, 0, camera, ALL_PARTS);
+        models.record_depth_writers(&mut pass, 1, camera, ALL_PARTS);
     }
     if cutout_seed {
         let seed_mesh = Mesh::from_native(TRACK_MESH.subset(seed.first, seed.count));
@@ -2636,20 +2968,24 @@ fn record_unit_alpha(
     while shell <= models.shell_count {
         {
             let mut pass = commands.continue_list_pass();
-            models.record(&mut pass, 2, camera, effects, shell);
-            let rows = unsafe { models.shells.as_u16_array() };
-            let depth = fix32::load_words(rows, (shell - 1) * SHELL_WORDS);
-            models.effects.record_until(&mut pass, depth, effects);
+            models.record_alpha(&mut pass, camera, effects, shell);
+            if FX_ENABLED != 0 {
+                let rows = unsafe { models.shells.as_u16_array() };
+                let depth = fix32::load_words(rows, (shell - 1) * SHELL_WORDS);
+                models.effects.record_until(&mut pass, depth, effects);
+            }
         }
         {
             let mut pass = commands.continue_list_pass();
-            models.record(&mut pass, 0, camera, effects, shell);
-            models.record(&mut pass, 1, camera, effects, shell);
+            models.record_depth_writers(&mut pass, 0, camera, shell);
+            models.record_depth_writers(&mut pass, 1, camera, shell);
         }
         shell += 1;
     }
     let mut pass = commands.continue_list_pass();
-    models.record(&mut pass, 2, camera, effects, ALL_PARTS);
-    models.effects.record_until(&mut pass, fix!(-32768), effects);
+    models.record_alpha(&mut pass, camera, effects, ALL_PARTS);
+    if FX_ENABLED != 0 {
+        models.effects.record_until(&mut pass, fix!(-32768), effects);
+    }
     models.record_beams(&mut pass, camera);
 }

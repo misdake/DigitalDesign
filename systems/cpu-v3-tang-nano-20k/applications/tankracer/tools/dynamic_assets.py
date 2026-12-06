@@ -42,7 +42,20 @@ def material_table(name, textures, colored=False):
     )
 
 
-def phase_layout(models, draws, model_count, material_count):
+def depth_tint_run(rows, meshlet_count):
+    if not 2 <= len(rows) <= 8:
+        return False
+    material = rows[0][2]
+    if any(length != 1 or first >= meshlet_count or texture != material
+           for first, length, texture, _, _ in rows):
+        return False
+    # Both ordinary tint and the runtime half-color form need a new World.
+    half_colors = [((rg >> 1) & 0x7f7f, (ba & 0xff00) | ((ba & 255) >> 1))
+                   for _, _, _, rg, ba in rows]
+    return all(left != right for left, right in zip(half_colors, half_colors[1:]))
+
+
+def phase_layout(models, draws, model_count, material_count, meshlet_count=None):
     if len(models) != model_count * 10 or len(draws) % 16:
         raise ValueError('invalid native draw and model layout')
     batches = tuple(struct.iter_unpack('<8H', draws))
@@ -67,9 +80,17 @@ def phase_layout(models, draws, model_count, material_count):
             raise ValueError('model draw batches exceed the runtime word offset')
         # Publish direct word starts so the recorder can select one range.
         opaque, cutout, alpha = map(len, phases)
+        if meshlet_count is not None and (opaque | cutout | alpha) >= 0x0400:
+            raise ValueError('native draw count exceeds the retained draw-count field')
+        opaque_word, cutout_word = opaque, cutout
+        if meshlet_count is not None:
+            if depth_tint_run(phases[0], meshlet_count):
+                opaque_word |= 0x8000
+            if depth_tint_run(phases[1], meshlet_count):
+                cutout_word |= 0x8000
         packed_models.extend(struct.pack('<8H', start * 5, (start + opaque) * 5,
                                          (start + opaque + cutout) * 5,
-                                         opaque, cutout, alpha, radius, distance))
+                                         opaque_word, cutout_word, alpha, radius, distance))
         for phase in phases:
             for batch in phase:
                 packed_draws.extend(struct.pack('<5H', *batch))
@@ -262,7 +283,15 @@ def build(assets, path, camera_data, frame_count, scale):
 
 
 LIVE_MATERIALS_DISABLED = (
+    'pub const LIVE_MESH_SLOT_ROWS:u16=0;\n'
+    'pub const LIVE_MESH_RANGE_COUNT:u16=0;\n'
+    'pub static LIVE_MESH_RANGES:Buf<u16,2>=Buf::new([0,0]);\n'
+    'pub const LIVE_MESH_SLOTS:AssetBytes=MAP_GROUP_DATA;\n'
+    'pub const LIVE_MESH_WRITE_COUNT:u16=0;\n'
+    'pub const LIVE_MESH_WRITE_FIRST:u16=0;\n'
+    'pub const LIVE_MESH_WRITE_MAP:AssetBytes=MAP_GROUP_DATA;\n'
     'pub const LIVE_MATERIALS:u16=0;\n'
+    'pub const LIVE_UFO_BEAM:u16=65535;\n'
     'pub const LIVE_PROFILE_MODEL:u16=65535;\n'
     'pub const LIVE_PROFILE_FACES:u16=0;\n'
     'pub const LIVE_PROFILE_ROLLS0:u16=65535;\n'
@@ -280,10 +309,11 @@ LIVE_MATERIALS_DISABLED = (
     'pub const LIVE_PROJECTED_LIGHT_FACES:u16=0;\n'
     'pub const LIVE_ALPHA_WORDS:u16=0;\n'
     'pub fn live_shield_folded_sector()->u16 {0}\n'
-    'pub fn live_shield_texture_sector(_owner:u16,_folded:bool)->u16 {0}\n'
+    'pub fn live_shield_texture_sector(_folded:bool)->u16 {0}\n'
     'pub fn init_live_materials(output:Array<UnlitMaterial>) {}\n'
     'pub fn live_pickup_light_base()->u16 {0}\n'
     'pub fn live_blast_quad_base()->u16 {0}\n'
+    'pub const LIVE_TILED_SPRITE_DRAW_WORD:u16=65535;\n'
     'pub const LIVE_SMOKE_MESHLET_FIRST:u16=0;\n'
     'pub const LIVE_SMOKE_MATERIAL_FIRST:u16=0;\n'
     'pub fn live_sprite_tile_base()->u16 {0}\n'

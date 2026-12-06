@@ -23,6 +23,7 @@ def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, he
     getters = []
     tables = {}
     heap_words = 0
+    material_index = None
     for name in TABLES:
         pattern = r'pub static ' + name + r':\s*Buf<u16,\s*(\d+)>\s*=\s*Buf::new\(\[([^]]*)\]\);'
         match = re.search(pattern, source)
@@ -33,6 +34,18 @@ def prepare(assets, source, hybrid, incremental, groups, units, scratch=None, he
             raise ValueError(f'invalid selection table {name}')
         if hybrid:
             tables[name] = dict(first_word=len(words), words=len(values))
+            if heap and name == 'MAP_MATERIALS' and len(values) % 4 == 0:
+                rows = list(zip(*[iter(values)] * 4, strict=True))
+                unique = dict.fromkeys(rows)
+                if len(unique) <= 256 and 4 * len(unique) + (len(rows) + 1) // 2 < len(values):
+                    ids = {row: index for index, row in enumerate(unique)}
+                    indices = [ids[row] for row in rows]
+                    tables[name].update(indices_word=len(words) + 4 * len(unique), unique=len(unique))
+                    material_index = tables[name]['indices_word']
+                    values = [word for row in unique for word in row]
+                    for i in range(0, len(indices), 2):
+                        high = indices[i + 1] if i + 1 < len(indices) else 0
+                        values.append(indices[i] | (high << 8))
             getters.append(f'pub fn {name.lower()}()->Array<u16> {{ unsafe {{ '
                            f'Ptr::from_addr({32768 + len(words)}).as_u16_array() }} }}\n')
             words.extend(values)
@@ -119,6 +132,17 @@ pub fn ranges()->Ptr {{Ptr::from_addr({32768+ranges})}}
     else:
         module += 'pub fn borrow_scratch()->u16 {0}\npub fn release_scratch(saved:u16) {}\n'
     (assets.output / 'map_stage.rs').write_text(module)
+    if material_index is None:
+        getters.append('#[inline]\npub fn map_material_offset(id:u16)->u16 {id * 4}\n')
+    else:
+        getters.append(f'''#[inline]
+pub fn map_material_offset(id:u16)->u16 {{
+    let words = unsafe {{Ptr::from_addr({32768 + material_index}).as_u16_array()}};
+    let pair = words[id >> 1];
+    let index = if id & 1 == 0 {{pair & 255}} else {{pair >> 8}};
+    index * 4
+}}
+''')
     return source + ''.join(getters), layout
 
 
@@ -132,8 +156,18 @@ def read_table(folder, name):
         row = stage['tables'][name]
         payload = (folder / 'map_stage_metadata.bin').read_bytes()
         first, count = row['first_word'], row['words']
-        if first < 0 or count < 0 or (first + count) * 2 > len(payload):
+        if first < 0 or count < 0 or ('indices_word' not in row and (first + count) * 2 > len(payload)):
             raise ValueError(f'selection table exceeds metadata: {name}')
+        if 'indices_word' in row:
+            limit = row['indices_word']
+            unique = row['unique']
+            if limit != first + unique * 4 or limit + (count + 7) // 8 > len(payload) // 2:
+                raise ValueError('map material palette exceeds metadata')
+            canonical = struct.unpack_from(f'<{unique * 4}H', payload, first * 2)
+            indices = payload[limit * 2:limit * 2 + count // 4]
+            if any(index >= unique for index in indices):
+                raise ValueError('map material index exceeds its palette')
+            return [word for index in indices for word in canonical[index * 4:index * 4 + 4]]
         return list(struct.unpack_from(f'<{count}H', payload, first * 2))
     source = (folder / 'tankracer_static.rs').read_text()
     match = re.search(r'pub static ' + name + r':.*?Buf::new\(\[(.*?)\]\);', source, re.S)

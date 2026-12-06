@@ -5,6 +5,7 @@ import json
 import math
 import struct
 import zipfile
+from collections import Counter
 
 from gpu_texture_layout import level_offset
 from mesh_source import PositionEncoding, Vertex, encode_mesh
@@ -357,6 +358,88 @@ def append_flame(assets, manifest, payload, shape, meshlets, relocations, first,
 SHIELD_OWNERS = 8
 
 
+def bake_shield_materials(tiles, palette, transfer):
+    def colors(red, green, blue):
+        result = []
+        for row in palette:
+            r, g, b = (min(92, row[i]) for i in (red, green, blue))
+            profile = transfer[max(r, g, b)]
+            result.append((profile[r] >> 4, profile[g] >> 4,
+                           profile[b] >> 4, profile[0] & 15))
+        return result
+
+    def selected(variants, rgba):
+        for variant, (witness, _) in enumerate(variants):
+            if rgba[witness][3] != 0:
+                return variant
+        return len(variants)
+
+    neutral = colors(16, 33, 50)
+    normal = bytearray(8192)
+    folded = bytearray(8192)
+    curves = (0, 2, 4, 5, 7, 8, 10, 11, 12, 13, 13, 14, 14, 15, 15, 15)
+    pairs = []
+    alpha_energy = 0
+    channel_energy = [0, 0, 0]
+    neutral_mask = 0
+    for tile, variants in enumerate(tiles):
+        branches = [indices for _, indices in variants] + [[0x8000] * 256]
+        authored = selected(variants, neutral)
+        if authored < len(variants):
+            neutral_mask |= 1 << tile
+        neutral_indices = branches[authored]
+        for i, index in enumerate(neutral_indices):
+            r, g, b, a = neutral[index & 32767]
+            if index & 32768:
+                a = 0
+            rgb = (r << 12) | (g << 8) | (b << 4)
+            offset = (tile * 256 + i) * 2
+            struct.pack_into('<H', normal, offset, rgb | a)
+            struct.pack_into('<H', folded, offset, rgb | curves[a])
+            alpha_energy += a * a
+            for channel, value in enumerate((r, g, b)):
+                channel_energy[channel] += (value * a) ** 2
+        tile_pairs = []
+        for branch in branches:
+            counter = Counter((left, right) for left, right in zip(neutral_indices, branch)
+                              if not (left | right) & 32768)
+            samples = []
+            for (left, right), count in counter.items():
+                r, g, b, a = neutral[left]
+                if a:
+                    weight = count * a
+                    samples.append((right, weight, weight * r, weight * g, weight * b))
+            tile_pairs.append(samples)
+        pairs.append(tile_pairs)
+
+    def gain(numerator, denominator):
+        return min(255, (numerator + denominator // 2) // max(1, denominator))
+
+    tints = bytearray()
+    for packed in range(4096):
+        rgba = colors((packed >> 8) & 15, ((packed >> 4) & 15) + 17, (packed & 15) + 34)
+        alpha = red = green = blue = mask = 0
+        for tile, variants in enumerate(tiles):
+            branch = selected(variants, rgba)
+            if branch < len(variants):
+                mask |= 1 << tile
+            for index, wa, wr, wg, wb in pairs[tile][branch]:
+                r, g, b, a = rgba[index]
+                alpha += wa * a
+                red += wr * r * a
+                green += wg * g * a
+                blue += wb * b * a
+        a = gain(alpha * 255, alpha_energy)
+        if a:
+            r, g, b = (gain(value * 255 * 255, energy * a)
+                       for value, energy in zip((red, green, blue), channel_energy))
+        else:
+            r = g = b = mask = 0
+        tints.extend(struct.pack('<BBBBH', r, g, b, a, mask))
+    tints.extend(struct.pack('<BBBBH', 255, 255, 255, 255, neutral_mask))
+    return normal, folded, tints
+
+
 def append_shield(assets, data, shape, meshlets, relocations, first, models, draws, symbols):
     palette, transfer, layouts = (data[key] for key in ('paletteRows', 'transfer', 'layouts'))
     vertices, faces = shape['vertices'], shape['faces']
@@ -369,7 +452,7 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
     tables = bytearray()
 
     def place(data):
-        offset = 4096 + len(tables) // 2  # First 8 KiB is the 64×64 native texture.
+        offset = len(tables) // 2
         tables.extend(data)
         if len(tables) & 1:
             tables.append(0)
@@ -378,10 +461,7 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
     def words(values):
         return b''.join(struct.pack('<H', value & 65535) for value in values)
 
-    responses = place(b''.join(bytes(min(92, value) for value in row) + b'\0'
-                              for row in palette))
-    quantized = place(bytes(value for row in transfer for value in row))
-    directory, tiles = [], {}
+    tile_data, tiles = [], {}
     for index, versions in enumerate(layouts):
         if not versions:
             continue  # The source texture is transparent in this UV triangle.
@@ -395,9 +475,11 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
             if (len(indices) != 256 or not 0 <= witness < len(palette)
                     or any(not 0 <= value <= 65535 or (value & 32767) >= len(palette) for value in indices)):
                 raise ValueError('invalid shield edge-fill map')
-            entry.extend((witness, place(words(indices))))
-        directory.extend((entry + [0, 0])[:4])
-    tile_directory = place(words(directory))
+            entry.append((witness, indices))
+        tile_data.append(entry)
+    normal, folded, tints = bake_shield_materials(tile_data, palette, transfer)
+    assets.texture('LIVE_SHIELD_ATLAS', normal, 64, 'Rgba4444')
+    assets.texture('LIVE_SHIELD_FOLDED_ATLAS', folded, 64, 'Rgba4444')
     face_rows = []
     symbols.append('LIVE_SHIELD_ATLAS')
     shield_models = 0
@@ -438,32 +520,23 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
         shield_models += 1
     face_directory = place(words(face_rows))
     point_directory = place(words(component for point in vertices for component in point))
-    cache = 4096 + len(tables) // 2
-    if cache + len(palette) > 16384:
-        raise ValueError('shield tables, texture and computed palette exceed one DSEG page')
+    tint_directory = place(tints)
+    if len(tables) > 32768:
+        raise ValueError('shield geometry and tint data exceed one DSEG page')
     assets.bytes('LIVE_SHIELD_TABLES', tables)
-    constants = dict(RESPONSES=responses, QUANTIZED=quantized, TILES=tile_directory,
-                     TILE_COUNT=len(tiles), FACES=face_directory, SOURCE_FACES=len(faces),
+    constants = dict(TINTS=tint_directory, FACES=face_directory, SOURCE_FACES=len(faces),
                      VERTICES=point_directory, VERTEX_COUNT=len(vertices),
-                     CACHE=cache, COLOR_COUNT=len(palette), TABLE_WORDS=len(tables) // 2,
+                     TABLE_WORDS=len(tables) // 2,
                      OWNERS=SHIELD_OWNERS, FIRST_MESHLET=first_meshlet)
     code = ('mod static_buffer; use static_buffer::StaticBuffer;\n'
             '#[static_buffer] pub const LIVE_SHIELD_BANK:StaticBuffer=StaticBuffer::new(32768,32768);\n'
-            '#[static_buffer] pub const LIVE_SHIELD_FOLDED_BANK:StaticBuffer=StaticBuffer::new(9392,32768);\n'
-            f'#[static_buffer] const LIVE_OPPONENT_SHIELDS:StaticBuffer=StaticBuffer::new({(SHIELD_OWNERS - 1) * 16384},32768);\n'
+            '#[static_buffer] pub const LIVE_SHIELD_FOLDED_BANK:StaticBuffer=StaticBuffer::new(10592,32768);\n'
             'pub const LIVE_PROFILE_ROLLS_VERTEX_WORDS:u16=300;\n'
             'pub fn live_shield_folded_sector()->u16 { LIVE_SHIELD_FOLDED_BANK.first_sector() }\n'
-            'pub fn live_shield_sectors(owner:u16)->u16 { LIVE_OPPONENT_SHIELDS.first_sector() + (owner - 1) * 128 }\n'
-            'pub fn live_shield_texture_sector(owner:u16, folded:bool)->u16 {\n'
-            '    if owner == 0 {\n'
-            '        if folded { return LIVE_SHIELD_FOLDED_BANK.first_sector(); }\n'
-            '        return LIVE_SHIELD_BANK.first_sector();\n'
-            '    }\n'
-            '    live_shield_sectors(owner) + (folded as u16) * 64\n'
-            '}\n'
-            'pub const LIVE_SHIELD_ATLAS:TextureDesc=TextureDesc::from_memory('
-            'GpuMemory::from_buffer(LIVE_SHIELD_BANK),'
-            'TextureLayout::square(64,TextureFormat::Rgba4444,Mipmaps::BaseOnly));\n')
+            'pub fn live_shield_texture_sector(folded:bool)->u16 {\n'
+            '    if folded { return LIVE_SHIELD_FOLDED_ATLAS.memory.first_sector(); }\n'
+            '    LIVE_SHIELD_ATLAS.memory.first_sector()\n'
+            '}\n')
     code += ''.join(f'pub const LIVE_SHIELD_{key}:u16={value};\n' for key, value in constants.items())
     return first, code
 

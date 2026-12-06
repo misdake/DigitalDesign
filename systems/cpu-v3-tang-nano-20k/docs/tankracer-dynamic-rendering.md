@@ -5,6 +5,18 @@ interfaces. Models, light tiles and sampled presentation state are finished
 resources. The application build validates and links them. Authoring and
 conversion run outside the project.
 
+## Combined frame
+
+The combined build gives command recording and its hot SDK calls a shared code
+segment. Simulation updates, scene publication and display handoff use their own
+code paths. Small shared routines can have local copies when the frame's call
+sites cross those boundaries frequently. The application owns this placement.
+
+The recorder expands a wide sprite's packed axes into World words in one pass.
+When the packed pose contains the center used by the local card path, the same
+pass copies the center to the World. The source precision and alpha draw order
+are preserved.
+
 ## Examples
 
 | Option | Camera | Presentation |
@@ -88,6 +100,18 @@ Each phase then walks its list and reads the linked draw rows through the asset 
 Blended parts retain their sorting depth and merge with the light groups in
 source order.
 
+The cached alpha sorter partitions long lists into coarse depth buckets when
+shared group scratch has room. Each bucket uses the full depth, fractional
+depth, light priority and original publication index for ordering. Short lists
+and lists without room for the bucket links use the existing full-list sort.
+
+For a live depth-writing phase with 12 to 32 parts, the banked renderer
+keeps the publication ranks from its last eligible sort. If the count
+matches, those ranks seed the next sort. It compares the current full
+depth and fractional depth, then uses the current publication rank to
+break exact ties. Other lists use the original insertion sort. The two
+phase permutations are CPU-owned and shared across both command slots.
+
 ## Light resources
 
 The selected pickup wave/ray, boost cross/glow/flame, animated shield, projectile
@@ -128,6 +152,26 @@ clips to the selected native view before quantization.
 Sprite depth bias changes depth along the view ray, retaining projected XY.
 Sorting keys use source depth before clipping and bias.
 
+Live light runs select an intensity profile using the union of their projected
+card bounds. Long runs without a shield coverage budget visit the nearest
+cards first, so they can stop as soon as the union exceeds the large-light
+threshold. This traversal only evaluates the profile. Blending still uses the
+original back-to-front order, and coverage-budgeted runs keep their original
+traversal.
+
+The live smoke publisher uses the tiled-sprite draw word emitted by the linker.
+The linker checks that this model has a single alpha draw with its expected
+view bounds. The live effects publisher reads quarter-turn sine and cosine
+pairs from one mapping of the packed driving table. Each smoke card publishes
+that draw directly with its own World
+pose, sort depth and tile selection. Consecutive tiled cards from the same
+explosion share one alpha page map. The publisher flushes the range before
+an intervening sprite so equal-depth cards keep their publication order.
+
+The effects catalog validates and retains the two fixed GLOW trail draw rows
+at initialization. Trail publication reuses their view bounds and draw words.
+Sprites with other layouts still go through the general sprite publisher.
+
 ## RCC preparation and ownership
 
 `rcc/effects.rs` reads the selected range and its group records. Both CBs
@@ -152,7 +196,13 @@ to the meshlet encoder. The scan includes equal-depth lights before that model,
 preserving their original order.
 The linker emits compact native bindings for model and light textures. Pass
 state and packed tint complete the draw, and unlit model updates copy only the
-position matrix.
+position matrix. In live models, the linker marks opaque and cutout ranges of
+two to eight single-meshlet draws that share one material and have distinct
+consecutive tints, including after half-color conversion. The recorder
+resolves the meshlets for the current CB slot in the idle UI scratch span.
+It writes the individual World packets, then encodes the ordered commands
+directly into the owned command page. Ranges crossing a command page use
+the existing span writer.
 
 Dynamic examples default to Prepared static ranges. Each frame establishes
 Target/View, links the selected static ranges and records the moving models
@@ -218,8 +268,8 @@ possible draw ranges.
 Publish the camera, ordered vehicle parts and object changes after the game's
 world and camera updates. Pass the same affine View to static selection and
 all later draw phases. The renderer can prepare the next frame while the GPU
-executes the previous list. Publish changed resident Worlds after the previous
-submission retires and before the next one starts.
+executes the previous list. Publish changed resident Worlds in the recording
+slot before linking its Prepared ranges.
 
 Use stable object IDs with the final pose and visibility for the frame.
 Distinguish pose updates, removal and reset so each slot can reuse its geometry
@@ -275,6 +325,11 @@ reads model transforms and effect parameters from the game state.
 | Boost, shield, spark and debris particles | `vehicles.boost`, `boost_uv`, `shields`, `lines`, `vehicle_debris` | `live_fx` uses the ability timers, pose and animation inputs. The shared line pool and debris packets require separate draw bindings. |
 | Camera and screen presentation | `camera`, `view`, `overlay` | The frame fixture provides the captured View. Both publishers use it for selection and transparent sorting. |
 
+Scene model loading marks ordinary placements eligible for the coarse
+source-coordinate box. Publication checks that box before reading the pose
+basis. Inactive and broken objects still follow their lifetime rules, and
+accepted models stay in the original ordinary and special list order.
+
 Quad positions use Q7 and model translations use Q10. Both convert to Q16.16
 before applying the same map scale and origin. The last quad slot uses
 the pool accessor for its shared tail storage. The quad publisher reserves
@@ -284,10 +339,10 @@ the tint and the linked variant supplies alpha. Light draws use base-level
 bilinear and share a stable back-to-front order with transparent models.
 
 The prop ring links authored IDs to zero-based collider rows with one rendering
-owner per row. Tick, contact, transfer and terminal events mark an ID. After the
-previous GPU list retires, the recorder reads that object's final collider
-and lifetime flags, builds its World, and patches the resident record only
-when its words differ. A retired or fractured object collapses its basis to
+owner per row. Tick, contact, transfer and terminal events mark an ID for both
+CB slots. The recorder reads that object's final collider and lifetime flags,
+builds its World, and patches the recording slot's resident record only when
+its words differ. A retired or fractured object collapses its basis to
 zero with the same translation. An active object restores its live basis.
 The route selection still links one or two Prepared ranges. The host fixture
 uses the asset manifest's draw counts to check every World sector against its
@@ -316,11 +371,25 @@ The render heap lives in the map selection bank. The combined application
 keeps material bindings, selection work and replay-only effect scratch off the
 physics stack.
 
+The model directory caches immutable eight-word descriptors. A cache miss
+reads the row from its containing sector through DSEG3 and restores the caller's mapping.
+The visibility check uses the descriptor's radius and draw distance. A
+visible instance stores its draw spans and depth in one part row and
+adds the row index to the applicable phase queues.
+
 The player's private meshlets keep the reference indices, texture coordinates
 and material ranges. The packer checks each native position against the exact
 authored vertex grid and stores the source vertex offsets. Once the previous
-GPU list retires, a changed part updates the origin and packed position words
-in its private payloads. The shared list submission publishes those writes.
+slot with the same meshlet copy has retired, a changed part updates the origin
+and packed position words in that copy. The shared list submission publishes
+those writes.
+The live player's body and turret use their gameplay damage revisions to
+skip the vertex scan when the recording slot is current. The gun keeps a vertex
+comparison because it also moves independently of those revisions. A changed
+part marks both slots pending, and each slot refreshes on its next use.
+Recorded and finish-driver meshes use the full comparison.
+The position writer fills the mapped payload one page at a time. A meshlet
+whose local grid needs zero shift can pack its coordinate deltas directly.
 Each opponent has one private gun-tip packet using the same position updater.
 The game supplies the four displaced tip vertices and the renderer refreshes
 the packet when their common Z displacement changes.
@@ -378,12 +447,20 @@ ENGLAND TRR2 recording named in `replay.json`.
    IDs. Track travel advances on the completed game update using tread speed,
    yaw and the reverse-brake lock. Recorded boot frames seed the two unsigned
    travel counters for each racer. `live_track_assets.py` verifies that all
-   archived phases share each track's material, topology and packed vertex
-   layout. It retains the animated V words and gives each racer private copies
-   of the reference meshlets. After the previous GPU list retires, the renderer
-   updates those words on visible tracks whose phase changed.
+   archived phases share each track's ordered draw bindings and model bounds.
+   It stores the native phase meshes in immutable draw ranges and shares equal
+   ranges across phases and racers. Each track has one visibility descriptor
+   and forty consecutive draw groups. After publishing the live track pose,
+   the renderer selects its draw group from the travel phase. Racers sharing a
+   slot during the finish handoff use that slot's last published phase.
+   The banked selection page shares repeated native map material rows through
+   a packed index table. This leaves the original map material IDs and draw
+   order intact and gives the render heap space for the larger mesh directory.
    Vehicle shadows project the suspension footprint and its center onto the
-   collision terrain. The renderer batches the resulting untextured meshlets
+   collision terrain. Each point retains its own CPU-side face hint across
+   frames. The terrain sampler validates the current cell and strict face
+   interior before reuse, and the renderer clears the hints on race reset.
+   The renderer batches the resulting untextured meshlets
    between the opaque ground and the vehicles with SrcOver and read-only depth.
    Mipmapped scenery and vehicle materials share a half-level negative LOD bias.
 3. Supply boost and shield state, then projectile, smoke, explosion and
@@ -401,6 +478,10 @@ ENGLAND TRR2 recording named in `replay.json`.
    The recorder combines consecutive faces that share an atlas after
    depth sorting. A conservative depth test rejects whole blast slots
    behind the camera before projecting their vertices.
+   The prepared band projector loads its live origin and camera basis once.
+   Its vector multiplies preserve the original signed low-word products
+   for all 26 packed local vertices. The blast pool quantizes the shared strip
+   vertices once before storing the individual faces with their common appearance.
    For native frame comparisons, keep the reference atlas pages from the
    original capture set. Atlas repacking can change which faces share a
    position grid and therefore change raster coverage at the same View.
@@ -474,20 +555,20 @@ ENGLAND TRR2 recording named in `replay.json`.
    order. The face meshlets use the same straight-alpha tile binding as the
    pickup rays.
    The shield uses the source spin pose and authored single-sided faces.
-   For its color, use the packed live spin color with the reference energy
-   encoding and the source's byte-normalized model UVs. The reference
-   16×16 sampling yields 266 distinct RGB responses across the 18 shield UV
-   triangles, including the solid-white source tint. Prepare those responses,
-   the reference straight-alpha quantization and the edge-fill maps offline.
-   Seven nonempty tile layouts cover the source tint levels. Recolor the
-   resident tiles when the packed spin color changes, after GPU retirement and
-   before recording the next submission. The folded atlas stores the same RGB
-   with alpha rounded to RGBA4444 after applying `a * (2 - a)`. Small isolated
-   faces that fit the intensity budget sample this atlas.
+   Two shared 64×64 RGBA4444 atlases retain the neutral source tint and its
+   edge-fill maps. The folded atlas rounds `a * (2 - a)` to RGBA4444.
+   Small isolated faces that fit the existing coverage budget select the
+   folded atlas. The asset builder fits an 8-bit RGBA tint for each packed
+   spin color using reference alpha and premultiplied RGB. Each drawn face
+   uses its owner's tint and samples one atlas. Fully faded spin colors use
+   zero tint alpha. The per-color fit allows local differences from the
+   reference palette response while retaining the existing draw order and
+   depth rules.
    Use `tools/bake_shield_light.mjs` with the reference `effect_texture.mjs`,
    `render-settings.json`, `live-ability-meshes.json`, and source `HELIX` RGBA
    to regenerate `shield-light.json` in `assets/england/live-sprites.zip`.
-   The native atlas, lookup tables and computed colors occupy one 32 KiB bank.
+   The two atlases occupy 16 KiB. The geometry and tint lookup share one
+   CPU-read page, and the ROLLS vertex cache stays in the separate folded bank.
    The main explosion uses the reference `A_EXP02` triangle tiles. Bake all
    16 animation cells with `tools/bake_blast_sprite.mjs` and the reference
    encoder and settings. The packer builds two resident 64×64 RGBA4444
@@ -511,6 +592,9 @@ ENGLAND TRR2 recording named in `replay.json`.
    smoke and blast cards whose depth offset remains clear of the near clamp
    correct each corner by its own depth before clipping. The center bias
    still supplies the card's sort depth.
+   The biased card scale uses a rounded 20-bit division. For non-negative
+   numerators below a denominator that fits 27 bits, it consumes four
+   quotient bits per iteration. The binary path covers the remaining inputs.
    Consecutive smoke and full-view main blast cards with the same
    reference page share a position grid for up to sixteen faces.
    This logical page follows
@@ -559,14 +643,20 @@ The combined renderer resolves deformable scenery through the same component
 and mesh slot as collision. The packer links each authored vertex to the
 native meshlets that use it. It reserves a distinct writable copy for each
 object that can deform, keeping the original draw groups, UVs and materials.
-The renderer checks the four-word mesh revision. After the previous GPU list
-retires, it re-encodes positions on the native draw's shared grid. Race
-snapshot startup restores these same vertices and the component's hit and
-sampling state before it advances the first recorded update.
+The renderer checks the four-word mesh revision for the recording slot and
+re-encodes positions on the native draw's shared grid when it changes. Meshlets
+share the draw origin when the rounded bounds fit the packed coordinates
+and stay in the signed source range. Race snapshot startup restores these
+same vertices and the component's hit and sampling state before it advances
+the first recorded update.
 
 The dynamic draw queue stores the source Q12 bases and Q16 translations.
 It expands them only when recording World through the existing SDK draw
-entry points. The opaque and cutout phases follow the reference export's
+entry points. The unpacker walks the packed columns and writes one contiguous
+row at a time, preserving the signed basis and the full translation words.
+Opaque and cutout draws share a recorder with World and linked
+row scratch. The alpha recorder merges effects and resumes at each vehicle
+shell boundary. The opaque and cutout phases follow the reference export's
 back-to-front order by part center. Equal Q16 depths compare the discarded
 View dot-product fraction, and exact ties keep publication order. A shared
 sorted index keeps blend ordering across transparent models and light triangles. The Prepared map keeps its existing page and
@@ -605,26 +695,46 @@ elapsed time.
 | Expanding blast band | Bake the local ring at each reachable age, including its initial radius and the authored seam. The 12 quads fit one meshlet with separate UV edges. | Publish the camera-facing World. Keep face ranges for near-plane clipping and for other transparent geometry that interleaves in depth. |
 | FLAME4 | The two local cones already have native faces and style tables. Keep prepared face ranges for each material variant. | Publish the two cone Worlds, then select and sort the visible faces. |
 | A_EXP02 and smoke | The sprite shape and the baked tile variants can stay resident. | Select the cell, place and sort the live card, and use the clipping path at the near plane. |
-| Random blast rays and shield | Reuse local face templates and the palette response tables. | Retain live ray parameters, shield color, visibility and transparent order. |
+| Random blast rays and shield | Reuse local face templates, baked shield atlases and the tint lookup. | Retain live ray parameters, shield color, visibility and transparent order. |
 
 The expanding band starts at radius 10 and adds 45 units per game
 millisecond. The two authored limits are 15,360 and 20,480 units. Over
 the three possible birth phases, the larger limit admits 23 distinct
 radius pairs, including the initial pair. Its 26 pairs of signed local
-coordinates take 104 bytes per shape, or 2,392 bytes for the complete
-schedule. The combined renderer looks up the current radius, reads
-that local shape, and applies the authored fixed-point view transform.
+coordinates take 104 bytes per shape. Each shape occupies one 128-byte
+sector, for 2,944 bytes in the asset. A 40-word directory selects the
+sector by exact radius. The combined renderer applies the authored
+fixed-point view transform to the selected local shape.
 A radius outside the table uses the original projection. Face clipping
 and depth ordering run for the current view.
 
-A Prepared part carries its World resource address and material. The
-enclosing pass supplies the current View. The SDK's resident World update
-replaces the 48-byte unlit position matrix on an idle GPU, using the
-existing aligned transfer path. Overlapped recording requires separate World
-slots with lifetime extending through each dependent submission. Select
-consecutive transparent ranges only after their per-view order is known.
-Measure update and recording cycles, resident bytes and GPU coverage against
-the same combat clip before choosing the final preparation granularity.
+## Frame storage and display cadence
+
+The live renderer acquires the next command buffer while the previous list
+runs. The configured CB slot selects its push data, car shadows, HUD grid,
+mutable meshlets, projected geometry and active-prop Prepared ring. Static
+meshlets, textures, and the CPU clipping and sorting scratch are shared.
+The mesh directory used during recording snapshots the chosen physical
+sectors in the commands. At startup the renderer validates both copies of each
+writable meshlet packet against the mesh's registered storage and packs their
+directory entries into short contiguous runs. A slot change copies those runs
+into the CPU directory before recording. The renderer updates
+the slot's shadow and car meshlets after publishing and sorting live draws.
+It then updates the prop Worlds, records the map prefix with its Prepared
+ring, and records the dynamic draws. Mesh and HUD caches retain pending
+changes until their respective slots next use them.
+
+The two color buffers follow display ownership. After recording the map
+prefix, the CPU can retire a completed GPU list and queue its color buffer
+while recording the rest of the next list. The frame pacer saves the VBlank
+targeted at queue time, including when recording finishes after a later edge.
+It queues the flip once the next
+VBlank can be at least two edges after the previous flip. If either condition
+is still pending, the CPU retires the previous list and queues the flip after
+sealing the next list. A late frame can use any subsequent edge, including
+the third edge. The CPU submits the sealed list after the display applies
+the flip and releases the old scanout reads. The game still advances in
+33, 33, 34 ms steps.
 
 ## Build and checks
 

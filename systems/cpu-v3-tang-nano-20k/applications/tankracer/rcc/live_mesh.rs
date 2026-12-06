@@ -1,4 +1,4 @@
-//! Update native meshlet positions after the previous GPU list retires.
+//! Update native meshlet positions in the recording slot's owned packets.
 use crate::dsl_rt::*;
 use crate::{deform_contact, driving, scene_meshes};
 mod boot_resources;
@@ -9,6 +9,11 @@ use gpu_window::gpu_window_asset_read;
 pub struct PlayerMesh {
     previous: Ptr,
     ready: bool,
+    pending: Buf<u16, 3>,
+    revisions: Buf<u16, 8>,
+    revisions_ready: bool,
+    gun_snapshot: Ptr,
+    gun_words: u16,
 }
 
 impl PlayerMesh {
@@ -17,16 +22,69 @@ impl PlayerMesh {
         if LIVE_PLAYER_VERTEX_WORDS != 0 {
             previous = malloc(LIVE_PLAYER_SNAPSHOT_WORDS);
         }
-        Self { previous, ready: false }
+        Self {
+            previous,
+            ready: false,
+            pending: Buf::new([0; 3]),
+            revisions: Buf::new([0; 8]),
+            revisions_ready: false,
+            gun_snapshot: Ptr::from_addr(0),
+            gun_words: 0,
+        }
     }
 
     pub fn reset(&mut self) {
         self.ready = false;
+        self.revisions_ready = false;
     }
 
-    // The renderer retires the previous GPU list before touching these packets.
+    // The caller supplies both four-word damage revisions for the ordinary
+    // live player. Other sources use the full vertex comparison.
+    pub fn update(
+        &mut self,
+        car: &driving::Car,
+        remap: Array<u16>,
+        second: bool,
+        revisions: Array<u16>,
+    ) {
+        let tracked = revisions.as_ptr().addr() != 0;
+        let slot_bit = 1u16 << second as u16;
+        if tracked && self.revisions_ready
+            && (self.pending[0u16] | self.pending[1u16] | self.pending[2u16]) & slot_bit == 0
+            && self.matches_revisions(revisions) && self.matches_gun(car.gun)
+        {
+            return;
+        }
+        self.update_vertices(car, remap, second);
+        self.revisions_ready = tracked;
+        if tracked {
+            vec4::store_words(self.revisions.as_array(), 0, vec4::load_words(revisions, 0));
+        }
+    }
+
+    fn matches_revisions(&self, current: Array<u16>) -> bool {
+        let cached = self.revisions.as_array();
+        fix32::load_words(current, 0) == fix32::load_words(cached, 0)
+            && fix32::load_words(current, 2) == fix32::load_words(cached, 2)
+            && fix32::load_words(current, 4) == fix32::load_words(cached, 4)
+            && fix32::load_words(current, 6) == fix32::load_words(cached, 6)
+    }
+
+    fn matches_gun(&self, gun: Array<i16>) -> bool {
+        let cached = unsafe { self.gun_snapshot.as_i16_array() };
+        let mut i = 0u16;
+        while i < self.gun_words {
+            if gun[i] != cached[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
     // Submission publishes the CPU stores before the GPU loads the meshlet.
-    pub fn update(&mut self, car: &driving::Car, remap: Array<u16>) {
+    #[inline(never)]
+    fn update_vertices(&mut self, car: &driving::Car, remap: Array<u16>, second: bool) {
         if !gpu_window_asset_read(remap, LIVE_PLAYER_VERTEX_MAP.first_sector, 0, LIVE_PLAYER_VERTEX_WORDS) {
             halt(0x7e36);
         }
@@ -34,6 +92,7 @@ impl PlayerMesh {
         let mut at = 0u16;
         let mut cached = self.previous;
         let mut part = 0u16;
+        let slot_bit = 1u16 << second as u16;
         while part < 3 {
             let count = remap[at];
             let meshlets = remap[at + 1];
@@ -43,6 +102,9 @@ impl PlayerMesh {
                 unsafe { write_dseg_page(3, car.body_page) };
                 source = if part == 0 { car.body_mesh.as_ptr() } else { car.turret_mesh.as_ptr() };
                 source = source.add(4);
+            } else {
+                self.gun_snapshot = cached;
+                self.gun_words = count;
             }
             let mut dirty = !self.ready;
             let mut vertices = unsafe { cached.as_u16_array() };
@@ -57,17 +119,22 @@ impl PlayerMesh {
                 i += 1;
             }
             unsafe { write_dseg_page(3, saved) };
+            if dirty {
+                self.pending[part] = 3;
+            }
+            let needs_write = self.pending[part] & slot_bit != 0;
             let mut meshlet = 0u16;
             while meshlet < meshlets {
                 let sector = remap[at];
                 let count = remap[at + 1];
                 let ids = unsafe { remap.as_ptr().add((at + 2) as i16).as_u16_array() };
-                if dirty {
-                    update_meshlet(vertices, ids, DYN_MESH_BYTES.first_sector + sector, count);
+                if needs_write {
+                    update_meshlet(vertices, ids, meshlet_sector(sector, second), count);
                 }
                 at += count + 2;
                 meshlet += 1;
             }
+            self.pending[part] &= !slot_bit;
             cached = cached.add(count as i16);
             part += 1;
         }
@@ -80,6 +147,7 @@ pub struct OpponentGuns {
     slots: Ptr,
     tip_z: Buf<i16, 9>,
     ready: u16,
+    pending: Buf<u16, 9>,
 }
 
 impl OpponentGuns {
@@ -88,7 +156,7 @@ impl OpponentGuns {
         if !gpu_window_asset_read(unsafe { slots.as_u16_array() }, LIVE_GUN_MAP.first_sector, 0, 27) {
             halt(0x7e36);
         }
-        Self { slots, tip_z: Buf::new([0; 9]), ready: 0 }
+        Self { slots, tip_z: Buf::new([0; 9]), ready: 0, pending: Buf::new([0; 9]) }
     }
 
     pub fn reset(&mut self) {
@@ -100,7 +168,7 @@ impl OpponentGuns {
         slots[slot * 3]
     }
 
-    pub fn update(&mut self, car: &driving::Car, scratch: Array<u16>) {
+    pub fn update(&mut self, car: &driving::Car, scratch: Array<u16>, second: bool) {
         let slot = car.slot;
         let at = slot * 3;
         let slots = unsafe { self.slots.as_u16_array() };
@@ -110,7 +178,11 @@ impl OpponentGuns {
         // The game translates the four tip vertices by the same integer Z offset.
         let tip = car.gun[LIVE_GUN_TIP_Z];
         let bit = 1u16 << slot;
-        if self.ready & bit != 0 && self.tip_z[slot] == tip {
+        let slot_bit = 1u16 << second as u16;
+        if self.ready & bit == 0 || self.tip_z[slot] != tip {
+            self.pending[slot] = 3;
+        }
+        if self.pending[slot] & slot_bit == 0 {
             return;
         }
         let count = slots[at + 2];
@@ -127,22 +199,23 @@ impl OpponentGuns {
         }
         let ids = unsafe { scratch.as_ptr().add(4).as_u16_array() };
         let saved = read_dseg_page(3);
-        update_meshlet(words, ids, DYN_MESH_BYTES.first_sector + scratch[2u16], scratch[3u16]);
+        update_meshlet(words, ids, meshlet_sector(scratch[2u16], second), scratch[3u16]);
         unsafe { write_dseg_page(3, saved) };
         self.tip_z[slot] = tip;
         self.ready |= bit;
+        self.pending[slot] &= !slot_bit;
     }
 }
 
 pub struct SurfaceMeshes {
     map: Ptr,
     revisions: Ptr,
-    ready: u16,
+    ready: Buf<u16, 2>,
 }
 
 impl SurfaceMeshes {
     pub fn reset(&mut self) {
-        self.ready = 0;
+        self.ready = Buf::new([0; 2]);
     }
 
     pub fn new() -> Self {
@@ -150,17 +223,17 @@ impl SurfaceMeshes {
         let mut revisions = Ptr::from_addr(0);
         if LIVE_SURFACE_COUNT != 0 {
             map = malloc(LIVE_SURFACE_COUNT * 3);
-            revisions = malloc(LIVE_SURFACE_COUNT * 4);
+            revisions = malloc(LIVE_SURFACE_COUNT * 8);
             if !gpu_window_asset_read(unsafe { map.as_u16_array() },
                                       LIVE_SURFACE_MAP.first_sector, 0, LIVE_SURFACE_COUNT * 3) {
                 halt(0x7e3a);
             }
         }
-        Self { map, revisions, ready: 0 }
+        Self { map, revisions, ready: Buf::new([0; 2]) }
     }
 
     pub fn model(&mut self, key: u16, object: u16, components: Array<deform_contact::Component>,
-                 scratch: Array<u16>) -> u16 {
+                 scratch: Array<u16>, second: bool) -> u16 {
         if key >= LIVE_SURFACE_COUNT {
             halt(0x7e3a);
         }
@@ -176,12 +249,13 @@ impl SurfaceMeshes {
         let revision = slot * 13 + 4;
         let mut previous = unsafe { self.revisions.as_u16_array() };
         let bit = 1u16 << key;
-        let mut dirty = self.ready & bit == 0;
+        let cache_index = (key + LIVE_SURFACE_COUNT * second as u16) * 4;
+        let mut dirty = self.ready[second as u16] & bit == 0;
         let mut i = 0u16;
         while i < 4 {
             let value = store.records[revision + i];
-            if dirty || previous[key * 4 + i] != value {
-                previous[key * 4 + i] = value;
+            if dirty || previous[cache_index + i] != value {
+                previous[cache_index + i] = value;
                 dirty = true;
             }
             i += 1;
@@ -210,11 +284,11 @@ impl SurfaceMeshes {
             }
             unsafe { write_dseg_page(3, saved) };
             let rolls = model == LIVE_PROFILE_ROLLS0 || model == LIVE_PROFILE_ROLLS1;
-            let reuse = rolls && self.ready & bit != 0 && LIVE_PROFILE_ROLLS_VERTEX_WORDS <= 320;
+            let reuse = rolls && self.ready[second as u16] & bit != 0 && LIVE_PROFILE_ROLLS_VERTEX_WORDS <= 320;
             let changed: Buf<u16, 20> = Buf::new([0; 20]);
             let mut changed_vertices = changed.as_array();
             if rolls {
-                let offset = if model == LIVE_PROFILE_ROLLS0 { 0 } else { LIVE_PROFILE_ROLLS_VERTEX_WORDS };
+                let offset = rolls_cache_offset(model, second);
                 let bank = LIVE_SHIELD_FOLDED_BANK.first_sector() >> 8;
                 unsafe { write_dseg_page(3, bank) };
                 let base = Ptr::from_addr(0xd000 + offset);
@@ -248,14 +322,14 @@ impl SurfaceMeshes {
                 // All meshlets in this material draw use the same grid. A
                 // changed grid invalidates even meshlets with identical XYZ.
                 let same_grid = reuse && shape[0u16] != 0
-                    && existing_grid(DYN_MESH_BYTES.first_sector + ranges[0u16], saved) == grid;
+                    && existing_grid(meshlet_sector(ranges[0u16], second), saved) == grid.shift;
                 let mut part = 0u16;
                 let mut start = 0u16;
                 while part < shape[0u16] {
                     let count = ranges[start + 1];
                     let ids = unsafe { ranges.as_ptr().add((start + 2) as i16).as_u16_array() };
                     if !same_grid || meshlet_changed(changed_vertices, ids, count) {
-                        write_meshlet(vertices, ids, DYN_MESH_BYTES.first_sector + ranges[start], count, grid);
+                        write_meshlet(vertices, ids, meshlet_sector(ranges[start], second), count, &grid);
                     }
                     start += count + 2;
                     part += 1;
@@ -264,10 +338,32 @@ impl SurfaceMeshes {
                 input += 2 + shape[1u16];
                 draw += 1;
             }
-            self.ready |= bit;
+            self.ready[second as u16] |= bit;
         }
         model
     }
+}
+
+pub fn rolls_cache_offset(model: u16, second: bool) -> u16 {
+    (2 * second as u16 + (model != LIVE_PROFILE_ROLLS0) as u16) * LIVE_PROFILE_ROLLS_VERTEX_WORDS
+}
+
+pub fn meshlet_sector(relative: u16, second: bool) -> u16 {
+    if !second {
+        return DYN_MESH_BYTES.first_sector + relative;
+    }
+    if relative < LIVE_MESH_WRITE_FIRST || relative - LIVE_MESH_WRITE_FIRST >= LIVE_MESH_WRITE_COUNT {
+        halt(0x7e36);
+    }
+    let word = relative - LIVE_MESH_WRITE_FIRST;
+    let sector = LIVE_MESH_WRITE_MAP.first_sector + (word >> 6);
+    let saved = read_dseg_page(3);
+    let offset = ((sector & 255) << 6) | (word & 63);
+    unsafe { write_dseg_page(3, sector >> 8) };
+    let target = unsafe { Ptr::from_addr(0xc000 + offset).read(0) };
+    unsafe { write_dseg_page(3, saved) };
+    if target == 0 { halt(0x7e36); }
+    DYN_MESH_BYTES.first_sector + target
 }
 
 fn existing_grid(sector: u16, saved: u16) -> u16 {
@@ -293,8 +389,19 @@ fn meshlet_changed(changed: Array<u16>, ids: Array<u16>, count: u16) -> bool {
     false
 }
 
+struct SurfaceGrid {
+    x: i16,
+    y: i16,
+    z: i16,
+    shift: u16,
+    shared: bool,
+}
+
+static LOCAL_POSITION_GRID: SurfaceGrid =
+    SurfaceGrid { x: 0, y: 0, z: 0, shift: 65535, shared: false };
+
 // The archived model exporter uses one absolute position grid per material draw.
-fn surface_grid(vertices: Array<u16>, ranges: Array<u16>, meshlets: u16) -> u16 {
+fn surface_grid(vertices: Array<u16>, ranges: Array<u16>, meshlets: u16) -> SurfaceGrid {
     let mut min_x = 32767i16;
     let mut min_y = 32767i16;
     let mut min_z = 32767i16;
@@ -322,9 +429,20 @@ fn surface_grid(vertices: Array<u16>, ranges: Array<u16>, meshlets: u16) -> u16 
         }
         part += 1;
     }
-    position_shift(max_x as u16 - min_x as u16,
-                   max_y as u16 - min_y as u16,
-                   max_z as u16 - min_z as u16)
+    let shift = position_shift(max_x as u16 - min_x as u16,
+                               max_y as u16 - min_y as u16,
+                               max_z as u16 - min_z as u16);
+    let mut shared = true;
+    if shift != 0 {
+        let bias = (1u16 << (shift - 1)) - 1;
+        min_x = snap_position(min_x, shift, bias);
+        min_y = snap_position(min_y, shift, bias);
+        min_z = snap_position(min_z, shift, bias);
+        shared = shared_axis_fits(min_x, max_x, shift, bias)
+            && shared_axis_fits(min_y, max_y, shift, bias)
+            && shared_axis_fits(min_z, max_z, shift, bias);
+    }
+    SurfaceGrid { x: min_x, y: min_y, z: min_z, shift, shared }
 }
 
 fn position_shift(x: u16, y: u16, z: u16) -> u16 {
@@ -345,50 +463,70 @@ fn absolute_delta(point: u16, origin: i16, shift: u16, bias: u16) -> u16 {
     (point - origin as u16 + bias + parity) >> shift
 }
 
-pub fn update_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16) {
-    write_meshlet(vertices, ids, sector, count, 65535);
+#[inline]
+fn snap_position(point: i16, shift: u16, bias: u16) -> i16 {
+    (absolute_delta(point as u16, 0, shift, bias) << shift) as i16
 }
 
-fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16, grid: u16) {
+fn shared_axis_fits(low: i16, high: i16, shift: u16, bias: u16) -> bool {
+    let last = snap_position(high, shift, bias);
+    // Rounded endpoints can gain a grid step at opposite ties. Keep the
+    // per-meshlet origin when this or a signed wrap escapes the packed range.
+    (high <= 0 || last >= 0)
+        && last >= low
+        && ((last as u16 - low as u16) >> shift) <= 1023
+}
+
+pub fn update_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16) {
+    write_meshlet(vertices, ids, sector, count, &LOCAL_POSITION_GRID);
+}
+
+fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16, grid: &SurfaceGrid) {
     let mut min_x = 32767i16;
     let mut min_y = 32767i16;
     let mut min_z = 32767i16;
-    let mut max_x = -32768i16;
-    let mut max_y = -32768i16;
-    let mut max_z = -32768i16;
     let mut i = 0u16;
-    while i < count {
-        let start = ids[i];
-        let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };
-        let x = point[0u16] as i16;
-        let y = point[1u16] as i16;
-        let z = point[2u16] as i16;
-        min_x = if x < min_x { x } else { min_x };
-        min_y = if y < min_y { y } else { min_y };
-        min_z = if z < min_z { z } else { min_z };
-        if grid == 65535 {
-            max_x = if x > max_x { x } else { max_x };
-            max_y = if y > max_y { y } else { max_y };
-            max_z = if z > max_z { z } else { max_z };
-        }
-        i += 1;
-    }
-    let shift = if grid == 65535 {
-        position_shift(max_x as u16 - min_x as u16,
-                       max_y as u16 - min_y as u16,
-                       max_z as u16 - min_z as u16)
+    let mut shift = grid.shift;
+    let local = shift == 65535;
+    if grid.shared {
+        min_x = grid.x;
+        min_y = grid.y;
+        min_z = grid.z;
     } else {
-        grid
-    };
-    let absolute = grid != 65535 && shift != 0;
+        let mut max_x = -32768i16;
+        let mut max_y = -32768i16;
+        let mut max_z = -32768i16;
+        while i < count {
+            let start = ids[i];
+            let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };
+            let x = point[0u16] as i16;
+            let y = point[1u16] as i16;
+            let z = point[2u16] as i16;
+            min_x = if x < min_x { x } else { min_x };
+            min_y = if y < min_y { y } else { min_y };
+            min_z = if z < min_z { z } else { min_z };
+            if local {
+                max_x = if x > max_x { x } else { max_x };
+                max_y = if y > max_y { y } else { max_y };
+                max_z = if z > max_z { z } else { max_z };
+            }
+            i += 1;
+        }
+        if local {
+            shift = position_shift(max_x as u16 - min_x as u16,
+                                   max_y as u16 - min_y as u16,
+                                   max_z as u16 - min_z as u16);
+        }
+    }
+    let absolute = !local && shift != 0;
     let round = (shift != 0) as u16;
     let step = 1u16 << shift;
     let mask = step - 1;
     let bias = (step >> 1) - round;
-    if absolute {
-        min_x = (absolute_delta(min_x as u16, 0, shift, bias) << shift) as i16;
-        min_y = (absolute_delta(min_y as u16, 0, shift, bias) << shift) as i16;
-        min_z = (absolute_delta(min_z as u16, 0, shift, bias) << shift) as i16;
+    if absolute && !grid.shared {
+        min_x = snap_position(min_x, shift, bias);
+        min_y = snap_position(min_y, shift, bias);
+        min_z = snap_position(min_z, shift, bias);
     }
     let first_page = sector >> 8;
     let first_word = (sector & 255) << 6;
@@ -404,44 +542,73 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
         header.write(13, (min_z >> 10) as u16);
         header.write(14, 6 + shift);
     }
+    let payload = first_word + 64;
+    if shift == 0 && count * 6 <= 16384 - payload {
+        // Each coordinate is already on the packet grid. The complete
+        // payload stays on the mapped header page.
+        let mut position = base.add(payload as i16);
+        i = 0;
+        while i < count {
+            let point = vertices.as_ptr().add(ids[i] as i16);
+            unsafe {
+                let x = point.read(0) - min_x as u16;
+                let y = point.read(1) - min_y as u16;
+                let z = point.read(2) - min_z as u16;
+                position.write(0, x | (y << 10));
+                position.write(1, (y >> 6) | (z << 4));
+            }
+            position = position.add(6);
+            i += 1;
+        }
+        return;
+    }
     let mut page = first_page;
+    let mut word = payload;
     i = 0;
     while i < count {
-        let word = first_word + 64 + i * 6;
         let target = first_page + (word >> 14);
         if target != page {
             unsafe { write_dseg_page(3, target) };
             page = target;
         }
-        let start = ids[i];
-        let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };
-        let px = point[0u16];
-        let py = point[1u16];
-        let pz = point[2u16];
-        let mut x = 0u16;
-        let mut y = 0u16;
-        let mut z = 0u16;
-        if absolute {
-            x = absolute_delta(px, min_x, shift, bias);
-            y = absolute_delta(py, min_y, shift, bias);
-            z = absolute_delta(pz, min_z, shift, bias);
-        } else {
-            // Round the remainder, keeping carry out of the unsigned distance.
-            let dx = px - min_x as u16;
-            let dy = py - min_y as u16;
-            let dz = pz - min_z as u16;
-            let bx = dx >> shift;
-            let by = dy >> shift;
-            let bz = dz >> shift;
-            x = bx + (((dx & mask) + bias + (bx & round)) >> shift);
-            y = by + (((dy & mask) + bias + (by & round)) >> shift);
-            z = bz + (((dz & mask) + bias + (bz & round)) >> shift);
+        let offset = word & 16383;
+        // Only the first two words of each six-word vertex are written.
+        // A position can fit even when the rest of its vertex straddles a page.
+        let room = (16384 - offset + 4) / 6;
+        let stop = if room < count - i { i + room } else { count };
+        let mut position = base.add(offset as i16);
+        word += (stop - i) * 6;
+        while i < stop {
+            let start = ids[i];
+            let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };
+            let px = point[0u16];
+            let py = point[1u16];
+            let pz = point[2u16];
+            let mut x = 0u16;
+            let mut y = 0u16;
+            let mut z = 0u16;
+            if absolute {
+                x = absolute_delta(px, min_x, shift, bias);
+                y = absolute_delta(py, min_y, shift, bias);
+                z = absolute_delta(pz, min_z, shift, bias);
+            } else {
+                // Round the remainder, keeping carry out of the unsigned distance.
+                let dx = px - min_x as u16;
+                let dy = py - min_y as u16;
+                let dz = pz - min_z as u16;
+                let bx = dx >> shift;
+                let by = dy >> shift;
+                let bz = dz >> shift;
+                x = bx + (((dx & mask) + bias + (bx & round)) >> shift);
+                y = by + (((dy & mask) + bias + (by & round)) >> shift);
+                z = bz + (((dz & mask) + bias + (bz & round)) >> shift);
+            }
+            unsafe {
+                position.write(0, x | (y << 10));
+                position.write(1, (y >> 6) | (z << 4));
+            }
+            position = position.add(6);
+            i += 1;
         }
-        let position = base.add((word & 16383) as i16);
-        unsafe {
-            position.write(0, x | (y << 10));
-            position.write(1, (y >> 6) | (z << 4));
-        }
-        i += 1;
     }
 }

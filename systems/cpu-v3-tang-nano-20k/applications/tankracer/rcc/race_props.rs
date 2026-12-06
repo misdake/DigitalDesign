@@ -13,6 +13,7 @@ const POSE_ROW: u16 = 26;
 
 pub struct RaceProps {
     part: PreparedDrawsPtr,
+    second_part: PreparedDrawsPtr,
     offsets: Ptr,
     first: u16,
     count: u16,
@@ -23,8 +24,8 @@ pub struct RaceProps {
     moved: bool,
 }
 
-pub fn backing() -> PreparedMemory {
-    let start = race_prop_sector();
+pub fn backing(second: bool) -> PreparedMemory {
+    let start = race_prop_sector(second);
     let codes = unsafe { GpuMemory::from_sectors(start, PROP_COMMAND_SECTORS) };
     let push = unsafe { GpuMemory::from_sectors(start + PROP_COMMAND_SECTORS, PROP_PUSH_SECTORS) };
     PreparedMemory::new(codes, push)
@@ -34,6 +35,7 @@ impl RaceProps {
     pub fn empty() -> Self {
         Self {
             part: PreparedDrawsPtr::unbound(),
+            second_part: PreparedDrawsPtr::unbound(),
             offsets: Ptr::from_addr(0),
             first: 0,
             count: 65535,
@@ -48,8 +50,24 @@ impl RaceProps {
     pub fn prepare(part: PreparedDrawsPtr) -> Self {
         let mut result = Self::empty();
         result.part = part;
+        result.second_part = part;
         result.offsets = malloc(RACE_PROP_COUNT + 1);
-        let mut offsets = unsafe { result.offsets.as_u16_array() };
+        result.record_ring(part, false);
+        let offsets = unsafe { result.offsets.as_u16_array() };
+        result.mock_world_count = find_worlds(
+            false, offsets[PROP_MOCK_SLOT], offsets[PROP_MOCK_SLOT + 1],
+            result.mock_worlds.as_array(),
+        );
+        result
+    }
+
+    pub fn prepare_second(&mut self, part: PreparedDrawsPtr) {
+        self.record_ring(part, true);
+        self.second_part = part;
+    }
+
+    fn record_ring(&self, part: PreparedDrawsPtr, second: bool) {
+        let mut offsets = unsafe { self.offsets.as_u16_array() };
         let bounds: Buf<u16, 26> = Buf::new([0; 26]);
         let pose = bounds.as_array();
         let world = Transform::new(Pose::identity());
@@ -84,7 +102,11 @@ impl RaceProps {
                 halt(0x7e20);
             }
             world_ptr.set_unlit_world(pose);
-            offsets[prop] = recorder.mark_slice();
+            let offset = recorder.mark_slice();
+            if second && offsets[prop] != offset {
+                halt(0x7e21);
+            }
+            offsets[prop] = offset;
             let mut at = pose[24u16];
             let end = at + pose[25u16] * 4;
             while at < end {
@@ -110,21 +132,16 @@ impl RaceProps {
             }
             prop += 1;
         }
-        offsets[RACE_PROP_COUNT] = recorder.mark_slice();
+        let end = recorder.mark_slice();
+        if end > PROP_COMMAND_SECTORS * 32 || (second && offsets[RACE_PROP_COUNT] != end) {
+            halt(0x7e21);
+        }
+        offsets[RACE_PROP_COUNT] = end;
         if PROP_ATLAS_GRID != 0 {
             recorder.finish_with_shared_setup();
         } else {
             recorder.finish();
         }
-        if offsets[RACE_PROP_COUNT] > PROP_COMMAND_SECTORS * 32 {
-            halt(0x7e21);
-        }
-        result.mock_world_count = find_worlds(
-            offsets[PROP_MOCK_SLOT],
-            offsets[PROP_MOCK_SLOT + 1],
-            result.mock_worlds.as_array(),
-        );
-        result
     }
 
     pub fn select(&mut self, segment: u16) {
@@ -201,28 +218,45 @@ impl RaceProps {
 }
 
 pub fn link(props: &RaceProps, cb: &mut CommandBuffer) {
+    let part = if cb.slot_index() == 0 { &props.part } else { &props.second_part };
     if props.segments != 0 {
         if PROP_ATLAS_GRID != 0 {
-            cb.link_prepared_range_with_state(props.part, props.commands[0u16], props.commands[1u16]);
+            cb.link_prepared_range_with_state(*part, props.commands[0u16], props.commands[1u16]);
         } else {
-            cb.link_prepared_range(props.part, props.commands[0u16], props.commands[1u16]);
+            cb.link_prepared_range(*part, props.commands[0u16], props.commands[1u16]);
         }
     }
     if props.segments == 2 {
-        cb.link_prepared_range(props.part, 0, props.commands[2u16]);
+        cb.link_prepared_range(*part, 0, props.commands[2u16]);
     }
 }
 
 // Dirty bits are keyed by the world object ID, independent of ring order.
-// The caller has retired its previous submission before editing this CB.
+// The caller owns the selected CB and updates its ring before linking it.
 pub fn apply_live(
     props: &RaceProps,
-    gpu: &mut Gpu,
+    second: bool,
+    world_page: u16,
+    dirty: Array<u16>,
+    lifetimes: Array<u16>,
+    initial: bool,
+) -> u16 {
+    if !initial && !race_props_dirty(dirty) {
+        return 0;
+    }
+    apply_dirty(props, second, world_page, dirty, lifetimes, initial)
+}
+
+#[inline(never)]
+fn apply_dirty(
+    props: &RaceProps,
+    second: bool,
     world_page: u16,
     mut dirty: Array<u16>,
     lifetimes: Array<u16>,
     initial: bool,
 ) -> u16 {
+    let part = if second { &props.second_part } else { &props.part };
     let colliders = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
     let packed: Buf<u16, 24> = Buf::new([0; 24]);
     let mut words = packed.as_array();
@@ -252,7 +286,7 @@ pub fn apply_live(
             }
             unsafe { write_dseg_page(3, saved) };
             live_pose::world_words(pose.as_array(), words, 6, 0);
-            let count = find_worlds(offsets[slot], offsets[slot + 1], worlds.as_array());
+            let count = find_worlds(second, offsets[slot], offsets[slot + 1], worlds.as_array());
             let old = resident.as_array();
             let next = pose.as_array();
             let mut changed = false;
@@ -265,7 +299,7 @@ pub fn apply_live(
                     word += 1;
                 }
                 if word != 24 {
-                    unsafe { gpu.write_resident_world_position(memory, next) };
+                    unsafe { (*part).write_resident_world_position(memory, next) };
                     changed = true;
                 }
                 i += 1;
@@ -278,8 +312,8 @@ pub fn apply_live(
     updates
 }
 
-fn find_worlds(first: u16, end: u16, mut worlds: Array<u16>) -> u16 {
-    let sector = race_prop_sector();
+fn find_worlds(second: bool, first: u16, end: u16, mut worlds: Array<u16>) -> u16 {
+    let sector = race_prop_sector(second);
     let code = unsafe { GpuMemory::from_sectors(sector, PROP_COMMAND_SECTORS) };
     let record: Buf<u16, 16> = Buf::new([0; 16]);
     let mut at = first;

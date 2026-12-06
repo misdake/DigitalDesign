@@ -1,6 +1,6 @@
 //! Batch terrain-conforming vehicle decals into one untextured draw.
 use crate::dsl_rt::*;
-use crate::{ground, integer};
+use crate::{ground, integer, terrain};
 mod dynamic;
 mod gpu_api;
 mod live_fx;
@@ -19,6 +19,18 @@ const GROUND_LIFT: fix32 = fix32::from_words(64, 0);
 // Both command slots share the directory and own eight meshlet packets each.
 #[static_buffer]
 const SHADOW_MESH: StaticBuffer = StaticBuffer::new(128 + 2 * 8 * 256, 8192);
+
+// CPU-only face hints shared by the renderer's alternating command slots.
+static RECEIVER_HINTS: Buf<u16, 80> = Buf::new([0; 80]);
+
+pub fn reset_receivers() {
+    let mut hints = RECEIVER_HINTS.as_array();
+    let mut i = 0u16;
+    while i < 80 {
+        hints[i] = 0;
+        i += 1;
+    }
+}
 
 pub struct Shadows {
     mesh: Mesh,
@@ -84,7 +96,17 @@ impl Shadows {
             let car = &state.cars[owner];
             if drawable_cars & (1u16 << owner) != 0
                 && car.hull[36u16] != 0
-                && project(&mut terrain, car.hull.as_array(), raw, &car.ground)
+                && project(
+                    &mut terrain,
+                    car.hull.as_array(),
+                    raw,
+                    unsafe {
+                        RECEIVER_HINTS
+                            .as_ptr()
+                            .add((owner * 10) as i16)
+                            .as_array::<terrain::ContactHint>()
+                    },
+                )
             {
                 let saved = read_dseg_page(3);
                 write_packet(map(), 64 + (first + count) * PACKET_WORDS, raw);
@@ -110,7 +132,12 @@ fn map() -> Array<u16> {
     }
 }
 
-fn project(terrain: &mut ground::World, hull: Array<u16>, points: Array<u16>, ground: &ground::State) -> bool {
+fn project(
+    terrain: &mut ground::World,
+    hull: Array<u16>,
+    points: Array<u16>,
+    receivers: Array<terrain::ContactHint>,
+) -> bool {
     let origin = vec3::load_words(hull, 0);
     // Contact hulls use world axes; the reduced opponent update writes local
     // corners and its Q12 vehicle basis. Both pass through the same transform.
@@ -133,7 +160,7 @@ fn project(terrain: &mut ground::World, hull: Array<u16>, points: Array<u16>, gr
         i += 1;
     }
     vec3::store_words(points, 24, center * fix!(0.25));
-    terrain.project_heights(points, 5, ground)
+    terrain.project_heights(points, 5, receivers)
 }
 
 fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {

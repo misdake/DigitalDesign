@@ -1,5 +1,8 @@
 use cpu_v3::{device_receive, device_send, halt, load_immediate16};
 use cpu_v3_tang_nano_20k::{boot::pack_single_application, system_cycle_emu::System};
+#[path = "../../build_support/rcc_modules.rs"]
+#[allow(dead_code)]
+mod rcc_modules;
 #[test]
 fn cold_prefix_retains_real_initialization_and_releases_cseg7_cpu() {
     let mut words = load_immediate16(0, 0xc000).to_vec();
@@ -306,4 +309,129 @@ fn main(){{
         system.statistics,
         started.elapsed()
     );
+}
+
+#[test]
+#[ignore = "runs the CPU, GPU and Display through nine hardware VBlanks"]
+fn tankracer_presents_on_the_first_eligible_vblank_after_a_stall() {
+    use cpu_v3::rcc_backend::{self, CompilerOptions};
+    use cpu_v3_tang_nano_20k::{
+        boot::SINGLE_BOOT_STACK, FRAMEBUFFER_A_BASE_WORD, FRAMEBUFFER_B_BASE_WORD,
+    };
+    use std::path::Path;
+
+    let source = r#"
+mod frame_present; use frame_present::FramePresent;
+mod gpu_api; use gpu_api::*;
+mod gpu_board; use gpu_board::*;
+fn wait_edge() {
+    let frame = dev_recv(3, 0);
+    dev_send(0, 6, 3);
+    dev_send(0, 7, frame);
+}
+fn submit(gpu: &mut Gpu, color: ColorBufferPtr, depth: DepthBufferPtr) {
+    let mut cb = gpu.command_buffer();
+    cb.begin_list(1);
+    let mut pass = cb.pass(color, depth, ColorLoad::clear(Rgb565::from_raw(0x13a5)), DepthLoad::load());
+    pass.end_for_list();
+    let list = cb.finish_list();
+    gpu.submit_list(list);
+}
+fn main() {
+    let mut gpu = Gpu::init(board_gpu_config());
+    let a = board_color_a();
+    let b = board_color_b();
+    let depth = board_depth();
+    let mut pacing = FramePresent::open();
+    submit(&mut gpu, b.ptr(), depth.ptr());
+    gpu.wait_list();
+    pacing.present(b.ptr());
+
+    submit(&mut gpu, a.ptr(), depth.ptr());
+    wait_edge();
+    if !pacing.can_queue() || !gpu.try_wait_list() { halt(0xbad1); }
+    pacing.queue(a.ptr());
+    // Recording resumes after the queued swap and one further VBlank.
+    wait_edge();
+    wait_edge();
+    pacing.finish();
+
+    submit(&mut gpu, b.ptr(), depth.ptr());
+    gpu.wait_list();
+    pacing.present(b.ptr());
+
+    submit(&mut gpu, a.ptr(), depth.ptr());
+    gpu.wait_list();
+    // Miss the next 30 Hz deadline. The following VBlank is still eligible.
+    wait_edge();
+    wait_edge();
+    pacing.present(a.ptr());
+    halt(0x600d);
+}"#;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut options = CompilerOptions::for_separate_code_and_data_segments(0);
+    options.stack_init = SINGLE_BOOT_STACK;
+    let parsed = rcc_modules::compile_explicit_gpu_program_checked(
+        "tankracer-present.rs",
+        source,
+        &options,
+        &root.join("applications/tankracer/rcc"),
+        &root.join("rcc"),
+        "",
+        &rcc::frontend::rustc_check::RustcCheck::new(
+            root.join("../../target/tankracer-present/rustc-check"),
+        ),
+        &mut |_| {},
+    )
+    .unwrap();
+    let static_words = parsed.debug.static_data_end;
+    let program = rcc_backend::try_compile(parsed, &options, "main").unwrap();
+    let bytes: Vec<_> = program
+        .words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let package = pack_single_application(&bytes, static_words).unwrap();
+    let mut system = System::from_preloaded_cold(&package, 0xa55a).unwrap();
+    let mut flips = Vec::new();
+    let mut halted = false;
+    let started = std::time::Instant::now();
+    while system.clock().logic_edges < 11_000_000 {
+        let step = system.step().unwrap();
+        if system.statistics.presents_applied > flips.len() as u64 {
+            let base = u32::from(system.display_register(1))
+                | (u32::from(system.display_register(2)) << 16);
+            flips.push((system.display_register(0), base));
+            eprintln!("TankRacer Display applied {:?}", flips.last().unwrap());
+        }
+        if let Some(cpu) = step.cpu {
+            assert!(!cpu.fault, "fault {} at {}", cpu.fault_code, cpu.fault_pc);
+            if cpu.halted {
+                assert_eq!(cpu.halt_signal, 0x600d, "{flips:?}");
+                halted = true;
+                break;
+            }
+        }
+        if step.instant.logic_rise && system.clock().logic_edges % 100_000 == 0 {
+            assert!(
+                started.elapsed().as_secs() < 900,
+                "host watchdog at {} logic edges, flips {flips:?}",
+                system.clock().logic_edges
+            );
+        }
+    }
+    assert!(halted, "{flips:?}");
+    assert_eq!(system.statistics.gpu_completed, 4);
+    eprintln!("TankRacer observed flips: {flips:?}");
+    let anchor = flips[0].0;
+    assert_eq!(
+        flips,
+        [
+            (anchor, FRAMEBUFFER_B_BASE_WORD),
+            (anchor + 2, FRAMEBUFFER_A_BASE_WORD),
+            (anchor + 4, FRAMEBUFFER_B_BASE_WORD),
+            (anchor + 7, FRAMEBUFFER_A_BASE_WORD),
+        ]
+    );
+    assert_eq!(flips[3].0 % 2, 1);
 }

@@ -15,7 +15,7 @@ import pickup_light_assets
 import spark_assets
 
 
-def append_private_mesh(model_rows, draws, mesh, relocations, model, points, changed=None,
+def append_private_mesh(model_rows, draws, mesh, relocations, mutable, model, points, changed=None,
                         surface=False, reuse=False):
     """Keep native topology, draw ranges, materials and UVs in each mutable copy."""
     if not 0 < len(points) == len(set(map(tuple, points))):
@@ -54,6 +54,7 @@ def append_private_mesh(model_rows, draws, mesh, relocations, model, points, cha
             if changed is not None and changed.isdisjoint(ids):
                 start = meshlet
                 continue
+            mutable.add(offset if reuse else len(mesh))
             if reuse:
                 entries.extend((offset // 128, len(ids), *ids))
                 continue
@@ -71,6 +72,26 @@ def append_private_mesh(model_rows, draws, mesh, relocations, model, points, cha
             vertex_map[1] += 1
             vertex_map.extend(entries)
     return vertex_map
+
+
+def split_mutable_meshlets(mesh, relocations, mutable):
+    """Append only packets written by game geometry and emit both sector choices."""
+    original_bytes = len(mesh)
+    rows = []
+    for directory, offset in sorted(relocations, key=lambda entry: entry[1]):
+        if offset not in mutable:
+            continue
+        if directory & 3 or offset & 127 or len(mesh) & 127:
+            raise ValueError('unaligned mutable meshlet or directory')
+        sectors, = struct.unpack_from('<H', mesh, directory + 2)
+        end = offset + (1 + sectors) * 128
+        if end > original_bytes:
+            raise ValueError('mutable meshlet extends beyond the original payload')
+        rows.append((directory // 4, offset // 128, len(mesh) // 128))
+        mesh.extend(mesh[offset:end])
+    if len(rows) != len(mutable):
+        raise ValueError('mutable meshlet list does not match the native directory')
+    return rows, len(mesh) - original_bytes
 
 
 def alpha_faces(draws, mesh, offsets):
@@ -268,11 +289,11 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                 first, count, *_ = struct.unpack_from('<5H', model_rows, model * 10)
                 player_meshlets += sum(draw[1] for draw in pending[first:first + count])
         track_slots = roles['slots']
-        track_meshlets = sum(sum(draw[1] for draw in all_draws[first:first + count])
-                             for i in track_slots for side in tracks[i]
-                             for first, count, *_ in [original[side[0]]])
         mesh = read('DYN_MESH')
         desc = resources['DYN_MESH']
+        track_phases = live_track_assets.gather(
+            assets, track_slots, tracks, original, all_draws, mesh, desc)
+        track_meshlets = sum(map(len, track_phases[1]))
         offsets = dict(desc['sector_pointers'])
         start, count, _, _, _ = original[roles['landed_parachute']]
         alpha_bounds = b''.join(alpha_order.pack_bounds(
@@ -325,6 +346,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             directory_size += 6
         meshlets = bytearray((directory_size * 4 + 127) & ~127)
         relocations = []
+        mutable_meshlets = set()
         compact = {}
         for index, original_id in enumerate(used_meshlets):
             start = desc['directory_offset'] + original_id * 4
@@ -370,12 +392,13 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         player_first = len(model_rows) // 10 if player_models else 65535
         remap = []
         for model, points in zip(player_models, player_mesh_vertices or (), strict=True):
-            remap.extend(append_private_mesh(model_rows, pending, meshlets, relocations, model, points))
+            remap.extend(append_private_mesh(model_rows, pending, meshlets, relocations,
+                                              mutable_meshlets, model, points))
         gun_map = []
         gun_slots = [65535, 0, 0] * 2
         for shape in track_slots[2:]:
             model = len(model_rows) // 10
-            offsets = append_private_mesh(model_rows, pending, meshlets, relocations,
+            offsets = append_private_mesh(model_rows, pending, meshlets, relocations, mutable_meshlets,
                                           link_model[roles['vehicle_parts'][shape][2]], guns[shape],
                                           {index * 3 for index in gun_tips})
             if offsets[1] != 1:
@@ -396,7 +419,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             model = link_model[placed[obj]]
             first_owner = model not in surface_copies
             private = model if first_owner else len(model_rows) // 10
-            offsets = append_private_mesh(model_rows, pending, meshlets, relocations,
+            offsets = append_private_mesh(model_rows, pending, meshlets, relocations, mutable_meshlets,
                                           model, points, surface=True, reuse=first_owner)
             if placed[obj] == rolls_source:
                 if len(points) != 100:
@@ -443,13 +466,11 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                     if authored_flocks[start + 1:start + 4] != (4, 7, 8):
                         raise ValueError('the authored flock does not have two movable wing tips')
                     points = [authored_flocks[i:i + 3] for i in range(start + 4, start + 28, 3)]
-                    offsets = append_private_mesh(model_rows, pending, meshlets, relocations,
+                    offsets = append_private_mesh(model_rows, pending, meshlets, relocations, mutable_meshlets,
                                                   link_model[roles['flock']], points)
                     if len(offsets) != 16 or offsets[:2] != [24, 1] or offsets[3] != 12:
                         raise ValueError('each flock model must have one twelve-vertex meshlet')
                     flock.extend(offsets[2:])
-        live_track_assets.append(assets, track_slots, tracks, track_travel, original, all_draws,
-                                 mesh, desc, compact_textures, model_rows, pending, meshlets, relocations)
         smoker = len(model_rows) // 10
         first, count, mask, radius, distance = struct.unpack_from(
             '<5H', model_rows, link_model[roles['smoker']] * 10)
@@ -460,8 +481,10 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             tint = min(255, life * 2)
             model_rows.extend(struct.pack('<5H', len(pending), count, mask, radius, distance))
             pending.append((meshlet, span, texture, tint * 257, (ba & 0xff00) | tint, phase, *tail))
+        first_fragment = len(relocations)
         fragment_code, fragment_scratch = live_fragment_assets.append(
             assets, fragments, compact_textures, model_rows, pending, meshlets, relocations)
+        mutable_meshlets.update(offset for _, offset in relocations[first_fragment:])
         shatter_code = live_fragment_assets.append_shatter(
             shatter_rows, shatter_models, compact_textures, model_rows, pending, meshlets, relocations)
         meshlet_count, quad_count, abilities, effect_code = live_sprite_assets.append(
@@ -479,11 +502,38 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                 fragment_catalog / 'sine.i16.bin', meshlets, relocations,
                 model_rows, pending, len(symbols))
             meshlet_count = len(relocations)
+        first_track = len(model_rows) // 10
+        track_models = live_track_assets.append(
+            assets, track_slots, track_travel, track_phases, compact_textures,
+            model_rows, pending, meshlets, relocations)
         model_count = len(model_rows) // 10
         packed = b''.join(struct.pack('<8H', *row) for row in pending)
         model_rows, draws = dynamic_assets.phase_layout(
-            model_rows, packed, model_count, len(symbols) + 1)
+            model_rows, packed, model_count, len(symbols) + 1, len(relocations))
+        model_rows = live_track_assets.keep_phase_zero(model_rows, first_track)
+        model_count = len(model_rows) // 16
+        meshlet_count = len(relocations)
+        smoke_row = struct.unpack_from('<8H', model_rows, 16 * abilities['tiled_sprite'])
+        if smoke_row[3:] != (0, 0, 1, 448, 16384) or smoke_row[:2] != (smoke_row[2],) * 2:
+            raise ValueError('the tiled sprite must have one alpha-only draw')
+        abilities['tiled_sprite_draw_word'] = smoke_row[2]
+        slot_rows, slot_bytes = split_mutable_meshlets(meshlets, relocations, mutable_meshlets)
+        slot_ranges = []
+        for index, _, _ in slot_rows:
+            if slot_ranges and index == sum(slot_ranges[-2:]):
+                slot_ranges[-1] += 1
+            else:
+                slot_ranges.extend((index, 1))
         assets.mesh('DYN_MESH', meshlets, 0, meshlet_count, relocations)
+        assets.bytes('LIVE_MESH_SLOTS', b''.join(
+            struct.pack('<4H', index, source, target, 0)
+            for index, source, target in slot_rows) or bytes(128))
+        write_first = slot_rows[0][1] if slot_rows else 0
+        write_count = slot_rows[-1][1] - write_first + 1 if slot_rows else 0
+        write_map = bytearray(write_count * 2)
+        for _, source_sector, target_sector in slot_rows:
+            struct.pack_into('<H', write_map, (source_sector - write_first) * 2, target_sector)
+        assets.bytes('LIVE_MESH_WRITE_MAP', write_map or bytes(128))
         assets.bytes('DYN_MODELS', model_rows + alpha_bounds + rolls_indices)
         assets.bytes('DYN_DRAWS', draws)
 
@@ -521,6 +571,11 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             f'pub const LIVE_PROJECTED_LIGHT_FACES:u16={projected_faces};\n'
             f'pub const LIVE_ALPHA_WORDS:u16={alpha_words};\n'
             f'pub const DYN_MODEL_COUNT:u16={model_count};\n'
+            f'pub const LIVE_MESH_SLOT_ROWS:u16={len(slot_rows)};\n'
+            f'pub const LIVE_MESH_RANGE_COUNT:u16={len(slot_ranges) // 2};\n'
+            f'pub static LIVE_MESH_RANGES:Buf<u16,{len(slot_ranges) or 2}>=Buf::new({slot_ranges or [0, 0]});\n'
+            f'pub const LIVE_MESH_WRITE_FIRST:u16={write_first};\n'
+            f'pub const LIVE_MESH_WRITE_COUNT:u16={write_count};\n'
             f'pub const LIVE_SMOKE_MESHLET_FIRST:u16={smoke_meshlet_first};\n'
             f'pub const LIVE_SMOKE_MATERIAL_FIRST:u16={len(symbols) + 1};\n'
             f'pub const LIVE_MATERIALS:u16={len(symbols) + 1 + live_sprite_assets.SMOKE_PAGES};\n'
@@ -533,8 +588,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             f'pub const LIVE_FLOCK:u16={flock_model};\n'
             f'pub const LIVE_FLOCK_WORDS:u16={len(flock)};\n'
             f'pub static LIVE_PLACED_BOX:Buf<u16,15>=Buf::new({box});\n'
-            f'pub const LIVE_TRACK_SLOT_WORDS:u16={len(track_slots) * 6};\n'
-            f'pub const LIVE_TRACK_PATCH_WORDS:u16={live_track_assets.PATCH_WORDS};\n'
+            f'pub static LIVE_TRACK_MODELS:Buf<u16,{len(track_models)}>=Buf::new({track_models});\n'
             f'pub const LIVE_SURFACE_COUNT:u16={len(surfaces)};\n'
             f'pub const LIVE_PROFILE_MODEL:u16={link_model[roles["landed_parachute"]]};\n'
             f'pub const LIVE_PROFILE_FACES:u16={len(alpha_bounds) // 16};\n'
@@ -582,12 +636,13 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
     rolls_scratch = 300 + min(48, len(rolls_indices) // 2) if rolls_indices else 0
     return code + fragment_code + shatter_code + effect_code + dynamic_assets.effects_disabled(), dict(
         scope='live-scene', model_count=model_count, meshlets=meshlet_count,
+        mutable_meshlets=len(slot_rows), mutable_slot_bytes=slot_bytes,
+        mesh_slot_metadata_bytes=len(slot_rows) * 8 + write_count * 2 + len(slot_ranges) * 2,
         spark_meshlets=spark_assets.MESHLET_COUNT,
         fragment_objects=len(fragments), fragment_meshlets=fragment_meshlets,
         shatter_objects=len(shatter_rows), shatter_meshlets=shatter_meshlets,
         fragment_scratch_words=fragment_scratch,
-        vehicle_scratch_words=len(track_slots) * 6 + max(len(remap), max(gun_slots[2::3]),
-                                                        live_track_assets.PATCH_WORDS),
+        vehicle_scratch_words=max(len(remap), max(gun_slots[2::3])),
         alpha_profile_words=max(min(256, len(alpha_bounds) // 2), rolls_scratch),
         surface_scratch_words=surface_scratch, surfaces=len(surfaces),
         texture_count=len(symbols), placed_objects=len(placed),

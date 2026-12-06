@@ -305,6 +305,7 @@ pub const COMBINED_APPLICATION: Definition = Definition {
             "render_settings",
             "live_pose",
             "live_renderer",
+            "frame_present",
             "live_mesh",
             "live_fragments",
             "live_scene",

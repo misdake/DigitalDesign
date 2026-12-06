@@ -75,6 +75,28 @@ class RenderStage(unittest.TestCase):
         self.assertIn(source(), code)
         self.assertNotIn('StaticBuffer', (assets.output / 'map_stage.rs').read_text())
 
+    def test_material_palette_preserves_original_indices(self):
+        assets = Assets(self.folder())
+        materials = [1, 7, 0x4040, 0xff40, 2, 13, 0xffff, 0xffff]
+        words = materials * 9 + materials[:4]
+        combined = source().replace(
+            'pub static MAP_MATERIALS:Buf<u16,2>=Buf::new([6,65535]);',
+            f'pub static MAP_MATERIALS:Buf<u16,{len(words)}>=Buf::new({words});',
+        )
+        _, layout = prepare(assets, combined, True, False, 0, 10, heap=True)
+        table = layout['tables']['MAP_MATERIALS']
+        self.assertEqual(table['unique'], 2)
+        self.assertEqual(table['indices_word'], table['first_word'] + 8)
+        (assets.output / 'assets.json').write_text(json.dumps({'render_stage': layout}))
+        self.assertEqual(read_table(assets.output, 'MAP_MATERIALS'), words)
+
+        path = assets.output / layout['metadata_file']
+        broken = bytearray(path.read_bytes())
+        broken[table['indices_word'] * 2 + 1] = 2
+        path.write_bytes(broken)
+        with self.assertRaisesRegex(ValueError, 'index exceeds'):
+            read_table(assets.output, 'MAP_MATERIALS')
+
     def test_invalid_word_and_declared_length_are_rejected(self):
         assets = Assets(self.folder())
         for malformed in (source().replace('[0,65535]', '[-1,65535]'),

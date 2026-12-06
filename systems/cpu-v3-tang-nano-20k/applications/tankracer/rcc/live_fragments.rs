@@ -139,7 +139,7 @@ pub fn publish(
             };
             i += 1;
         }
-        live_mesh::update_meshlet(data, ids, DYN_MESH_BYTES.first_sector + sector, count);
+        live_mesh::update_meshlet(data, ids, live_mesh::meshlet_sector(sector, models.second_recording_slot()), count);
         at += count * 2;
         meshlet += 1;
     }

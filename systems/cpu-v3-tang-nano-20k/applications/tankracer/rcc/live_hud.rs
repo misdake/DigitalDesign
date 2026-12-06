@@ -70,9 +70,9 @@ fn write_banner(grid: &mut UiGrid, x: u16, width: u16, first: u16) {
 }
 
 impl Hud {
-    pub fn new() -> Self {
+    pub fn new(second: bool) -> Self {
         let atlas = UiAtlas::from_desc(RACE_FONT);
-        let mut grid = UiGrid::from_memory(board_ui_memory(false), &atlas);
+        let mut grid = UiGrid::from_memory(board_ui_memory(second), &atlas);
         grid.clear();
         tile_pair(&mut grid, 1, HUD_HEADING);       // lap flag
         grid.write_glyph(4, 0, (HUD_HEADING + 7) as u8); // lap separator
@@ -86,6 +86,12 @@ impl Hud {
             tile += 1;
         }
         Self { grid, last: Buf::new([65535; 12]), item: 65535, signal: 65535 }
+    }
+
+    pub fn reset(&mut self) {
+        self.last = Buf::new([65535; 12]);
+        self.item = 65535;
+        self.signal = 65535;
     }
 
     fn digit(&mut self, slot: u16, x: u16, y: u16, value: u16) {

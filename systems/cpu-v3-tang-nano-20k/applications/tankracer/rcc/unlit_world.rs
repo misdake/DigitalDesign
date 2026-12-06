@@ -98,22 +98,23 @@ impl UnlitWorld {
                 let material = key & 32767;
                 let index = material * 2 + (key >> 15);
                 if map[index] == 0 {
+                    let offset = map_material_offset(material);
                     self.world.set_material(key);
                     let mut state = self.world.opaque.ptr();
                     if words[at + 10] >= OPAQUE_COUNT {
                         state = self.world.blended.ptr();
-                        if map_materials()[material * 4 + 1] & 8 != 0 {
+                        if map_materials()[offset + 1] & 8 != 0 {
                             state = self.world.cutout.ptr();
                         }
                     }
-                    let texture_id = map_materials()[material * 4];
+                    let texture_id = map_materials()[offset];
                     if texture_id == 0 {
                         map[index] = self.unlit.add_colored(state, self.world.material.ptr());
                     } else {
                         let texture = map_texture(texture_id - 1);
                         let mut view = texture.view();
-                        view.set_min_mip_size((map_materials()[material * 4 + 1] >> 1) & 3);
-                        if map_materials()[material * 4 + 1] & 1 != 0 {
+                        view.set_min_mip_size((map_materials()[offset + 1] >> 1) & 3);
+                        if map_materials()[offset + 1] & 1 != 0 {
                             view.set_address_mode(TextureAddressMode::ClampToEdge);
                         }
                         map[index] = self.unlit.add(

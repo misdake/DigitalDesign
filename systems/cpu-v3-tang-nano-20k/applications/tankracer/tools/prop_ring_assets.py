@@ -210,11 +210,27 @@ pub const PROP_MOCK_FRAME:u16={MOCK_FRAME};
 pub const PROP_ATLAS_GRID:u16={grid};
 #[static_buffer]
 pub const RACE_PROP_STORAGE:StaticBuffer=StaticBuffer::new({storage},128);
-pub fn race_prop_sector()->u16 {{ RACE_PROP_STORAGE.first_sector() }}
 '''
+    if native_materials:
+        code += f'''#[static_buffer]
+pub const RACE_PROP_STORAGE_ALT:StaticBuffer=StaticBuffer::new({storage},128);
+pub fn race_prop_sector(second:bool)->u16 {{
+    if second {{ RACE_PROP_STORAGE_ALT.first_sector() }} else {{ RACE_PROP_STORAGE.first_sector() }}
+}}
+'''
+    else:
+        code += 'pub fn race_prop_sector(second:bool)->u16 { RACE_PROP_STORAGE.first_sector() }\n'
     # The archive stores authored entity IDs. World collider rows are zero-based.
     object_ids = [prop['id'] - 1 for prop in props]
     code += f'pub static PROP_OBJECT_IDS:Buf<u16,{len(object_ids)}>=Buf::new([{",".join(map(str, object_ids))}]);\n'
+    masks = {}
+    for object_id in object_ids:
+        if 0 <= object_id < 240:
+            group = object_id >> 4
+            masks[group] = masks.get(group, 0) | (1 << (object_id & 15))
+    dirty_test = ' || '.join(f'(bits[{group}u16] & {mask}) != 0'
+                             for group, mask in sorted(masks.items())) or 'false'
+    code += f'pub fn race_props_dirty(bits:Array<u16>)->bool {{ {dirty_test} }}\n'
     code += f'static PROP_TEXTURES:Buf<TextureDesc,{len(names)}>=Buf::new([{",".join(names)}]);\n'
     code += 'pub fn race_prop_texture(slot:u16)->TextureDesc { PROP_TEXTURES[slot] }\n'
     info = dict(source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -222,6 +238,7 @@ pub fn race_prop_sector()->u16 {{ RACE_PROP_STORAGE.first_sector() }}
                 draw_counts=[model_ranges[p['model']][1] for p in props], excluded=source['excluded'],
                 command_sectors=COMMAND_SECTORS, spans=spans, maximum_selected=max(count for _, count in spans),
                 table_bytes=len(spans) * 4, pose_bytes=len(rows) * 2, prepared_bytes=storage,
+                prepared_slot1_bytes=storage if native_materials else 0,
                 atlas=atlas_info, textures=textures, texture_bytes=texture_bytes,
                 mock_id=MOCK_PROP_ID, mock_frame=MOCK_FRAME)
     return code, info
@@ -238,7 +255,8 @@ pub const PROP_RING_POSES:AssetBytes=MAP_GROUP_DATA;
 pub const PROP_MESH:MeshDesc=TRACK_MESH;
 pub const PROP_RING_ROUTE:AssetBytes=MAP_GROUP_DATA;
 pub static PROP_OBJECT_IDS:Buf<u16,1>=Buf::new([0]);
+pub fn race_props_dirty(bits:Array<u16>)->bool { false }
 pub const PROP_RING_DRAWS:AssetBytes=MAP_GROUP_DATA;
 pub fn race_prop_texture(slot:u16)->TextureDesc { halt(0x7e10); }
-pub fn race_prop_sector()->u16 { halt(0x7e10); }
+pub fn race_prop_sector(second:bool)->u16 { halt(0x7e10); }
 '''

@@ -21,45 +21,60 @@ const WEAPON_PAYLOAD: u16 = 30;
 const NO_VISUAL: u16 = 65535;
 const BROKEN_VISUAL_ONLY: u16 = 65534;
 const SHATTER_MODEL: u16 = 0x4000;
+const PLACED_BOX_MODEL: u16 = 0x2000;
 
 pub struct SceneModels {
     definitions: Ptr,
     surfaces: live_mesh::SurfaceMeshes,
-    previous_wings: Buf<u16, 12>,
+    previous_wings: Buf<u16, 24>,
 }
 
 impl SceneModels {
     pub fn reset(&mut self) {
         self.surfaces.reset();
-        self.previous_wings = Buf::new([32768; 12]);
+        self.previous_wings = Buf::new([32768; 24]);
     }
 
     pub fn new() -> Self {
         let count = PLACED_LIMIT + LIVE_FLOCK_WORDS;
         let definitions = malloc(count);
-        let rows = unsafe { definitions.as_u16_array() };
+        let mut rows = unsafe { definitions.as_u16_array() };
         if !gpu_window_asset_read(rows, LIVE_PLACED_MODELS.first_sector, 0, count) {
             halt(0x7e30);
+        }
+        // Plain placements can take the coarse cull path without checking
+        // special model classes. Large model IDs keep the general path.
+        if DYN_MODEL_COUNT <= PLACED_BOX_MODEL {
+            let mut object = 0u16;
+            while object < PLACED_LIMIT {
+                let model = rows[object];
+                if model < DYN_MODEL_COUNT
+                    && object != 125
+                    && object != 239
+                    && LIVE_PLACED_BOX[object >> 4] & (1u16 << (object & 15)) != 0
+                {
+                    rows[object] = model | PLACED_BOX_MODEL;
+                }
+                object += 1;
+            }
         }
         Self {
             definitions,
             surfaces: live_mesh::SurfaceMeshes::new(),
-            previous_wings: Buf::new([32768; 12]),
+            previous_wings: Buf::new([32768; 24]),
         }
     }
 }
 
-pub struct Publication {
-    at: u16,
+struct Publication {
     groups: u16,
     special: bool,
-    gpu_idle: bool,
     box_bounds: PlacedBounds,
 }
 
 impl Publication {
-    pub fn new(view: &Mat3x4) -> Self {
-        Self { at: 0, groups: 0, special: false, gpu_idle: false, box_bounds: placed_bounds(view) }
+    fn new(view: &Mat3x4) -> Self {
+        Self { groups: 0, special: false, box_bounds: placed_bounds(view) }
     }
 }
 
@@ -77,6 +92,17 @@ fn inside_box(point: vec3, limit: u16) -> bool {
     let span = limit * 2;
     point.x().hi_bits() + limit < span && point.y().hi_bits() + limit < span
         && point.z().hi_bits() + limit < span
+}
+
+#[inline]
+fn source_in_placed_box(pose: Array<u16>, bounds: &PlacedBounds) -> bool {
+    // In [-8,8) high words, the two fixed multiplies cannot wrap.
+    if pose[3u16] + 8 < 16 && pose[5u16] + 8 < 16 && pose[7u16] + 8 < 16 {
+        let x = fix32::load_words(pose, 2);
+        let z = fix32::load_words(pose, 6);
+        return x >= bounds.x_min && x <= bounds.x_max && z >= bounds.z_min && z <= bounds.z_max;
+    }
+    true
 }
 
 fn placed_bounds(view: &Mat3x4) -> PlacedBounds {
@@ -146,21 +172,13 @@ pub fn publish(
     models: &mut Models,
     frame: &live_fx::Frame,
     view: &Mat3x4,
-    progress: &mut Publication,
-    gpu_idle: bool,
 ) -> u16 {
     let incoming = read_dseg_page(3);
     let state = &frame.state[0u16];
-    progress.gpu_idle = gpu_idle;
-    if !progress.special
-        && publish_list(scene, models, &state.runtime.ordinary, frame, view, progress)
-    {
-        progress.special = true;
-        progress.at = 0;
-    }
-    if progress.special {
-        publish_list(scene, models, &state.runtime.special, frame, view, progress);
-    }
+    let mut progress = Publication::new(view);
+    publish_list(scene, models, &state.runtime.ordinary, frame, view, &mut progress);
+    progress.special = true;
+    publish_list(scene, models, &state.runtime.special, frame, view, &mut progress);
     unsafe { write_dseg_page(3, incoming) };
     progress.groups
 }
@@ -173,6 +191,7 @@ pub fn publish_flocks(scene: &mut SceneModels, models: &mut Models, groups: u16,
     let vertices: Buf<u16, 24> = Buf::new([0; 24]);
     let mut source = vertices.as_array();
     let mut previous = scene.previous_wings.as_array();
+    let second = models.second_recording_slot();
     let bank = Ptr::from_addr(0xc000);
     let actors = DRIVING_ACTORS.first_sector() >> 8;
     unsafe { write_dseg_page(3, actors) };
@@ -187,9 +206,10 @@ pub fn publish_flocks(scene: &mut SceneModels, models: &mut Models, groups: u16,
                 let left = wing[4 + wing[1u16] * 3 + 1];
                 let right = wing[4 + wing[2u16] * 3 + 1];
                 let model = group * 2 + slot;
-                if previous[model * 2] != left || previous[model * 2 + 1] != right {
-                    previous[model * 2] = left;
-                    previous[model * 2 + 1] = right;
+                let cache = model * 2 + second as u16 * 12;
+                if previous[cache] != left || previous[cache + 1] != right {
+                    previous[cache] = left;
+                    previous[cache + 1] = right;
                     let mut i = 0u16;
                     while i < 24 {
                         source[i] = wing[4 + i];
@@ -199,7 +219,7 @@ pub fn publish_flocks(scene: &mut SceneModels, models: &mut Models, groups: u16,
                         scene.definitions.add((PLACED_LIMIT + model * 14) as i16).as_u16_array()
                     };
                     let ids = unsafe { remap.as_ptr().add(2).as_u16_array() };
-                    live_mesh::update_meshlet(source, ids, DYN_MESH_BYTES.first_sector + remap[0u16], remap[1u16]);
+                    live_mesh::update_meshlet(source, ids, live_mesh::meshlet_sector(remap[0u16], second), remap[1u16]);
                     unsafe { write_dseg_page(3, actors) };
                 }
                 slot += 1;
@@ -224,7 +244,7 @@ fn publish_list(
     frame: &live_fx::Frame,
     view: &Mat3x4,
     progress: &mut Publication,
-) -> bool {
+) {
     let world_page = frame.world_page;
     let effects_page = frame.effects_page;
     let state = &frame.state[0u16];
@@ -238,7 +258,7 @@ fn publish_list(
     let ids = list.items;
     let stride = if ordered::is_packed(list) { 1 } else { 2 };
     let limit = list.count * stride;
-    let mut at = progress.at;
+    let mut at = 0u16;
     while at < limit {
         let object = ids[at];
         at += stride;
@@ -260,6 +280,19 @@ fn publish_list(
             continue;
         }
         let flags = lifetimes[object * 8 + 7];
+        if DYN_MODEL_COUNT <= PLACED_BOX_MODEL && model & 0xe000 == PLACED_BOX_MODEL {
+            model &= !PLACED_BOX_MODEL;
+            let bounds = &progress.box_bounds;
+            if flags & 129 == 1 && bounds.valid && bounds.source_units {
+                unsafe { write_dseg_page(3, world_page) };
+                let pose = unsafe { bank.add((object * COLLIDER_WORDS) as i16).as_u16_array() };
+                if source_in_placed_box(pose, bounds) {
+                    let basis = if pose[58u16] != 0 { 26 } else { 8 };
+                    models.publish_live_columns(pose, basis, 2, model, view);
+                }
+                continue;
+            }
+        }
         let broken = flags & 128 != 0;
         if flags & 1 == 0 || (model == BROKEN_VISUAL_ONLY && !broken) {
             continue;
@@ -278,14 +311,9 @@ fn publish_list(
             }
         }
         let surface = model & 0x8000 != 0 && !broken;
-        // The two mutable native paths also own the group scratch.
-        if (surface || broken) && !progress.gpu_idle {
-            at -= stride;
-            break;
-        }
         if surface {
             let scratch = unsafe { map_stage::groups_scratch().as_u16_array() };
-            model = scene.surfaces.model(model & 0x7fff, object, frame.deform, scratch);
+            model = scene.surfaces.model(model & 0x7fff, object, frame.deform, scratch, models.second_recording_slot());
         }
         unsafe { write_dseg_page(3, world_page) };
         let pose = unsafe { bank.add((object * COLLIDER_WORDS) as i16).as_u16_array() };
@@ -295,16 +323,9 @@ fn publish_list(
             && LIVE_PLACED_BOX[object >> 4] & (1u16 << (object & 15)) != 0 {
             let bounds = &progress.box_bounds;
             if bounds.source_units {
-                // In [-8,8) high words, the two fixed multiplies cannot wrap.
-                // Points outside this proven interval take the regular model test.
-                if pose[3u16] + 8 < 16 && pose[5u16] + 8 < 16 && pose[7u16] + 8 < 16 {
-                    let x = fix32::load_words(pose, 2);
-                    let z = fix32::load_words(pose, 6);
-                    if x < bounds.x_min || x > bounds.x_max || z < bounds.z_min || z > bounds.z_max {
-                        continue;
-                    }
+                if source_in_placed_box(pose, bounds) {
+                    models.publish_live_columns(pose, basis, 2, model, view);
                 }
-                models.publish_live_columns(pose, basis, 2, model, view);
             } else {
                 let point = live_pose::part_position(pose, 2);
                 if !inside_box(point, 64)
@@ -346,9 +367,7 @@ fn publish_list(
             }
         }
     }
-    progress.at = at;
     progress.groups |= groups;
-    at == limit
 }
 
 fn publish_weapon(models: &mut Models, frame: &live_fx::Frame,

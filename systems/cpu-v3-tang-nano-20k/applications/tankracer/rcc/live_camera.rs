@@ -82,8 +82,9 @@ impl Chase {
         let pose = at(output, 24);
         let x = (view_pitch.lo_bits() & 65532) >> 2;
         let y = (view_yaw.lo_bits() & 65532) >> 2;
-        let pitch_pair = trig_lookup::pair(config.sine, x, 4096 + x);
-        let yaw_pair = trig_lookup::pair(config.sine, y, 4096 + y);
+        let pairs = trig_lookup::quarter_pairs(config.sine, x, y);
+        let pitch_pair = pairs.x();
+        let yaw_pair = pairs.y();
         let sx = n(pitch_pair.lo_bits() as i16);
         let cx = n(pitch_pair.hi_bits() as i16);
         let sy = n(yaw_pair.lo_bits() as i16);

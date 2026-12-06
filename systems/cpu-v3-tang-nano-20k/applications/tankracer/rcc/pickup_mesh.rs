@@ -12,6 +12,7 @@ const PROJECTED_SLOTS: u16 = 16;
 const SLOTS: u16 = PROJECTED_SLOTS + 12;
 const RECORD_WORDS: u16 = 384;
 const FIRST: u16 = 64;
+const MESH_SECTORS: u16 = 1 + SLOTS * (RECORD_WORDS / 64);
 const TRIANGLES: u16 = 16;
 const POLYGON: u16 = FIRST + SLOTS * RECORD_WORDS;
 const POLYGON_WORDS: u16 = 90;
@@ -51,8 +52,15 @@ const PICKUP_GEOMETRY: StaticBuffer = StaticBuffer::new(
     },
 );
 
+#[static_buffer]
+const PICKUP_MESH_ALT: StaticBuffer = StaticBuffer::new(
+    if LIVE_PICKUP_STYLE_COUNT != 0 { MESH_SECTORS as usize * 128 } else { 128 },
+    if LIVE_PICKUP_STYLE_COUNT != 0 { 32768 } else { 128 },
+);
+
 pub struct Batch {
     transform: Transform,
+    second_slot: bool,
     pub next: u16,
     next_smoke: u16,
     faces: u16,
@@ -62,19 +70,12 @@ pub struct Batch {
 impl Batch {
     pub fn new() -> Self {
         if LIVE_PICKUP_STYLE_COUNT != 0 {
-            let saved = read_dseg_page(3);
-            let sector = PICKUP_GEOMETRY.first_sector();
-            let mut words = map();
-            let mut slot = 0u16;
-            while slot < SLOTS {
-                words[2 * slot] = sector + 1 + slot * 6;
-                words[2 * slot + 1] = 5;
-                slot += 1;
-            }
-            unsafe { write_dseg_page(3, saved) };
+            init_directory(PICKUP_GEOMETRY.first_sector());
+            init_directory(PICKUP_MESH_ALT.first_sector());
         }
         Self {
             transform: Transform::new(Pose::identity()),
+            second_slot: false,
             next: 0,
             next_smoke: PROJECTED_SLOTS,
             faces: 0,
@@ -87,6 +88,25 @@ impl Batch {
         self.next_smoke = PROJECTED_SLOTS;
         self.faces = 0;
         self.sources = 0;
+    }
+
+    pub fn select_slot(&mut self, second: bool) {
+        self.second_slot = second;
+    }
+
+    fn write_slot(&self, words: Array<u16>, slot: u16, first: u16, end: u16, atlas: u16) -> u16 {
+        let record = FIRST + slot * RECORD_WORDS;
+        if !self.second_slot {
+            return write_record(words, words, record, first, end, atlas);
+        }
+        // The combined application's stack ends at 0x8000. The packet writer
+        // can borrow DSEG2 while DSEG3 still holds the shared CPU scratch.
+        let saved = read_dseg_page(2);
+        unsafe { write_dseg_page(2, PICKUP_MESH_ALT.first_sector() >> 8) };
+        let target = unsafe { Ptr::from_addr(0x8000).as_u16_array() };
+        let count = write_record(words, target, record, first, end, atlas);
+        unsafe { write_dseg_page(2, saved) };
+        count
     }
 
     // The source record and its alpha index share the caller's bound page.
@@ -330,8 +350,7 @@ impl Batch {
         let saved = read_dseg_page(3);
         let words = map();
         group_grid(words, self.faces);
-        let record = FIRST + self.next * RECORD_WORDS;
-        let count = write_record(words, record, 0, self.faces, atlas);
+        let count = self.write_slot(words, self.next, 0, self.faces, atlas);
         unsafe { write_dseg_page(3, saved) };
         self.faces = 0;
         if count != 0 {
@@ -369,7 +388,7 @@ impl Batch {
                 end += 1;
             }
             let slot = self.next_smoke;
-            write_record(words, FIRST + slot * RECORD_WORDS, start, end, atlas);
+            self.write_slot(words, slot, start, end, atlas);
             self.next_smoke += 1;
             restore(saved);
             self.record_range(pass, slot, 1, atlas);
@@ -397,12 +416,27 @@ impl Batch {
         };
         let material = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);
         // Only the active range needs a directory cache while recording.
-        let backing = unsafe { GpuMemory::from_sectors(PICKUP_GEOMETRY.first_sector(), GEOMETRY_SECTORS) };
+        let sector = if self.second_slot { PICKUP_MESH_ALT.first_sector() } else { PICKUP_GEOMETRY.first_sector() };
+        let backing = unsafe { GpuMemory::from_sectors(sector, MESH_SECTORS) };
         let desc = MeshDesc::from_memory(backing, 0, SLOTS);
         let mesh = Mesh::from_native(desc.subset(first, length));
         let transform = &self.transform;
-        pass.draw_unlit_material(transform.ptr(), mesh.ptr(), &material, 65535, 65535);
+        let draw = UnlitDraw { first: 0, length, rg: 65535, ba: 65535 };
+        pass.draw_unlit_material_from_owners(transform, &mesh, &material, &draw);
     }
+}
+
+fn init_directory(sector: u16) {
+    let saved = read_dseg_page(3);
+    unsafe { write_dseg_page(3, sector >> 8) };
+    let mut words = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+    let mut slot = 0u16;
+    while slot < SLOTS {
+        words[2 * slot] = sector + 1 + slot * 6;
+        words[2 * slot + 1] = 5;
+        slot += 1;
+    }
+    unsafe { write_dseg_page(3, saved) };
 }
 
 fn billboard_atlas(sector: u16, smoke: u16, blast: u16) -> u16 {
@@ -854,7 +888,7 @@ fn group_grid(mut words: Array<u16>, faces: u16) {
     words[GRID + 6] = shift;
 }
 
-fn write_record(mut words: Array<u16>, record: u16, first: u16, end: u16, atlas: u16) -> u16 {
+fn write_record(words: Array<u16>, mut target: Array<u16>, record: u16, first: u16, end: u16, atlas: u16) -> u16 {
     let shift = words[GRID + 6];
     // group_grid bounds every rounded local coordinate to ten bits.
     let origin = vec3::load_words(words, GRID);
@@ -896,12 +930,12 @@ fn write_record(mut words: Array<u16>, record: u16, first: u16, end: u16, atlas:
                     if z > 1023 { z = 1023; }
                 }
                 let to = record + 64 + (count * 3 + corner) * 6;
-                words[to] = x | (y << 10);
-                words[to + 1] = (y >> 6) | (z << 4);
-                words[to + 2] = 0;
-                words[to + 3] = 8176;
-                words[to + 4] = u + atlas_uv(fix32::load_words(words, at + 6));
-                words[to + 5] = v + atlas_uv(fix32::load_words(words, at + 8));
+                target[to] = x | (y << 10);
+                target[to + 1] = (y >> 6) | (z << 4);
+                target[to + 2] = 0;
+                target[to + 3] = 8176;
+                target[to + 4] = u + atlas_uv(fix32::load_words(words, at + 6));
+                target[to + 5] = v + atlas_uv(fix32::load_words(words, at + 8));
                 corner += 1;
             }
             count += 1;
@@ -913,22 +947,22 @@ fn write_record(mut words: Array<u16>, record: u16, first: u16, end: u16, atlas:
     }
     let vertices = count * 3;
     let index = (vertices * 3 + 1) >> 1;
-    words[record] = vertices | (count << 8);
-    words[record + 1] = 20 | (index << 8);
-    words[record + 2] = 0;
-    words[record + 3] = 0;
-    words[record + 4] = 0;
-    words[record + 5] = 0;
-    words[record + 6] = 0;
-    words[record + 7] = 0;
+    target[record] = vertices | (count << 8);
+    target[record + 1] = 20 | (index << 8);
+    target[record + 2] = 0;
+    target[record + 3] = 0;
+    target[record + 4] = 0;
+    target[record + 5] = 0;
+    target[record + 6] = 0;
+    target[record + 7] = 0;
     let mut axis = 0u16;
     while axis < 6 {
-        words[record + 8 + axis] = words[GRID + axis];
-        words[record + 9 + axis] = words[GRID + axis + 1];
+        target[record + 8 + axis] = words[GRID + axis];
+        target[record + 9 + axis] = words[GRID + axis + 1];
         axis += 2;
     }
-    words[record + 14] = shift;
-    words[record + 15] = 0;
+    target[record + 14] = shift;
+    target[record + 15] = 0;
 
     // Three packed 18-bit triangles per u64.
     let mut at = record + 64 + index * 4;
@@ -937,17 +971,17 @@ fn write_record(mut words: Array<u16>, record: u16, first: u16, end: u16, atlas:
         let a = 3 * face;
         let b = a + 3;
         let c = a + 6;
-        words[at] = a | ((a + 1) << 6) | ((a + 2) << 12);
-        words[at + 1] = (a + 2) >> 4;
-        words[at + 2] = 0;
-        words[at + 3] = 0;
+        target[at] = a | ((a + 1) << 6) | ((a + 2) << 12);
+        target[at + 1] = (a + 2) >> 4;
+        target[at + 2] = 0;
+        target[at + 3] = 0;
         if face + 1 < count {
-            words[at + 1] |= (b << 2) | ((b + 1) << 8) | ((b + 2) << 14);
-            words[at + 2] |= (b + 2) >> 2;
+            target[at + 1] |= (b << 2) | ((b + 1) << 8) | ((b + 2) << 14);
+            target[at + 2] |= (b + 2) >> 2;
         }
         if face + 2 < count {
-            words[at + 2] |= (c << 4) | ((c + 1) << 10);
-            words[at + 3] = c + 2;
+            target[at + 2] |= (c << 4) | ((c + 1) << 10);
+            target[at + 3] = c + 2;
         }
         face += 3;
         at += 4;

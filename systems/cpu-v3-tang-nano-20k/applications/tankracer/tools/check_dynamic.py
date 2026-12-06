@@ -83,6 +83,24 @@ class Capture:
         assert meshlets > 0 and len(sector_pointers) == meshlets
 
 class NativeAssets(unittest.TestCase):
+    def test_live_tint_run_flag_requires_distinct_half_colors(self):
+        model = struct.pack('<5H', 0, 2, 1, 64, 256)
+        first = (0, 1, 0, 0x0202, 0xff02, 0, 0, 0)
+        cases = (
+            ('distinct tint', (1, 1, 0, 0x0404, 0xff04, 0, 0, 0), 0x8002),
+            ('same half-color', (1, 1, 0, 0x0303, 0xff03, 0, 0, 0), 2),
+            ('other material', (1, 1, 1, 0x0404, 0xff04, 0, 0, 0), 2),
+            ('multiple meshlets', (1, 2, 0, 0x0404, 0xff04, 0, 0, 0), 2),
+        )
+        for label, second, expected_count in cases:
+            with self.subTest(label=label):
+                packed = struct.pack('<16H', *first, *second)
+                models, draws = phase_layout(model, packed, 1, 2, meshlet_count=3)
+                self.assertEqual(words(models), [0, 10, 10, expected_count, 0, 0, 64, 256])
+                self.assertEqual(words(draws), [*first[:5], *second[:5]])
+                ordinary, _ = phase_layout(model, packed, 1, 2)
+                self.assertEqual(words(ordinary)[3], 2)
+
     def test_pickup_preset_ages_cover_every_fixed_tick_until_release(self):
         asset = pickup_light_assets
         for birth_phase in range(3):
@@ -468,7 +486,9 @@ class NativeAssets(unittest.TestCase):
             placed_model = placed[rows[0]]
             self.assertNotEqual(placed_model, 65535)
             self.assertTrue(all(placed[row] == placed_model for row in rows))
-            self.assertEqual(list(models[placed_model * 8 + 3:placed_model * 8 + 6]), counts)
+            opaque, cutout, alpha = models[placed_model * 8 + 3:placed_model * 8 + 6]
+            # The high bit marks live depth ranges eligible for tint batching.
+            self.assertEqual([opaque & 0x7fff, cutout & 0x7fff, alpha], counts)
         guns = words(native['LIVE_GUN_MAP'])
         records = [guns[start:start + count] for start, count in zip(guns[7:27:3], guns[8:27:3])]
         self.assertEqual(len(records), 7)
