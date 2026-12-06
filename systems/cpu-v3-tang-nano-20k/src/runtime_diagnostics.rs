@@ -118,10 +118,13 @@ fn invoke(
     package: &Path,
     state: Option<&Path>,
 ) -> Result<Value, String> {
+    let tools = std::env::var_os("CPU_V3_ARTIFACT_TOOLS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tools"));
     let mut process = Command::new("python");
     process
         .args(["-X", "utf8", "-B"])
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/application_artifact.py"))
+        .arg(tools.join("application_artifact.py"))
         .arg(command)
         .arg(artifact)
         .arg("--package")

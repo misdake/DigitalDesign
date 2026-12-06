@@ -51,40 +51,54 @@ pub struct TankRacerXInput {
 
 impl TankRacerXInput {
     pub fn map(&mut self, sample: XInputSample) -> ControllerSnapshot {
+        const STEERING: u16 = (1 << 5) | (1 << 7);
+        const LEFT_TURRET: u16 = 1 << 10;
+        const RIGHT_TURRET: u16 = 1 << 11;
         let mut held = 0;
         for (source, destination) in [
-            (0x0020, 0),                    // Back -> Select
-            (0x0010, 3),                    // Start
-            (0x8000, 9),                    // Y -> R2 (rear view)
-            (0x1000 | 0x2000 | 0x0200, 13), // A, B, RB -> Circle (fire)
-            (0x0100 | 0x4000, 15),          // LB, X -> Square (handbrake)
+            (0x0020, 0),  // Back -> Select
+            (0x0040, 1),  // Left stick click -> L3 (horn)
+            (0x0010, 3),  // Start
+            (0x0001, 4),  // D-pad Up
+            (0x0008, 5),  // D-pad Right
+            (0x0002, 6),  // D-pad Down
+            (0x0004, 7),  // D-pad Left
+            (0x8000, 12), // Y -> Triangle (rear view)
+            (0x0100, 10), // LB -> L1 (fire)
+            (0x0200, 11), // RB -> R1 (fire)
+            (0x1000, 14), // A -> Cross (fire)
+            (0x4000, 15), // X -> Square (handbrake)
         ] {
             if sample.buttons & source != 0 {
                 held |= 1 << destination;
             }
         }
         for (value, destination) in [
-            (i32::from(sample.right_trigger), 14), // Cross (throttle)
-            (i32::from(sample.left_trigger), 6),   // Down (brake and reverse)
+            (i32::from(sample.right_trigger), 9), // R2 (throttle)
+            (i32::from(sample.left_trigger), 8),  // L2 (brake and reverse)
         ] {
             held |= self.hysteresis(value, destination, 32, 24);
         }
         let left = i32::from(sample.left[0]);
-        let right = i32::from(sample.right[0]);
-        for (value, destination) in [
-            (-left, 7),   // Left (steer)
-            (left, 5),    // Right (steer)
-            (-right, 10), // L1 (turret)
-            (right, 11),  // R1 (turret)
-        ] {
-            held |= self.hysteresis(value, destination, 9_000, 6_000);
+        let stick_steering =
+            self.hysteresis(-left, 7, 9_000, 6_000) | self.hysteresis(left, 5, 9_000, 6_000);
+        if held & STEERING == 0 {
+            held |= stick_steering;
         }
-        self.held = held;
+        let right = i32::from(sample.right[0]);
+        let turret =
+            self.hysteresis(-right, 10, 9_000, 6_000) | self.hysteresis(right, 11, 9_000, 6_000);
+        self.held = (held & !(STEERING | LEFT_TURRET | RIGHT_TURRET)) | stick_steering | turret;
+        let turret_x = match turret {
+            LEFT_TURRET => 0,
+            RIGHT_TURRET => 255,
+            _ => 128,
+        };
         ControllerSnapshot {
-            mode: InputMode::Digital,
+            mode: InputMode::Analog,
             buttons_active_low: !held,
             left: [128; 2],
-            right: [128; 2],
+            right: [turret_x, 128],
         }
     }
 

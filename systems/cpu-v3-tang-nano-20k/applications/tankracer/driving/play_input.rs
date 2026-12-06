@@ -11,6 +11,15 @@ use dualshock2::*;
 use gamepad::*;
 use time::time_milliseconds;
 
+fn horizontal(axis: u16, buttons: u16, left: u16, right: u16) -> u16 {
+    let held = buttons & (left | right);
+    if held != 0 {
+        return (held == left) as u16 | ((held == right) as u16) << 1;
+    }
+    let x = ds2_axis(axis, 32);
+    (x < 0) as u16 | ((x > 0) as u16) << 1
+}
+
 pub struct Controls {
     buttons: Buf<u16, 10>,
     packet: Buf<u16, 9>,
@@ -21,7 +30,7 @@ pub struct Controls {
 impl Controls {
     pub fn new() -> Self {
         Self {
-            buttons: Buf::new([0; 10]),
+            buttons: Buf::new([0, 0, 0, 128, 128, 128, 128, 0, 0, 0]),
             packet: Buf::new([0; 9]),
             tick_started_ms: 0,
             tick_phase: 0,
@@ -48,32 +57,22 @@ impl Controls {
         let state = self.buttons.as_array();
         ds2_capture(state, self.packet.as_array());
         let held = state[2u16];
-        let mut keys = 0u16;
-        if held & DS2_LEFT != 0 {
-            keys |= 1;
-        }
-        if held & DS2_RIGHT != 0 {
-            keys |= 2;
-        }
-        if held & (DS2_UP | DS2_CROSS) != 0 {
+        let mut keys = horizontal(state[5u16], held, DS2_LEFT, DS2_RIGHT);
+        if held & (DS2_R2 | DS2_UP) != 0 {
             keys |= 4;
         }
-        if held & DS2_DOWN != 0 {
+        if held & (DS2_L2 | DS2_DOWN) != 0 {
             keys |= 8;
         }
         if held & DS2_SQUARE != 0 {
             keys |= 16;
         }
-        if held & DS2_L1 != 0 {
-            keys |= 32;
-        }
-        if held & DS2_R1 != 0 {
-            keys |= 64;
-        }
-        if held & DS2_CIRCLE != 0 {
+        let turret = ds2_axis(state[3u16], 32);
+        keys |= ((turret < 0) as u16) << 5 | ((turret > 0) as u16) << 6;
+        if held & (DS2_L1 | DS2_R1 | DS2_CROSS) != 0 {
             keys |= 128;
         }
-        if held & DS2_L2 != 0 {
+        if held & DS2_L3 != 0 {
             keys |= 256;
         }
         attitude::put(frame, 0, fix32::from_words(dt, 0));
@@ -103,9 +102,9 @@ pub fn pause(pressed: u16) -> bool {
 }
 
 pub fn restart(pressed: u16) -> bool {
-    pressed & (DS2_SELECT | DS2_TRIANGLE) != 0
+    pressed & DS2_SELECT != 0
 }
 
 pub fn rear(buttons: u16) -> bool {
-    buttons & DS2_R2 != 0
+    buttons & DS2_TRIANGLE != 0
 }

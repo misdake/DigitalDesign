@@ -9,15 +9,17 @@ use gpu_v2::system::command::abi::DeviceSubmission;
 use std::{collections::VecDeque, time::Duration};
 
 const RIGHT: u16 = 1 << 5;
-const THROTTLE: u16 = 1 << 14;
-const REAR: u16 = 1 << 9;
+const LEFT: u16 = 1 << 7;
+const THROTTLE: u16 = 1 << 9;
+const REAR: u16 = 1 << 12;
 const RESTART: u16 = 1;
 const START: u16 = 1 << 3;
 const PAUSE_AT: usize = 25;
 const TURN_AT: usize = 112;
 const REAR_AT: usize = 124;
 const FRONT_AT: usize = 127;
-const FRAMES: usize = 130;
+const LEFT_AT: usize = 130;
+const FRAMES: usize = 152;
 const RESTARTED_FRAMES: usize = 4;
 const INPUT_DEVICE: u8 = 5;
 const INPUT_ACK: u8 = 8;
@@ -27,6 +29,7 @@ fn buttons(frame: usize) -> u16 {
         0..TURN_AT => THROTTLE,
         TURN_AT..REAR_AT => THROTTLE | RIGHT,
         REAR_AT..FRONT_AT => THROTTLE | REAR,
+        LEFT_AT..FRAMES => THROTTLE | LEFT,
         _ => THROTTLE,
     }
 }
@@ -34,7 +37,12 @@ fn buttons(frame: usize) -> u16 {
 fn publish(sim: &mut CpuV3SystemSim, held: u16, xbox: Option<&mut TankRacerXInput>) {
     let snapshot = if let Some(mapper) = xbox {
         let mut buttons = 0;
-        for (ds2, xinput) in [(START, 0x0010), (RESTART, 0x0020), (REAR, 0x8000)] {
+        for (ds2, xinput) in [
+            (START, 0x0010),
+            (RESTART, 0x0020),
+            (REAR, 0x8000),
+            (LEFT, 0x0004),
+        ] {
             if held & ds2 != 0 {
                 buttons |= xinput;
             }
@@ -47,9 +55,11 @@ fn publish(sim: &mut CpuV3SystemSim, held: u16, xbox: Option<&mut TankRacerXInpu
         })
     } else {
         ControllerSnapshot {
-            mode: InputMode::Digital,
-            buttons_active_low: !held,
-            left: [128; 2],
+            mode: InputMode::Analog,
+            // Right is a real D-pad input. Left uses the DS2 stick here and
+            // the D-pad in the XInput schedule.
+            buttons_active_low: !(held & !LEFT),
+            left: [if held & LEFT != 0 { 64 } else { 128 }, 128],
             right: [128; 2],
         }
     };
@@ -118,20 +128,25 @@ pub fn run(app: &Path, output: &Path) -> Result<()> {
     let dot = |a: [i32; 4], b: [i32; 4]| {
         i64::from(a[0]) * i64::from(b[0]) + i64::from(a[2]) * i64::from(b[2])
     };
-    let turn = (i64::from(a[0]) * i64::from(b[2]) - i64::from(a[2]) * i64::from(b[0])).abs();
-    if turn < 1 << 25
+    let turn = |a: [i32; 4], b: [i32; 4]| {
+        i64::from(a[0]) * i64::from(b[2]) - i64::from(a[2]) * i64::from(b[0])
+    };
+    let right = turn(a, b);
+    let left = turn(views[LEFT_AT - 1], views[FRAMES - 1]);
+    if right.abs().min(left.abs()) < 1 << 25
+        || right.signum() == left.signum()
         || dot(b, rear) >= -(1 << 30)
         || dot(rear, front) >= -(1 << 30)
         || pictures[REAR_AT] == pictures[REAR_AT - 1]
         || pictures[FRONT_AT] == pictures[REAR_AT]
     {
         return Err(format!(
-            "expected turning, rear and restored forward View: {a:?} {b:?} {rear:?} {front:?}"
+            "expected opposite steering and held rear View: right {right}, left {left}, views {b:?} {rear:?} {front:?}"
         )
         .into());
     }
     println!(
-        "{FRAMES} fixed updates and presents match between raw DS2 and Xbox input, including Y hold and release. Menu pauses and resumes; Select and View restart during racing and pause."
+        "{FRAMES} updates and presents match between DS2 and XInput, including trigger throttle, D-pad and stick steering, held rear view, pause and restart."
     );
     Ok(())
 }

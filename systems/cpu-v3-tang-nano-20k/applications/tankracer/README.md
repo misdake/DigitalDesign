@@ -13,21 +13,22 @@ cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-comb
 The window accepts the keyboard and Windows XInput slot 0. A held keyboard
 control takes priority. Keep the window focused while playing.
 
-| Keyboard | XInput | Action |
-| --- | --- | --- |
-| W / Up | RT | Accelerate |
-| S / Down | LT | Brake / reverse |
-| A, D / Left, Right | Left stick | Steer |
-| F | LB / X | Handbrake |
-| Q, E | Right stick | Turn turret |
-| Space | A / B / RB | Fire |
-| Left Shift | | Horn |
-| Hold R | Hold Y | Rear view |
-| Enter | Menu / Start | Pause / resume |
-| Backspace / T | View / Back | Restart the race |
+| Action | DualShock 2 on Tang Nano 20K | XInput | Keyboard |
+| --- | --- | --- | --- |
+| Accelerate | R2 / D-pad Up | RT / D-pad Up | W / Up |
+| Brake / reverse | L2 / D-pad Down | LT / D-pad Down | S / Down |
+| Steer | D-pad Left/Right or left stick | D-pad Left/Right or left stick | A, D / Left, Right |
+| Handbrake | Square | X | F |
+| Turn turret | Right stick | Right stick | Q, E |
+| Fire | L1 / R1 / Cross | LB / RB / A | Space |
+| Horn | L3 | Left stick click | Left Shift |
+| Rear view | Hold Triangle | Hold Y | Hold R |
+| Pause / resume | Start | Menu / Start | Enter |
+| Restart the race | Select | View / Back | Backspace / T |
 
-Both sticks use their horizontal axis. The triggers and sticks feed the race's
-digital input ramp with separate engagement and release thresholds.
+Both sticks use their horizontal axis. The race applies the same digital input
+ramp to buttons and sticks. D-pad steering takes priority over the left stick.
+XInput adds separate engagement and release thresholds for triggers and sticks.
 
 Pause and restart are available during the countdown, race and finish drive.
 Restart also works while paused. Escape or closing the window ends the host
@@ -44,6 +45,29 @@ for a bounded startup check.
 When launching an existing CB06 directly with `cpu-v3-display-sim`, add
 `--tankracer --window --keyboard --xinput-slot 0` on Windows to select the same
 controller bindings and title.
+
+### Record a playtest
+
+Use the matching live application snapshot for the package and its debug files.
+F9 bookmarks the current displayed interval. Escape closes the window and
+flushes the capture.
+
+```powershell
+cpu-v3-display-sim --package SNAPSHOT/cpu-v3-boot.bin --artifact SNAPSHOT --out-dir NEW-CAPTURE --tankracer --record-tankracer --window --keyboard --xinput-slot 0 --gpu-mode parallel --paced --wall-seconds 600 --frames 42000 --max-cpu-steps 12000000000
+```
+
+`input.pad` stores each active-high button mask consumed by the game as a
+little-endian u16. The companion `input.axes` stores four bytes per sample in
+right X/Y, left X/Y order. `events.csv` aligns input samples, GPU starts, flip requests
+and bookmarks. `frames.csv` stores present-to-present host time and simulated
+vblanks. With parallel GPU execution it also reports the completed worker
+time that became visible between consecutive presents. Those times describe
+the host simulator. Use the input tape for board-cycle measurements.
+
+Replay from boot by passing `--replay-tankracer CAPTURE/input.pad` and the same
+snapshot to a bounded instruction-mode run. Keep the axes file alongside the
+button file. Earlier button-only recordings replay with centered axes. Use the
+original snapshot to reproduce the controls and behavior of an earlier build.
 
 Use the actual game update/input path for a fixed-length host A/B:
 

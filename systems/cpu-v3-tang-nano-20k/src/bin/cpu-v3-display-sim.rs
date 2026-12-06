@@ -13,11 +13,15 @@ use cpu_v3_tang_nano_20k::{
     input_device::{ControllerSnapshot, InputMode},
 };
 use cpu_v3_tang_nano_20k::{DeviceSubmission, GPU_COMMAND_COUNT, GPU_COMMAND_START, GPU_DEVICE};
+use cpu_v3_tang_nano_20k::{DISPLAY_CONTROL, DISPLAY_DEVICE, DISPLAY_NEXT_SWAP};
 use std::io::{BufWriter, Write};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+
+#[path = "cpu-v3-display-sim/recording.rs"]
+mod recording;
 #[cfg(feature = "display-window")]
 type PreviewWindow = minifb::Window;
 #[cfg(not(feature = "display-window"))]
@@ -60,6 +64,7 @@ struct KeyboardState {
     down: [bool; KEYBOARD_BUTTONS.len()],
     pressed_until: [Option<Instant>; KEYBOARD_BUTTONS.len()],
     escape: bool,
+    bookmark: bool,
 }
 
 #[cfg(feature = "display-window")]
@@ -70,6 +75,9 @@ impl minifb::InputCallback for Keyboard {
         let mut state = self.0.borrow_mut();
         if key == minifb::Key::Escape && down {
             state.escape = true;
+        }
+        if key == minifb::Key::F9 && down {
+            state.bookmark = true;
         }
         if let Some(index) = KEYBOARD_BUTTONS.iter().position(|&(bound, _)| key == bound) {
             if down && !state.down[index] {
@@ -86,6 +94,7 @@ impl minifb::InputCallback for Keyboard {
 struct WindowInput {
     keyboard: Keyboard,
     xinput: Option<XInputSource>,
+    tankracer: bool,
 }
 
 #[cfg(feature = "display-window")]
@@ -97,6 +106,17 @@ impl ControllerSource for WindowInput {
         let mut held = 0;
         for (index, &(_, button)) in KEYBOARD_BUTTONS.iter().enumerate() {
             if state.down[index] || state.pressed_until[index].is_some_and(|until| now < until) {
+                let button = if self.tankracer {
+                    match button {
+                        8 => 1,   // Shift -> L3 (horn)
+                        9 => 12,  // R -> Triangle (rear view)
+                        12 => 0,  // T -> Select (restart)
+                        13 => 14, // Space -> Cross (fire)
+                        _ => button,
+                    }
+                } else {
+                    button
+                };
                 held |= 1 << button;
             }
         }
@@ -105,11 +125,25 @@ impl ControllerSource for WindowInput {
                 return Some(snapshot);
             }
         }
+        let mut right_x = 128;
+        if self.tankracer {
+            let turret = held & ((1 << 10) | (1 << 11));
+            right_x = match turret {
+                1024 => 0,
+                2048 => 255,
+                _ => 128,
+            };
+            held &= !((1 << 10) | (1 << 11));
+        }
         Some(ControllerSnapshot {
-            mode: InputMode::Digital,
+            mode: if self.tankracer {
+                InputMode::Analog
+            } else {
+                InputMode::Digital
+            },
             buttons_active_low: !held,
             left: [128; 2],
-            right: [128; 2],
+            right: [right_x, 128],
         })
     }
 }
@@ -145,9 +179,19 @@ struct SubmissionPause {
     capture: Option<(DeviceWrite, Option<u16>, Vec<u16>)>,
     halt: Option<(u16, u16)>,
     fault_pc: Option<u16>,
+    recording: bool,
+    event: Option<DeviceWrite>,
 }
 impl SubmissionPause {
     fn observe(&mut self, write: DeviceWrite, memory: &[u16]) -> bool {
+        if self.recording
+            && ((write.device == GPU_DEVICE && write.channel == GPU_COMMAND_START)
+                || (write.device == DISPLAY_DEVICE
+                    && write.channel == DISPLAY_CONTROL
+                    && write.value & DISPLAY_NEXT_SWAP != 0))
+        {
+            self.event = Some(write);
+        }
         if write.device != GPU_DEVICE {
             return true;
         }
@@ -346,6 +390,8 @@ struct Options {
     paced: bool,
     keyboard: bool,
     tankracer: bool,
+    record_tankracer: bool,
+    replay_tankracer: Option<PathBuf>,
     parallel_gpu: bool,
     raster_threads: Option<usize>,
     wall_seconds: Option<u64>,
@@ -371,6 +417,8 @@ fn options() -> Result<Options, String> {
         paced: false,
         keyboard: false,
         tankracer: false,
+        record_tankracer: false,
+        replay_tankracer: None,
         parallel_gpu: false,
         raster_threads: None,
         wall_seconds: None,
@@ -447,6 +495,15 @@ fn options() -> Result<Options, String> {
             }
             "--keyboard" => options.keyboard = true,
             "--tankracer" => options.tankracer = true,
+            "--record-tankracer" => options.record_tankracer = true,
+            "--replay-tankracer" => {
+                options.record_tankracer = true;
+                options.replay_tankracer = Some(
+                    args.next()
+                        .ok_or("--replay-tankracer requires a .pad path")?
+                        .into(),
+                );
+            }
             "--wall-seconds" => {
                 options.wall_seconds = Some(
                     args.next()
@@ -515,6 +572,16 @@ fn options() -> Result<Options, String> {
     if options.keyboard && !options.window {
         return Err("--keyboard requires --window".into());
     }
+    if options.record_tankracer
+        && (!options.tankracer || options.native || options.artifact.is_none())
+    {
+        return Err(
+            "--record-tankracer requires --tankracer, instruction mode and --artifact".into(),
+        );
+    }
+    if options.replay_tankracer.is_some() && (options.keyboard || options.xinput_slot.is_some()) {
+        return Err("--replay-tankracer is the controller source for the replay".into());
+    }
     if options.native && options.parallel_gpu {
         return Err("--gpu-mode parallel requires --cpu-mode instruction".into());
     }
@@ -545,6 +612,7 @@ fn run() -> Result<(), String> {
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
         println!("cpu-v3-display-sim --package EXISTING-CB06 [--cpu-mode instruction|native]\n  [--gpu-mode serial|parallel] [--raster-threads N]\n  [--frames N] [--max-cpu-steps N | --max-cpu-cycles N] [--out-dir DIR] [--ppm]\n  [--window] [--keyboard] [--xinput-slot 0..3] [--paced [--wall-seconds N]]\n  [--tankracer]  Tank Racer controller bindings and vblank title");
+        println!("  [--record-tankracer | --replay-tankracer INPUT.pad] --artifact SNAPSHOT");
         return Ok(());
     }
     let options = options()?;
@@ -594,8 +662,19 @@ fn run() -> Result<(), String> {
     .unwrap_or(5_000_000);
     let mut pause = SubmissionPause {
         target: options.freeze_submit,
+        recording: options.record_tankracer,
         ..Default::default()
     };
+    let mut recording = options
+        .record_tankracer
+        .then(|| {
+            recording::Recording::open(
+                options.artifact.as_ref().unwrap(),
+                &options.output,
+                options.replay_tankracer.as_deref(),
+            )
+        })
+        .transpose()?;
     let started = Instant::now();
 
     let keyboard = Keyboard::default();
@@ -648,6 +727,7 @@ fn run() -> Result<(), String> {
         HostIo::with_input(WindowInput {
             keyboard: keyboard.clone(),
             xinput,
+            tankracer: options.tankracer,
         })
     } else {
         xinput.map(HostIo::with_input).unwrap_or_default()
@@ -731,6 +811,12 @@ fn run() -> Result<(), String> {
                     }
                 }
             }
+            if let (Some(recording), CpuBackend::Instruction(sim)) = (&mut recording, &mut system) {
+                if !recording.before_step(sim, started, executed, pause.seen)? {
+                    paced_stop = Some("replay-end");
+                    break 'samples;
+                }
+            }
             let stopped = match system.step(&mut pause) {
                 Ok(Some(stopped)) => stopped,
                 Ok(None) => break 'samples,
@@ -739,6 +825,20 @@ fn run() -> Result<(), String> {
                     break 'samples;
                 }
             };
+            if let (Some(recording), Some(write)) = (&mut recording, pause.event.take()) {
+                recording.event(
+                    if write.device == GPU_DEVICE {
+                        "gpu_start"
+                    } else {
+                        "flip_request"
+                    },
+                    started.elapsed(),
+                    executed,
+                    system.display_index(),
+                    pause.seen,
+                    write.value,
+                )?;
+            }
             halted = stopped;
             if options.freeze_submit.is_some() {
                 if let Some(error) = system.gpu_error() {
@@ -753,8 +853,31 @@ fn run() -> Result<(), String> {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
         let swapped = system.vblank();
+        #[cfg(feature = "display-window")]
+        if let Some(recording) = &mut recording {
+            if std::mem::take(&mut keyboard.0.borrow_mut().bookmark) {
+                recording.event(
+                    "bookmark",
+                    started.elapsed(),
+                    executed,
+                    system.display_index(),
+                    pause.seen,
+                    0,
+                )?;
+            }
+        }
         if swapped {
             presented += 1;
+            if let (Some(recording), CpuBackend::Instruction(sim)) = (&mut recording, &system) {
+                recording.present(
+                    presented,
+                    started.elapsed(),
+                    executed,
+                    system.display_index(),
+                    pause.seen,
+                    sim.gpu_parallel_stats(),
+                )?;
+            }
             let mut counters = system.frame_counters(presented, executed);
             if options.tankracer {
                 let index = system.display_index();
@@ -784,6 +907,12 @@ fn run() -> Result<(), String> {
             || options.paced && (halted || executed == budget || system.gpu_error().is_some())
         {
             break;
+        }
+    }
+    if let Some(recording) = &mut recording {
+        recording.finish()?;
+        if let (CpuBackend::Instruction(sim), Some((signal, _))) = (&system, pause.halt) {
+            recording.halt(sim, &options.output, signal)?;
         }
     }
     if let CpuBackend::Instruction(sim) = &mut system {
@@ -999,6 +1128,7 @@ fn run() -> Result<(), String> {
         (true, true) => "keyboard-and-xinput",
         (true, false) => "keyboard",
         (false, true) => "xinput",
+        (false, false) if options.replay_tankracer.is_some() => "game-recording",
         (false, false) => "none",
     });
     if let CpuBackend::Instruction(sim) = &system {

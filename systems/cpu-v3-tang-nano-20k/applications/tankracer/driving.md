@@ -1506,17 +1506,21 @@ and attitude for its chase camera. The render View and effect pose come from
 that one sample. The boost update changes the shared pitch, height and distance
 before the chase pose is calculated. The chase camera holds those offsets while
 boost is active and eases back to the authored near settings after it ends.
+The asphalt spray uses warm-gray FILTH particles. The surface style for water
+continues to use the SPLASH2 texture.
 Build the world runtime with `--live-input 1 --scope world
 --case 4` to read a digital controller and pace updates at 30 Hz. The race
 clock and update consume 33, 33 and 34 integer milliseconds in sequence.
 Each update schedules its successor from its actual start. A missed display
 interval keeps the previous picture visible and slows race time in wall time.
 Host Replay supplies the original recording's intervals for comparison.
-D-pad steers, accelerates and brakes. Cross also accelerates, Square is the
-handbrake, L1/R1 rotate the turret, Circle fires, and R2 holds rear view.
+R2 accelerates and L2 brakes or reverses. D-pad and the left stick steer.
+D-pad Up/Down also control throttle/brake. Square is the handbrake, the right
+stick rotates the turret, and L1, R1 and Cross fire. L3 sounds the horn and
+Triangle holds rear view.
 Start toggles pause during countdown, racing and the finish drive. Pause
 presents a banner over the last frame and holds the simulation until Start
-is pressed again. Select or Triangle restarts from the starting grid in any
+is pressed again. Select restarts from the starting grid in any
 of these states, including pause. The game keeps the last controller sample
 across a restart so one press reloads the level once.
 The third-lap crossing records the current position in the standings and the
@@ -1528,6 +1532,8 @@ The simulator drives that same controller with
 `tankracer-game-flow --ordinary-camera ARTIFACT OUTPUT`. It checks the
 minimum interval between controller samples and compares the submitted
 Views and presented frames with regular timing and with injected delays. It
+exercises trigger throttle, steering in both directions through the D-pad
+and stick, and holding and releasing rear view. It
 also checks the pause overlay, the resumed race sequence, and restart from
 both racing and pause with the restart button held across the reload.
 

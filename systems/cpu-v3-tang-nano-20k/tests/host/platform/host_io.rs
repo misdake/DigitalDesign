@@ -161,18 +161,22 @@ fn tankracer_xinput_maps_action_buttons_and_releases_rear_view() {
     for (button, expected) in [
         (0x0010, 3),  // Menu
         (0x0020, 0),  // View
-        (0x8000, 9),  // Y
-        (0x1000, 13), // A
-        (0x2000, 13), // B
-        (0x0200, 13), // RB
-        (0x0100, 15), // LB
+        (0x0040, 1),  // Left stick click
+        (0x8000, 12), // Y
+        (0x0001, 4),  // D-pad Up
+        (0x0008, 5),  // D-pad Right
+        (0x0002, 6),  // D-pad Down
+        (0x0004, 7),  // D-pad Left
+        (0x1000, 14), // A
+        (0x0200, 11), // RB
+        (0x0100, 10), // LB
         (0x4000, 15), // X
     ] {
         let snapshot = profile.map(XInputSample {
             buttons: button,
             ..XInputSample::default()
         });
-        assert_eq!(snapshot.mode, InputMode::Digital);
+        assert_eq!(snapshot.mode, InputMode::Analog);
         assert_eq!(snapshot.buttons_active_low, !(1 << expected));
         assert_eq!(snapshot.left, [128; 2]);
         assert_eq!(snapshot.right, [128; 2]);
@@ -186,19 +190,13 @@ fn tankracer_xinput_maps_action_buttons_and_releases_rear_view() {
 #[test]
 fn tankracer_xinput_has_independent_trigger_and_stick_hysteresis() {
     let mut profile = TankRacerXInput::default();
-    for (right_trigger, left_trigger, left, right, held) in [
-        (31, 31, -8_999, 8_999, 0),
-        (32, 0, -9_000, 9_000, (1 << 14) | (1 << 7) | (1 << 11)),
-        (
-            24,
-            32,
-            -6_000,
-            6_000,
-            (1 << 14) | (1 << 6) | (1 << 7) | (1 << 11),
-        ),
-        (23, 24, 8_999, -8_999, 1 << 6),
-        (0, 23, i16::MAX, i16::MIN, (1 << 5) | (1 << 10)),
-        (0, 0, 5_999, -5_999, 0),
+    for (right_trigger, left_trigger, left, right, held, turret) in [
+        (31, 31, -8_999, 8_999, 0, 128),
+        (32, 0, -9_000, 9_000, (1 << 9) | (1 << 7), 255),
+        (24, 32, -6_000, 6_000, (1 << 9) | (1 << 8) | (1 << 7), 255),
+        (23, 24, 8_999, -8_999, 1 << 8, 128),
+        (0, 23, i16::MAX, i16::MIN, 1 << 5, 0),
+        (0, 0, 5_999, -5_999, 0, 128),
     ] {
         let snapshot = profile.map(XInputSample {
             left_trigger,
@@ -208,6 +206,26 @@ fn tankracer_xinput_has_independent_trigger_and_stick_hysteresis() {
             ..XInputSample::default()
         });
         assert_eq!(snapshot.buttons_active_low, !held);
+        assert_eq!(snapshot.right, [turret, 128]);
+    }
+}
+
+#[test]
+fn tankracer_xinput_dpad_takes_priority_over_the_stick() {
+    let mut profile = TankRacerXInput::default();
+    for (buttons, x, expected) in [
+        (0x0004, i16::MAX, 1 << 7),
+        (0x0008, i16::MIN, 1 << 5),
+        (0x000c, i16::MIN, (1 << 5) | (1 << 7)),
+        (0x0008, 7_000, 1 << 5),
+        (0, 7_000, 0),
+    ] {
+        let snapshot = profile.map(XInputSample {
+            buttons,
+            left: [x, 0],
+            ..XInputSample::default()
+        });
+        assert_eq!(snapshot.buttons_active_low, !expected);
     }
 }
 
