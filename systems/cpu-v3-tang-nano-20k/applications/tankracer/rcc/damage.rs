@@ -126,15 +126,22 @@ pub fn hit(target: &mut Target, world: Array<u16>, turret: bool) -> u16 {
     if !target.mesh.present {
         return 3;
     }
-    let vertex = target.selected[q];
-    if vertex >= target.mesh.vertex_count {
-        return 2;
-    }
     let saved = read_dseg_page(3);
-    if target.mesh.page != 65535 && target.mesh.page != saved {
+    let remapped = target.mesh.page != 65535 && target.mesh.page != saved;
+    if remapped {
         unsafe {
             write_dseg_page(3, target.mesh.page);
         }
+    }
+    // Turret geometry stores its selected vertices at the head of its mesh.
+    let vertex = target.selected[q];
+    if vertex >= target.mesh.vertex_count {
+        if remapped {
+            unsafe {
+                write_dseg_page(3, saved);
+            }
+        }
+        return 2;
     }
     let mut axis = 0u16;
     let mut vertices = target.mesh.vertices;
@@ -162,7 +169,7 @@ pub fn hit(target: &mut Target, world: Array<u16>, turret: bool) -> u16 {
         axis += 1;
     }
     let status = repair(&target.mesh, vertex);
-    if read_dseg_page(3) != saved {
+    if remapped {
         unsafe {
             write_dseg_page(3, saved);
         }

@@ -250,6 +250,15 @@ fn damage_pages(){
  assert!(damage::hit(&mut target,zero.as_array(),false)==1 && read_dseg_page(3)==137);
  unsafe{write_dseg_page(3,129);}
  assert!(h[4u16]==105 && h[5u16]==456 && h[6u16]==481);
+ // The turret stores its selected vertices in the same bank as its mesh.
+ h[2u16]=0;h[4u16]=4096;h[5u16]=4096;h[6u16]=4096;
+ target.selected=h;
+ unsafe{write_dseg_page(3,137);}
+ h[2u16]=65535;
+ assert!(damage::hit(&mut target,zero.as_array(),true)==1 && read_dseg_page(3)==137);
+ assert!(h[2u16]==65535 && flags[6u16]==1);
+ unsafe{write_dseg_page(3,129);}
+ assert!(h[4u16]==3000 && h[5u16]==1200 && h[6u16]==3900);
  unsafe{write_dseg_page(3,saved);}
 }
 fn main(){
