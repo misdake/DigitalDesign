@@ -7,10 +7,11 @@
 //! 2. critical edge splitting, so phi operand moves always have a safe
 //!    insertion point (pred with single successor).
 //! 3. linear scan over live intervals (RPO numbering); intervals crossing a
-//!    call are restricted to callee-save regs or the stack. spilling rewrites
-//!    the IR (explicit LoadSp/StoreSp) and rescans until fixpoint.
+//!    call must survive its clobber set. Spilling rewrites the IR with explicit
+//!    LoadSp/StoreSp instructions and rescans until fixpoint.
 //! 4. frame layout: [callee-save saves][spill slots], sized by actual need.
 
+use super::passes::has_observable_effect;
 use crate::compiler::ir::*;
 use crate::FuncName;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -32,15 +33,32 @@ pub struct RegisterConvention {
     pub fpu: Option<FpuRegisterConvention>,
 }
 
-/// FPU register roles (all FPU registers are caller-saved; there is no
-/// callee-saved FPU half, so intervals crossing a call always spill)
+/// FPU register roles and the optional callee-preserved window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FpuRegisterConvention {
     pub return_registers: &'static [u8],
     pub argument_registers: &'static [u8],
     pub allocatable_registers: &'static [u8],
+    pub callee_saved: &'static [u8],
     /// excluded from allocation; used to break parallel-move cycles
     pub scratch_register: u8,
+}
+
+/// Physical registers a direct call may overwrite. An absent summary uses the
+/// target's ordinary caller-saved registers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CallClobbers {
+    pub gpr: u16,
+    pub fpu: u64,
+}
+
+impl CallClobbers {
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            gpr: self.gpr | other.gpr,
+            fpu: self.fpu | other.fpu,
+        }
+    }
 }
 
 /// result of register allocation for one function
@@ -50,6 +68,8 @@ pub struct Allocation {
     pub reg: HashMap<VReg, u8>,
     /// callee-save regs actually used; saved/restored at frame slots 0..k
     pub callee_saved: Vec<u8>,
+    /// Four-register group bases saved by this function.
+    pub fpu_saved_groups: Vec<u8>,
     /// frame-local slots assigned by the frontend (address-taken locals and
     /// local arrays)
     pub local_slots: u16,
@@ -62,10 +82,14 @@ pub struct Allocation {
 }
 impl Allocation {
     pub fn frame_size(&self) -> usize {
-        self.callee_saved.len()
-            + self.local_slots as usize
-            + self.spill_slots as usize
-            + self.fpu_area_words()
+        let scalar_words =
+            self.callee_saved.len() + usize::from(self.local_slots) + usize::from(self.spill_slots);
+        if self.fpu_saved_groups.is_empty() {
+            scalar_words + self.fpu_area_words()
+        } else {
+            // One word below the aligned area stores the caller's adjustment.
+            (scalar_words + 1).next_multiple_of(4) + self.fpu_reserved_words() + 3
+        }
     }
     /// words reserved for the FPU spill area (4 per slot plus alignment pad)
     pub fn fpu_area_words(&self) -> usize {
@@ -74,6 +98,9 @@ impl Allocation {
         } else {
             4 * self.fpu_spill_slots as usize + 3
         }
+    }
+    pub fn fpu_reserved_words(&self) -> usize {
+        4 * self.fpu_spill_slots as usize + 8 * self.fpu_saved_groups.len()
     }
     /// word offset from sp where the FPU spill alignment window starts
     pub fn fpu_area_offset(&self) -> u16 {
@@ -148,7 +175,47 @@ pub fn try_allocate_with_convention(
     coalesce: bool,
     convention: RegisterConvention,
 ) -> Result<(IrFunc, Allocation), AllocationError> {
+    try_allocate_with_call_clobbers(func, coalesce, convention, &HashMap::new())
+}
+
+/// As above, with verified clobber masks for selected direct callees. Each mask
+/// must include every caller-saved register its final body or call adapter can
+/// overwrite. Indirect and unresolved calls always use the ordinary convention.
+pub fn try_allocate_with_call_clobbers(
+    func: &IrFunc,
+    coalesce: bool,
+    convention: RegisterConvention,
+    call_clobbers: &HashMap<FuncName, CallClobbers>,
+) -> Result<(IrFunc, Allocation), AllocationError> {
+    let result = allocate_with_spill_policy(func, coalesce, convention, call_clobbers, true);
+    if result.is_err() && !call_clobbers.is_empty() {
+        return allocate_with_spill_policy(func, coalesce, convention, call_clobbers, false);
+    }
+    result
+}
+
+fn allocate_with_spill_policy(
+    func: &IrFunc,
+    coalesce: bool,
+    convention: RegisterConvention,
+    call_clobbers: &HashMap<FuncName, CallClobbers>,
+    weighted: bool,
+) -> Result<(IrFunc, Allocation), AllocationError> {
     validate_convention(convention);
+    let mut caller_saved_mask = CallClobbers {
+        gpr: convention
+            .caller_saved
+            .iter()
+            .fold(0, |mask, reg| mask | 1 << reg),
+        fpu: 0,
+    };
+    if let Some(fpu) = convention.fpu {
+        for &lane in fpu.allocatable_registers {
+            if !fpu.callee_saved.contains(&lane) {
+                caller_saved_mask.fpu |= 1 << lane;
+            }
+        }
+    }
     if convention.fpu.is_none() {
         assert!(
             func.vreg_class.iter().all(|&c| c == RegClass::Gpr),
@@ -163,7 +230,12 @@ pub fn try_allocate_with_convention(
     let mut spill_slots = 0u16;
     let mut fpu_spill_slots = 0u16;
     for _ in 0..8 {
-        let intervals = compute_intervals(&f);
+        let mut intervals = compute_intervals(&f, call_clobbers, caller_saved_mask);
+        if !weighted {
+            for interval in &mut intervals {
+                interval.spill_cost = 0;
+            }
+        }
         let affinity = if coalesce {
             compute_affinity(&f)
         } else {
@@ -187,15 +259,28 @@ pub fn try_allocate_with_convention(
             }) {
                 callee_saved.push(convention.link_register);
             }
+            let fpu_saved_groups = convention.fpu.map_or_else(Vec::new, |fpu| {
+                scan.reg
+                    .iter()
+                    .filter(|(vreg, _)| f.class_of(**vreg) == RegClass::Fpu)
+                    .flat_map(|(&vreg, &base)| base..base + f.lanes(vreg))
+                    .filter(|lane| fpu.callee_saved.contains(lane))
+                    .map(|lane| lane & !3)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            });
             let alloc = Allocation {
                 reg: scan.reg,
                 callee_saved,
+                fpu_saved_groups,
                 local_slots: f.local_slots,
                 spill_slots,
                 fpu_spill_slots,
             };
             collapse_redundant_phi_trampolines(&mut f, &alloc.reg);
             forward_adjacent_stack_reloads(&mut f);
+            forward_allocated_spill_reloads(&mut f, &alloc.reg);
             reuse_allocated_gpr_values(&mut f, &alloc.reg);
             if alloc.frame_size() > convention.maximum_frame_words {
                 return Err(AllocationError::FrameCapacity {
@@ -238,6 +323,101 @@ fn forward_adjacent_stack_reloads(f: &mut IrFunc) {
                 block.insts[i] = inst;
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StackWord {
+    Spill(u16),
+    Local(u16),
+}
+
+type StackFacts = [Option<(StackWord, VReg)>; 16];
+
+// Use physical register facts from already visited predecessors. A join keeps
+// only the same stack word in the same register on every incoming edge.
+// Representatives identify allocated registers. A representative from one
+// predecessor need not dominate the join in virtual-register form.
+fn forward_allocated_spill_reloads(f: &mut IrFunc, registers: &HashMap<VReg, u8>) {
+    let classes = &f.vreg_class;
+    let mut exits: Vec<Option<StackFacts>> = vec![None; f.blocks.len()];
+    for block_id in f.rpo() {
+        let block = &mut f.blocks[block_id];
+        let mut known: StackFacts = [None; 16];
+        if block_id != f.entry {
+            let mut incoming = block.preds.iter().map(|predecessor| {
+                let mut edge = exits[*predecessor]?;
+                let before_moves = edge;
+                for phi in &block.phis {
+                    if classes[phi.dst as usize] == RegClass::Gpr {
+                        let source = phi.args.iter().find(|(id, _)| id == predecessor)?.1;
+                        let stored = before_moves[usize::from(registers[&source])];
+                        edge[usize::from(registers[&phi.dst])] =
+                            stored.map(|(word, _)| (word, phi.dst));
+                    }
+                }
+                Some(edge)
+            });
+            if let Some(Some(first)) = incoming.next() {
+                known = first;
+                for other in incoming {
+                    let Some(other) = other else {
+                        known.fill(None);
+                        break;
+                    };
+                    for (register, peer) in known.iter_mut().zip(other) {
+                        if register.map(|(word, _)| word) != peer.map(|(word, _)| word) {
+                            *register = None;
+                        }
+                    }
+                }
+            }
+        }
+        for inst in &mut block.insts {
+            let store = match *inst {
+                Instr::StoreSp { src, slot } => Some((StackWord::Spill(slot), src)),
+                Instr::StoreLocal { src, slot } => Some((StackWord::Local(slot), src)),
+                _ => None,
+            };
+            if let Some((word, src)) = store {
+                for item in &mut known {
+                    if item.is_some_and(|(stored, _)| stored == word) {
+                        *item = None;
+                    }
+                }
+                known[usize::from(registers[&src])] = Some((word, src));
+                continue;
+            }
+            let load = match *inst {
+                Instr::LoadSp { dst, slot } => Some((StackWord::Spill(slot), dst)),
+                Instr::LoadLocal { dst, slot } => Some((StackWord::Local(slot), dst)),
+                _ => None,
+            };
+            if let Some((word, dst)) = load {
+                if let Some((_, src)) = known.iter().flatten().find(|(stored, _)| *stored == word) {
+                    *inst = Instr::Mov { dst, src: *src };
+                }
+                known[usize::from(registers[&dst])] = Some((word, dst));
+                continue;
+            }
+            match *inst {
+                ref effect if has_observable_effect(effect) => known.fill(None),
+                Instr::Mov { dst, src } if classes[dst as usize] == RegClass::Gpr => {
+                    let word = known[usize::from(registers[&src])].map(|(word, _)| word);
+                    known[usize::from(registers[&dst])] = word.map(|word| (word, dst));
+                }
+                _ => {
+                    for def in inst_defs(inst) {
+                        if classes[def as usize] == RegClass::Gpr {
+                            if let Some(&physical) = registers.get(&def) {
+                                known[usize::from(physical)] = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        exits[block_id] = Some(known);
     }
 }
 
@@ -413,9 +593,12 @@ fn validate_convention(convention: RegisterConvention) {
         );
     }
     if let Some(fpu) = convention.fpu {
-        // ABI registers (returns f0-f3, arguments f4-f27) are pinned only, not
-        // generally allocatable; every FPU register is caller-saved. The FPU v2
-        // file is F0..F63.
+        // ABI argument and return registers are pinned rather than generally
+        // allocatable. The FPU register file is F0..F63.
+        assert!(fpu
+            .callee_saved
+            .iter()
+            .all(|r| fpu.allocatable_registers.contains(r)));
         let mut roles = HashSet::new();
         for (name, registers) in [
             ("fpu return", fpu.return_registers),
@@ -972,20 +1155,63 @@ struct Interval {
     start: u32,
     end: u32,
     crosses_call: bool,
+    call_clobbers: Option<CallClobbers>,
+    segments: Vec<(u32, u32)>,
+    spill_cost: u32,
+}
+
+impl Interval {
+    fn overlaps(&self, other: &Self) -> bool {
+        if self.end < other.start || other.end < self.start {
+            return false;
+        }
+        if self.segments.is_empty() && other.segments.is_empty() {
+            return true;
+        }
+        let a = [(self.start, self.end)];
+        let b = [(other.start, other.end)];
+        let a = if self.segments.is_empty() {
+            &a[..]
+        } else {
+            &self.segments[..]
+        };
+        let b = if other.segments.is_empty() {
+            &b[..]
+        } else {
+            &other.segments[..]
+        };
+        let (mut i, mut j) = (0, 0);
+        while let (Some(&(s, e)), Some(&(t, f))) = (a.get(i), b.get(j)) {
+            if e < t {
+                i += 1;
+            } else if f < s {
+                j += 1;
+            } else {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// position numbering: 2 per row (use at even, def at odd); phi defs at block
 /// start + 1; phi args used at pred end. params are defined at position 0.
 /// intervals are built from real liveness (backward dataflow), so values used
 /// in a loop header stay live across the whole loop body.
-fn compute_intervals(f: &IrFunc) -> Vec<Interval> {
+fn compute_intervals(
+    f: &IrFunc,
+    call_clobbers: &HashMap<FuncName, CallClobbers>,
+    caller_saved_mask: CallClobbers,
+) -> Vec<Interval> {
     let n = f.vreg_count as usize;
     let rpo = f.rpo();
+    let score_spills = !call_clobbers.is_empty();
+    let loop_weights = estimate_block_weights(f, &rpo, score_spills);
+    let mut costs = vec![0u32; n];
 
     // ----- position numbering + raw def/use positions -----
     let mut start = vec![u32::MAX; n];
     let mut end = vec![0u32; n];
-    let mut calls: Vec<(u32, u32)> = vec![]; // (use pos, def pos)
     let mut block_start = vec![0u32; f.blocks.len()];
     let mut block_end = vec![0u32; f.blocks.len()];
 
@@ -1000,12 +1226,18 @@ fn compute_intervals(f: &IrFunc) -> Vec<Interval> {
     for &b in &rpo {
         block_start[b] = pos;
         let block = &f.blocks[b];
+        let weight = loop_weights[b];
         for phi in &block.phis {
+            costs[phi.dst as usize] += weight;
+            for &(predecessor, source) in &phi.args {
+                costs[source as usize] += loop_weights[predecessor];
+            }
             def(&mut start, &mut end, phi.dst, pos + 1);
         }
         for inst in &block.insts {
             pos += 2;
             for u in inst_uses(inst) {
+                costs[u as usize] += weight;
                 end[u as usize] = end[u as usize].max(pos);
             }
             if let Instr::CMov { cmp, src, .. } = inst {
@@ -1018,16 +1250,17 @@ fn compute_intervals(f: &IrFunc) -> Vec<Interval> {
                 }
                 end[*src as usize] = end[*src as usize].max(pos + 1);
             }
-            if let Instr::Call { .. } | Instr::CallPtr { .. } = inst {
-                calls.push((pos, pos + 1));
-            }
             for d in inst_defs(inst) {
+                if !matches!(inst, Instr::LoadImm { .. }) {
+                    costs[d as usize] += weight;
+                }
                 def(&mut start, &mut end, d, pos + 1);
             }
         }
         pos += 2;
         if let Some(term) = &block.term {
             for u in term_uses(term) {
+                costs[u as usize] += weight;
                 end[u as usize] = end[u as usize].max(pos);
             }
         }
@@ -1116,6 +1349,107 @@ fn compute_intervals(f: &IrFunc) -> Vec<Interval> {
         }
     }
 
+    // A call interferes only with an old value live at the same point. An
+    // enclosing interval can also cover a call on a sibling control-flow path.
+    let mut across_call: Vec<Option<CallClobbers>> = vec![None; n];
+    for &b in &rpo {
+        let block = &f.blocks[b];
+        if !block
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, Instr::Call { .. } | Instr::CallPtr { .. }))
+        {
+            continue;
+        }
+        let mut live = live_out[b].clone();
+        if let Some(term) = &block.term {
+            live.extend(term_uses(term));
+        }
+        for inst in block.insts.iter().rev() {
+            for defined in inst_defs(inst) {
+                live.remove(&defined);
+            }
+            let mask = match inst {
+                Instr::Call { func, .. } => Some(
+                    call_clobbers
+                        .get(func)
+                        .copied()
+                        .unwrap_or(caller_saved_mask),
+                ),
+                Instr::CallPtr { .. } => Some(caller_saved_mask),
+                _ => None,
+            };
+            if let Some(mask) = mask {
+                for &v in &live {
+                    let prior = &mut across_call[v as usize];
+                    *prior = Some(prior.map_or(mask, |existing| existing.union(mask)));
+                }
+            }
+            live.extend(inst_uses(inst));
+        }
+    }
+
+    // A contiguous segment per block preserves local interference and allows
+    // two GPR values on disjoint control-flow arms to share a register.
+    let mut segments: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
+    if !call_clobbers.is_empty() {
+        let mut local: HashMap<VReg, (u32, u32)> = HashMap::new();
+        for &b in &rpo {
+            let block = &f.blocks[b];
+            let mut at = block_start[b];
+            let mut point = |v, p| {
+                if f.class_of(v) == RegClass::Gpr {
+                    let span = local.entry(v).or_insert((p, p));
+                    span.0 = span.0.min(p);
+                    span.1 = span.1.max(p);
+                }
+            };
+            for &v in &live_in[b] {
+                point(v, at);
+            }
+            if b == f.entry {
+                for &v in &f.params {
+                    point(v, at);
+                }
+            }
+            for phi in &block.phis {
+                point(phi.dst, at + 1);
+            }
+            for inst in &block.insts {
+                at += 2;
+                for used in inst_uses(inst) {
+                    point(used, at);
+                }
+                if let Instr::CMov { cmp, src, .. } = inst {
+                    point(cmp.lhs, at + 1);
+                    if let CmpRhs::Reg(rhs) = cmp.rhs {
+                        point(rhs, at + 1);
+                    }
+                    point(*src, at + 1);
+                }
+                for defined in inst_defs(inst) {
+                    point(defined, at + 1);
+                }
+            }
+            if let Some(term) = &block.term {
+                for used in term_uses(term) {
+                    point(used, block_end[b]);
+                }
+            }
+            for &v in &live_out[b] {
+                point(v, block_end[b]);
+            }
+            for (v, (start, end)) in local.drain() {
+                let ranges = &mut segments[v as usize];
+                if let Some((_, final_pos)) = ranges.last_mut().filter(|(_, e)| *e + 1 >= start) {
+                    *final_pos = (*final_pos).max(end);
+                } else {
+                    ranges.push((start, end));
+                }
+            }
+        }
+    }
+
     // ----- intervals: raw def/use positions extended by live ranges -----
     (0..n as VReg)
         .map(|v| {
@@ -1131,14 +1465,57 @@ fn compute_intervals(f: &IrFunc) -> Vec<Interval> {
             // no def: dead leftover of a spill rewrite (def was renamed); a
             // use without def is a genuine bug
             assert!(s != u32::MAX || e == 0, "vreg v{v} used but never defined");
-            let crosses_call = s != u32::MAX && calls.iter().any(|&(cu, cd)| s < cu && e > cd);
+            let clobbers = across_call[v as usize];
+            let crosses_call = clobbers.is_some();
+            let interval_clobbers =
+                (!call_clobbers.is_empty()).then(|| clobbers.unwrap_or_default());
+            let spans = &mut segments[v as usize];
+            let disjoint = if spans.len() > 1 {
+                std::mem::take(spans)
+            } else {
+                Vec::new()
+            };
             Interval {
                 start: s,
                 end: e,
                 crosses_call,
+                call_clobbers: interval_clobbers,
+                segments: disjoint,
+                spill_cost: costs[v as usize],
             }
         })
         .collect()
+}
+
+// Use a conservative compilation heuristic. An RPO backward edge raises the
+// estimated cost of spilling within that loop's numbered span.
+fn estimate_block_weights(f: &IrFunc, order: &[BlockId], enabled: bool) -> Vec<u32> {
+    let mut weights = vec![0u32; f.blocks.len()];
+    if !enabled {
+        return weights;
+    }
+    let mut index = vec![usize::MAX; f.blocks.len()];
+    for (i, &block) in order.iter().enumerate() {
+        index[block] = i;
+        weights[block] = 1;
+    }
+    let mut back_edges = vec![None; order.len()];
+    for (i, &block) in order.iter().enumerate() {
+        for target in f.successors(block) {
+            let start = index[target];
+            if start <= i {
+                back_edges[start] = Some(i);
+            }
+        }
+    }
+    for (start, end) in back_edges.into_iter().enumerate() {
+        if let Some(end) = end {
+            for &block in &order[start..=end] {
+                weights[block] = (weights[block] * 3).min(81);
+            }
+        }
+    }
+    weights
 }
 
 /// coalescing hints: for `mov dst, src` the src's interval ends at the mov,
@@ -1245,10 +1622,9 @@ fn linear_scan(
     for class in [RegClass::Gpr, RegClass::Fpu] {
         let (allocatable, callee_saved): (&[u8], &[u8]) = match class {
             RegClass::Gpr => (convention.allocatable_registers, convention.callee_saved),
-            // all FPU registers are caller-saved: intervals crossing a call
-            // have no register to live in and always spill
+            // An empty callee-saved set preserves the ordinary FPU ABI.
             RegClass::Fpu => match convention.fpu {
-                Some(fpu) => (fpu.allocatable_registers, &[]),
+                Some(fpu) => (fpu.allocatable_registers, fpu.callee_saved),
                 None => continue,
             },
         };
@@ -1395,7 +1771,11 @@ fn scan_class(
             continue;
         }
 
-        let prefs: &[u8] = if iv.crosses_call {
+        let group_clobbers = iv.call_clobbers.map(|mask| match class {
+            RegClass::Gpr => u64::from(mask.gpr),
+            RegClass::Fpu => mask.fpu,
+        });
+        let prefs: &[u8] = if iv.crosses_call && group_clobbers.is_none() {
             callee_saved
         } else {
             allocatable
@@ -1415,15 +1795,22 @@ fn scan_class(
             }
             let lo = usize::from(base);
             let hi = lo + usize::from(len);
-            (lo..hi).all(|r| allocatable.contains(&(r as u8)))
-                && !active.iter().any(|&(_, _, ab, al)| {
-                    ranges_overlap(lo, hi - lo, usize::from(ab), usize::from(al))
-                })
-                && !(lo..hi).any(|r| {
-                    fixed_ranges
-                        .get(&(r as u8))
-                        .is_some_and(|rs| rs.iter().any(|&fr| overlaps(fr, (iv.start, iv.end))))
-                })
+            let preserve_fpu = class == RegClass::Fpu
+                && iv.crosses_call
+                && !callee_saved.is_empty()
+                && group_clobbers.is_none();
+            (lo..hi).all(|r| {
+                allocatable.contains(&(r as u8))
+                    && group_clobbers.is_none_or(|mask| mask & (1 << r) == 0)
+                    && (!preserve_fpu || callee_saved.contains(&(r as u8)))
+            }) && !active.iter().any(|&(_, other, ab, al)| {
+                ranges_overlap(lo, hi - lo, usize::from(ab), usize::from(al))
+                    && iv.overlaps(&intervals[other as usize])
+            }) && !(lo..hi).any(|r| {
+                fixed_ranges
+                    .get(&(r as u8))
+                    .is_some_and(|rs| rs.iter().any(|&fr| overlaps(fr, (iv.start, iv.end))))
+            })
         };
         let constraint_ok = |reg: &HashMap<VReg, u8>, base: u8| {
             let Some(c) = constraints.get(&v) else {
@@ -1489,15 +1876,34 @@ fn scan_class(
             continue;
         }
 
-        // No free run: evict the active (non-fixed) interval with the latest
-        // end if it outlives v and its run can hold v; otherwise spill v.
+        // Consider longer-lived, non-fixed victims. For weighted GPR spills,
+        // prefer displacing a value whose stack traffic would cost less.
+        let weighted = class == RegClass::Gpr && iv.spill_cost != 0;
         let victim = active
             .iter()
             .enumerate()
-            .filter(|(_, &(e, av, _, al))| {
-                !abi.pinned.contains_key(&av) && e > iv.end && al >= lanes
+            .filter(|(_, &(end, other, base, other_lanes))| {
+                let displaced = &intervals[other as usize];
+                !abi.pinned.contains_key(&other)
+                    && other_lanes >= lanes
+                    && iv.overlaps(displaced)
+                    && if weighted {
+                        prefs.contains(&base)
+                            && end > iv.end
+                            && (displaced.spill_cost < iv.spill_cost
+                                || (displaced.spill_cost == iv.spill_cost && end > iv.end))
+                    } else {
+                        end > iv.end
+                    }
             })
-            .max_by_key(|(_, &(e, _, _, _))| e)
+            .min_by_key(|(index, &(end, other, _, _))| {
+                let cost = if weighted {
+                    intervals[other as usize].spill_cost
+                } else {
+                    0
+                };
+                (cost, std::cmp::Reverse(end), std::cmp::Reverse(*index))
+            })
             .map(|(i, _)| i);
         if let Some(i) = victim {
             let (_, av, ar, al) = active.remove(i);
@@ -2082,6 +2488,260 @@ mod spill_capacity_tests {
         for i in [3, 5, 8] {
             assert!(matches!(f.blocks[0].insts[i], Instr::LoadSp { .. }));
         }
+    }
+
+    #[test]
+    fn allocated_spill_forwarding_respects_overwrites_and_segment_switches() {
+        let (mut builder, args) = crate::FuncBuilder::new("spill_forward", 3, 1);
+        let a = builder.get(args[0]);
+        let b = builder.get(args[1]);
+        let page = builder.get(args[2]);
+        builder.ret(&[a]);
+        let mut function = builder.finish();
+        let first = function.fresh_vreg(RegClass::Gpr);
+        let overwritten = function.fresh_vreg(RegClass::Gpr);
+        let after_overwrite = function.fresh_vreg(RegClass::Gpr);
+        let after_switch = function.fresh_vreg(RegClass::Gpr);
+        let registers = HashMap::from([
+            (a, 2),
+            (b, 3),
+            (page, 4),
+            (first, 5),
+            (overwritten, 3),
+            (after_overwrite, 6),
+            (after_switch, 6),
+        ]);
+        function.blocks[0].insts = vec![
+            Instr::StoreSp { slot: 1, src: a },
+            Instr::StoreLocal { slot: 1, src: b },
+            Instr::LoadSp {
+                slot: 1,
+                dst: first,
+            },
+            Instr::StoreSp { slot: 1, src: b },
+            Instr::LoadImm {
+                dst: overwritten,
+                value: 7,
+            },
+            Instr::LoadSp {
+                slot: 1,
+                dst: after_overwrite,
+            },
+            Instr::MtsrDseg {
+                src: page,
+                index: Some(3),
+            },
+            Instr::LoadSp {
+                slot: 1,
+                dst: after_switch,
+            },
+        ];
+
+        forward_allocated_spill_reloads(&mut function, &registers);
+
+        let instructions = &function.blocks[0].insts;
+        assert!(matches!(instructions[2], Instr::Mov { dst, src } if dst == first && src == a));
+        assert!(
+            matches!(instructions[5], Instr::LoadSp { dst, slot: 1 } if dst == after_overwrite)
+        );
+        assert!(matches!(instructions[7], Instr::LoadSp { dst, slot: 1 } if dst == after_switch));
+    }
+
+    #[test]
+    fn repeated_block_accesses_have_higher_estimated_spill_cost() {
+        let (mut builder, args) = crate::FuncBuilder::new("loop_spill_weight", 1, 1);
+        let input = builder.get(args[0]);
+        builder.ret(&[input]);
+        let mut function = builder.finish();
+        function.blocks[0].term = Some(Terminator::Jmp { target: 1 });
+        function.blocks.push(Block {
+            term: Some(Terminator::Br {
+                cmp: Cmp {
+                    lhs: input,
+                    rhs: CmpRhs::Imm(0),
+                    cond: CompareOp::Equal,
+                    signed: false,
+                },
+                if_true: 1,
+                if_false: 2,
+            }),
+            preds: vec![0, 1],
+            ..Block::default()
+        });
+        function.blocks.push(Block {
+            term: Some(Terminator::Ret {
+                values: vec![input],
+            }),
+            preds: vec![1],
+            ..Block::default()
+        });
+        let order = function.rpo();
+
+        assert_eq!(estimate_block_weights(&function, &order, true), [1, 3, 1]);
+        assert_eq!(estimate_block_weights(&function, &order, false), [0, 0, 0]);
+    }
+
+    #[test]
+    fn sibling_calls_and_gpr_values_only_interfere_on_live_paths() {
+        let (mut builder, args) = crate::FuncBuilder::new("branch_liveness", 2, 1);
+        let without_call = builder.get(args[0]);
+        let across_call = builder.get(args[1]);
+        builder.ret(&[without_call]);
+        let mut function = builder.finish();
+        let temporary = function.fresh_vreg(RegClass::Gpr);
+        let consumed = function.fresh_vreg(RegClass::Gpr);
+        function.blocks[0].term = Some(Terminator::Br {
+            cmp: Cmp {
+                lhs: without_call,
+                rhs: CmpRhs::Imm(0),
+                cond: CompareOp::Equal,
+                signed: false,
+            },
+            if_true: 1,
+            if_false: 2,
+        });
+        function.blocks.push(Block {
+            term: Some(Terminator::Ret {
+                values: vec![without_call],
+            }),
+            preds: vec![0],
+            ..Block::default()
+        });
+        function.blocks.push(Block {
+            insts: vec![
+                Instr::LoadImm {
+                    dst: temporary,
+                    value: 4,
+                },
+                Instr::Mov {
+                    dst: consumed,
+                    src: temporary,
+                },
+                Instr::Call {
+                    func: "changes_r3",
+                    args: vec![],
+                    rets: vec![],
+                },
+            ],
+            term: Some(Terminator::Ret {
+                values: vec![across_call],
+            }),
+            preds: vec![0],
+            ..Block::default()
+        });
+
+        let mask = CallClobbers {
+            gpr: 1 << 3,
+            fpu: 1 << 5,
+        };
+        let calls = HashMap::from([("changes_r3", mask)]);
+        let iv = compute_intervals(&function, &calls, CallClobbers::default());
+        let on_call_path = &iv[across_call as usize];
+        let on_other_path = &iv[without_call as usize];
+        let temporary = &iv[temporary as usize];
+
+        assert!(on_call_path.crosses_call);
+        assert_eq!(on_call_path.call_clobbers, Some(mask));
+        assert!(!on_other_path.crosses_call);
+        assert!(!temporary.crosses_call);
+        assert!(on_other_path.start < temporary.start && on_other_path.end > temporary.end);
+        assert!(!on_other_path.overlaps(temporary));
+        assert!(on_call_path.overlaps(temporary));
+    }
+
+    #[test]
+    fn allocated_stack_forwarding_meets_parallel_phi_moves_at_joins() {
+        let (mut builder, args) = crate::FuncBuilder::new("stack_join", 2, 1);
+        let left = builder.get(args[0]);
+        let right = builder.get(args[1]);
+        builder.ret(&[left]);
+        let mut function = builder.finish();
+        let from_left = function.fresh_vreg(RegClass::Gpr);
+        let from_right = function.fresh_vreg(RegClass::Gpr);
+        let phi_dst = function.fresh_vreg(RegClass::Gpr);
+        let forwarded = function.fresh_vreg(RegClass::Gpr);
+        let registers = HashMap::from([
+            (left, 0),
+            (right, 1),
+            (from_left, 2),
+            (from_right, 3),
+            (phi_dst, 4),
+            (forwarded, 4),
+        ]);
+        function.blocks[0].term = Some(Terminator::Br {
+            cmp: Cmp {
+                lhs: left,
+                rhs: CmpRhs::Reg(right),
+                cond: CompareOp::Equal,
+                signed: false,
+            },
+            if_true: 1,
+            if_false: 2,
+        });
+        function.blocks.push(Block {
+            insts: vec![
+                Instr::LoadImm {
+                    dst: from_left,
+                    value: 5,
+                },
+                Instr::StoreLocal {
+                    src: from_left,
+                    slot: 0,
+                },
+            ],
+            term: Some(Terminator::Jmp { target: 3 }),
+            preds: vec![0],
+            ..Block::default()
+        });
+        function.blocks.push(Block {
+            insts: vec![
+                Instr::LoadImm {
+                    dst: from_right,
+                    value: 7,
+                },
+                Instr::StoreLocal {
+                    src: from_right,
+                    slot: 0,
+                },
+            ],
+            term: Some(Terminator::Jmp { target: 3 }),
+            preds: vec![0],
+            ..Block::default()
+        });
+        function.blocks.push(Block {
+            phis: vec![Phi {
+                dst: phi_dst,
+                args: vec![(1, from_left), (2, from_right)],
+            }],
+            insts: vec![Instr::LoadLocal {
+                dst: forwarded,
+                slot: 0,
+            }],
+            term: Some(Terminator::Ret {
+                values: vec![forwarded],
+            }),
+            preds: vec![1, 2],
+            ..Block::default()
+        });
+
+        let mut mismatched = function.clone();
+        mismatched.blocks[3].phis[0].args[1].1 = right;
+        forward_allocated_spill_reloads(&mut function, &registers);
+        forward_allocated_spill_reloads(&mut mismatched, &registers);
+        assert_eq!(
+            function.blocks[3].insts[0],
+            Instr::Mov {
+                dst: forwarded,
+                src: phi_dst
+            }
+        );
+        assert_eq!(
+            mismatched.blocks[3].insts[0],
+            Instr::LoadLocal {
+                dst: forwarded,
+                slot: 0
+            }
+        );
     }
 
     #[test]

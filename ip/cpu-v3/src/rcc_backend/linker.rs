@@ -18,22 +18,25 @@ use std::{
 pub(super) fn trim_interior_guards(functions: &mut [LoweredFunction]) {
     if let Some((_, interior)) = functions.split_last_mut() {
         for function in interior {
-            let terminal = match function.lines.last() {
-                Some(Line::Jump { .. } | Line::TailCall { .. }) => true,
-                Some(Line::Word { word, .. }) => {
-                    *word == cpu_v3::halt()
-                        || matches!(
-                            cpu_v3::decode(*word),
-                            cpu_v3::Instruction::JumpRegister { .. }
-                                | cpu_v3::Instruction::JumpSegment { .. }
-                        )
-                }
-                _ => false,
-            };
-            if terminal {
+            if has_terminal_transfer(function) {
                 function.trailing_guard = false;
             }
         }
+    }
+}
+
+pub(super) fn has_terminal_transfer(function: &LoweredFunction) -> bool {
+    match function.lines.last() {
+        Some(Line::Jump { .. } | Line::TailCall { .. }) => true,
+        Some(Line::Word { word, .. }) => {
+            *word == cpu_v3::halt()
+                || matches!(
+                    cpu_v3::decode(*word),
+                    cpu_v3::Instruction::JumpRegister { .. }
+                        | cpu_v3::Instruction::JumpSegment { .. }
+                )
+        }
+        _ => false,
     }
 }
 

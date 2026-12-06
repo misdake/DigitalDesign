@@ -5,7 +5,7 @@ display, device allocation, and fitted timing belong to the Tang Nano 20K system
 
 ## Documents
 
-- [RCC CSEG linking](rcc-cseg.md): explicit placement, far-call ABI, per-bank layout and products.
+- [RCC CSEG linking](rcc-cseg.md): explicit placement, far-call ABI, local replicas and per-bank layout.
 
 - [`testing.md`](testing.md): private unit-suite ownership, grouped core/backend
   cases and the boundary to system qualification.

@@ -314,6 +314,38 @@ fn vector_values_spill_across_calls_with_their_full_width() {
     assert_eq!(run_vector(source), 60);
 }
 
+#[test]
+fn closed_image_preserves_live_fpu_vectors_through_nested_calls() {
+    let source = r#"
+        #[inline(never)]
+        fn leaf(v: vec4) -> vec4 { v + v }
+        #[inline(never)]
+        fn nested(v: vec4) -> vec4 {
+            let saved = v + vec4::new(fix32::from_int(1), fix32::from_int(2), fix32::from_int(3), fix32::from_int(4));
+            saved + leaf(v)
+        }
+        fn main() {
+            let v = vec4::new(fix32::from_int(4), fix32::from_int(3), fix32::from_int(2), fix32::from_int(1));
+            let result = v + nested(v);
+            halt((result.x() * fix32::from_int(100) + result.y() * fix32::from_int(10) + result.z()).to_int() as u16);
+        }
+    "#;
+    let options = CompilerOptions {
+        preserve_fpu_across_calls: true,
+        ..CompilerOptions::default()
+    };
+    let program = compile(source, options);
+    assert_no_partial_overlap(&program);
+    let function = program.listing.split_once("nested @").unwrap().1;
+    assert!(function
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with([' ', '#']))
+        .any(|line| line.contains("fstv.4")));
+    // The four result lanes are 17, 14, 11 and 8.
+    assert_eq!(execute(program).0, 1851);
+}
+
 /// Lane shuffles lower through cycle-safe parallel moves, so a destination
 /// range that overlaps the sources in any way still produces the permuted
 /// result.

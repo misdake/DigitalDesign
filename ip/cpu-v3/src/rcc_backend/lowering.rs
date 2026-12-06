@@ -213,11 +213,14 @@ pub(super) struct AlignedSpillFrame {
 
 impl AlignedSpillFrame {
     pub(super) fn for_function(function: &IrFunc, allocation: &Allocation) -> Option<Self> {
-        if allocation.fpu_spill_slots == 0 {
+        if allocation.fpu_reserved_words() == 0 {
             return None;
         }
         let base = (allocation.fpu_area_offset() + 1).next_multiple_of(4);
-        let words = base + allocation.fpu_spill_slots * 4;
+        let words = base + allocation.fpu_reserved_words() as u16;
+        if !allocation.fpu_saved_groups.is_empty() {
+            return Some(Self { base, words });
+        }
         let uses = function
             .blocks
             .iter()
@@ -284,6 +287,24 @@ pub(super) fn lower_function(
     }
 
     let mut return_tail = Lines::new();
+    if let Some(frame) = aligned_spills {
+        let first = frame.base + allocation.fpu_spill_slots * 4;
+        for (slot, &register) in allocation.fpu_saved_groups.iter().enumerate() {
+            let offset = (first + slot as u16 * 8) as i16;
+            let lanes = (63 - register).min(4);
+            let addr = emit_fpu_address(&mut lines, REG_SP, offset);
+            emit_fpu_aux_vec(&mut lines, addr, register, 0, FpuAuxSubop::Fst, lanes - 1);
+            let addr = emit_fpu_address(&mut return_tail, REG_SP, offset);
+            emit_fpu_aux_vec(
+                &mut return_tail,
+                addr,
+                0,
+                register,
+                FpuAuxSubop::Fld,
+                lanes - 1,
+            );
+        }
+    }
     for (slot, &register) in allocation.callee_saved.iter().enumerate() {
         emit_load(&mut return_tail, register, REG_SP, slot as i16);
     }

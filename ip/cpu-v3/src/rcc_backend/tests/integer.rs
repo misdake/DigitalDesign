@@ -301,7 +301,16 @@ fn direct_and_indirect_calls_follow_the_cpu_v3_abi() {
                 halt(add(7, 8) + f(10, 20));
             }
         "#;
-    assert_eq!(run(source), 45);
+    for use_direct_call_clobbers in [false, true] {
+        let mut options = CompilerOptions {
+            use_direct_call_clobbers,
+            ..CompilerOptions::default()
+        };
+        options.inline.enabled = false;
+        let program = compile(source, options);
+        assert!(has_prefix(&program, "jalr "));
+        assert_eq!(execute(program).0, 45);
+    }
 }
 
 #[test]

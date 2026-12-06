@@ -1,7 +1,9 @@
 //! Multi-CSEG layout and ordinary-ABI far calls. No data-segment state is changed.
 use super::{
     abi::{REG_LINK, REG_SP, REG_TMP},
-    linker::{link_segment, place_near_calls, relax_branches, trim_interior_guards},
+    linker::{
+        has_terminal_transfer, link_segment, place_near_calls, relax_branches, trim_interior_guards,
+    },
     lowering::{Line, LoweredFunction},
     BackendError, CompilerOptions, CpuV3CodeSegment, CpuV3Program,
 };
@@ -153,10 +155,185 @@ fn relax_banks(
         }
     }
 }
+
+fn reset_bank_relaxation(banks: &mut BTreeMap<u16, Vec<LoweredFunction>>) {
+    for line in banks
+        .values_mut()
+        .flatten()
+        .flat_map(|function| &mut function.lines)
+    {
+        match line {
+            Line::Branch { short, .. }
+            | Line::Jump { short, .. }
+            | Line::Call { short, .. }
+            | Line::TailCall { short, .. }
+            | Line::LoadFunctionAddress { short, .. } => *short = false,
+            _ => {}
+        }
+    }
+}
+
+fn replica_leaf(function: &LoweredFunction) -> bool {
+    if function.size_words() > 64 || !has_terminal_transfer(function) {
+        return false;
+    }
+    let mut lines = function.lines.iter();
+    while let Some(line) = lines.next() {
+        match line {
+            Line::Call { .. } | Line::TailCall { .. } | Line::LoadFunctionAddress { .. } => {
+                return false;
+            }
+            Line::Word { word, .. } => match cpu::decode(*word) {
+                cpu::Instruction::FpuWord0 { .. } => {
+                    if !matches!(lines.next(), Some(Line::Word { .. })) {
+                        return false;
+                    }
+                }
+                cpu::Instruction::ReadSpecial {
+                    special: SpecialRegister::CodeSegment,
+                    ..
+                }
+                | cpu::Instruction::JumpSegment { .. }
+                | cpu::Instruction::JumpAndLinkRegister { .. }
+                | cpu::Instruction::JumpRelative { .. } => return false,
+                cpu::Instruction::JumpRegister { target } if target != REG_LINK => return false,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    true
+}
+
+fn append_code_replicas(
+    banks: &mut BTreeMap<u16, Vec<LoweredFunction>>,
+    options: &CompilerOptions,
+    debug: &mut FrontendDebug,
+) -> bool {
+    let mut copied = false;
+    for request in &options.code_replicas {
+        let Some(symbol) = debug
+            .funcs
+            .iter()
+            .find(|symbol| {
+                debug
+                    .symbol_names
+                    .get(&symbol.name)
+                    .map(String::as_str)
+                    .unwrap_or(&symbol.name)
+                    == request.function
+                    && debug
+                        .files
+                        .get(usize::from(symbol.file))
+                        .is_some_and(|path| path.ends_with(request.source))
+            })
+            .cloned()
+        else {
+            continue;
+        };
+        let Some(body) = banks
+            .values()
+            .flatten()
+            .find(|function| function.name == symbol.name)
+            .filter(|body| replica_leaf(body))
+            .cloned()
+        else {
+            continue;
+        };
+        for &bank in request.caller_segments {
+            let Some(functions) = banks.get_mut(&bank) else {
+                continue;
+            };
+            let adapter = format!("<cseg-{bank}-call-{}>", body.name);
+            let calls = functions
+                .iter_mut()
+                .flat_map(|function| &mut function.lines)
+                .filter_map(|line| match line {
+                    Line::Call { function, .. } if *function == adapter => Some(function),
+                    _ => None,
+                });
+            let mut target: Option<FuncName> = None;
+            for call in calls {
+                *call = *target.get_or_insert_with(|| {
+                    Box::leak(format!("{}__local_{bank}", body.name).into_boxed_str())
+                });
+            }
+            let Some(target) = target else { continue };
+            // Preserve the ordinary functions and far adapters when appending a copy.
+            let mut replica = body.clone();
+            replica.name = target;
+            replica.cseg = Some(bank);
+            functions.push(replica);
+            let mut replica_debug = symbol.clone();
+            replica_debug.name = target.to_owned();
+            debug.funcs.push(replica_debug);
+            debug.symbol_names.insert(
+                target.to_owned(),
+                format!("{}[local-CSEG-{bank}]", request.function),
+            );
+            copied = true;
+        }
+    }
+    copied
+}
+
+fn apply_code_padding(
+    banks: &mut BTreeMap<u16, Vec<LoweredFunction>>,
+    addresses: &HashMap<FuncName, usize>,
+    options: &CompilerOptions,
+    debug: &FrontendDebug,
+) -> Option<HashMap<FuncName, usize>> {
+    if options.code_padding.is_empty() {
+        return None;
+    }
+    let mut padded = banks.clone();
+    for padding in &options.code_padding {
+        let functions = padded.get_mut(&padding.segment)?;
+        let at = functions.iter().position(|function| {
+            addresses.get(function.name).copied() == Some(usize::from(padding.before))
+        })?;
+        let previous = functions.get(at.checked_sub(1)?)?;
+        // Some tail transfers have already become fallthroughs. Leave the
+        // whole profile inactive if a boundary would execute its padding.
+        let default_entry =
+            debug.default_cseg == Some(padding.segment) && previous.name == "<cseg-entry-return>";
+        if padding.words == 0 || default_entry || !has_terminal_transfer(previous) {
+            return None;
+        }
+        let function = debug.funcs.iter().find(|f| f.name == functions[at].name)?;
+        if debug.files.get(usize::from(function.file))? != padding.source {
+            return None;
+        }
+        let name = Box::leak(
+            format!("<cseg-{}-padding-{:04x}>", padding.segment, padding.before).into_boxed_str(),
+        );
+        functions.insert(
+            at,
+            synthetic(name, vec![word(cpu::nop()); usize::from(padding.words)]),
+        );
+    }
+    // Padding can take an existing short call out of range. Re-evaluate every
+    // relative branch and absolute stub constant from its wide form.
+    reset_bank_relaxation(&mut padded);
+    let code_base = usize::from(options.code_base);
+    let padded_addresses = relax_banks(&mut padded, code_base);
+    if padded.values().any(|functions| {
+        code_base
+            + functions
+                .iter()
+                .map(LoweredFunction::size_words)
+                .sum::<usize>()
+            > 65536
+    }) {
+        return None;
+    }
+    *banks = padded;
+    Some(padded_addresses)
+}
 pub(super) fn link(
     mut functions: Vec<LoweredFunction>,
     options: &CompilerOptions,
-    debug: FrontendDebug,
+    mut debug: FrontendDebug,
 ) -> Result<CpuV3Program, BackendError> {
     let Some(default) = debug.default_cseg else {
         if !options.opt.is_disabled() {
@@ -306,6 +483,13 @@ pub(super) fn link(
             banks = original;
             addresses = original_addresses;
         }
+    }
+    if append_code_replicas(&mut banks, options, &mut debug) {
+        reset_bank_relaxation(&mut banks);
+        addresses = relax_banks(&mut banks, code_base);
+    }
+    if let Some(padded) = apply_code_padding(&mut banks, &addresses, options, &debug) {
+        addresses = padded;
     }
     let mut root = None;
     let mut segments = Vec::new();

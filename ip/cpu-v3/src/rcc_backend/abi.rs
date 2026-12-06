@@ -20,6 +20,12 @@ pub(super) const FPU_ALLOCATABLE_REGISTERS: &[u8] = &[
     52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
 ];
 
+/// Optional RCC-only preserved allocation window. The argument, result and
+/// scratch registers keep the ordinary ABI in a closed RCC image.
+pub(super) const FPU_PRESERVED_REGISTERS: &[u8] = &[
+    44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+];
+
 pub(super) const CPU_V3_REGISTER_CONVENTION: rcc::RegisterConvention = rcc::RegisterConvention {
     return_registers: &[0, 1],
     argument_registers: &[2, 3, 4, 5, 6, 7],
@@ -39,6 +45,7 @@ pub(super) const CPU_V3_REGISTER_CONVENTION: rcc::RegisterConvention = rcc::Regi
         return_registers: &[0, 1, 2, 3],
         argument_registers: FPU_ARGUMENT_REGISTERS,
         allocatable_registers: FPU_ALLOCATABLE_REGISTERS,
+        callee_saved: &[],
         scratch_register: FPU_SCRATCH,
     }),
 };

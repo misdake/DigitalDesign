@@ -806,7 +806,7 @@ fn fold_memory_addresses(f: &mut IrFunc) -> bool {
 
 // Observable operations are also memory-value barriers: calls can write through
 // escaped pointers, and device/cache/segment operations can change visible data.
-fn has_observable_effect(inst: &Instr) -> bool {
+pub(super) fn has_observable_effect(inst: &Instr) -> bool {
     matches!(
         inst,
         Instr::StoreMem { .. }
@@ -872,13 +872,26 @@ fn frame_addresses(f: &IrFunc, mutable: &HashSet<VReg>) -> HashMap<VReg, u16> {
     addresses
 }
 
-// Resolve scalar fields of local aggregates to their exact frame words. Carry a
-// word's value across a join only when all predecessors have been visited and
-// supply the same SSA value. Unknown writes invalidate both maps: raw pointers
-// and different DSEG windows can alias the frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ReadWidth {
+    Word,
+    FpuLanes(u8),
+}
+
+#[derive(Clone, Default)]
+struct ForwardedWords {
+    locals: HashMap<u16, VReg>,
+    memory: HashMap<(VReg, i16, ReadWidth), VReg>,
+}
+
+// Resolve scalar fields of local aggregates to their exact frame words. Carry
+// either kind of word across a join only when every predecessor has supplied
+// the same SSA value. Unknown writes can alias both kinds, including via
+// different DSEG windows.
 fn forward_memory_values(f: &mut IrFunc) -> bool {
     let mutable = mutable_values(f);
     let addresses = frame_addresses(f, &mutable);
+    let lanes = &f.vreg_lanes;
     let local = |base, offset: i16| {
         addresses
             .get(&base)
@@ -886,22 +899,30 @@ fn forward_memory_values(f: &mut IrFunc) -> bool {
             .filter(|slot| *slot < f.local_slots)
     };
     let mut changed = false;
-    let mut outgoing: Vec<Option<HashMap<u16, VReg>>> = vec![None; f.blocks.len()];
+    let mut outgoing: Vec<Option<ForwardedWords>> = vec![None; f.blocks.len()];
     for id in f.rpo() {
         let block = &mut f.blocks[id];
-        let mut locals = HashMap::new();
+        let mut words = ForwardedWords::default();
         if let Some((first, rest)) = block.preds.split_first() {
             if id != f.entry && rest.iter().all(|&pred| outgoing[pred].is_some()) {
                 if let Some(values) = &outgoing[*first] {
-                    locals.clone_from(values);
+                    words.clone_from(values);
                     for &pred in rest {
                         let incoming = outgoing[pred].as_ref().unwrap();
-                        locals.retain(|slot, value| incoming.get(slot) == Some(value));
+                        words
+                            .locals
+                            .retain(|slot, value| incoming.locals.get(slot) == Some(value));
+                        words
+                            .memory
+                            .retain(|address, value| incoming.memory.get(address) == Some(value));
                     }
                 }
             }
         }
-        let mut memory: HashMap<(VReg, i16), VReg> = HashMap::new();
+        let ForwardedWords {
+            ref mut locals,
+            ref mut memory,
+        } = words;
         for inst in &mut block.insts {
             match *inst {
                 Instr::LoadLocal { dst, slot } => {
@@ -926,11 +947,34 @@ fn forward_memory_values(f: &mut IrFunc) -> bool {
                         }
                         continue;
                     }
-                    if let Some(&src) = memory.get(&(base, offset)) {
+                    if let Some(&src) = memory.get(&(base, offset, ReadWidth::Word)) {
                         *inst = Instr::Mov { dst, src };
                         changed = true;
                     } else if !mutable.contains(&dst) {
-                        memory.insert((base, offset), dst);
+                        memory.insert((base, offset, ReadWidth::Word), dst);
+                    }
+                }
+                Instr::FpuLoad {
+                    dst,
+                    base_gpr,
+                    offset,
+                }
+                | Instr::FpuVecLoad {
+                    dst,
+                    base_gpr,
+                    offset,
+                } if !mutable.contains(&base_gpr) => {
+                    let width = lanes[dst as usize];
+                    let address = (base_gpr, offset, ReadWidth::FpuLanes(width));
+                    if let Some(&src) = memory.get(&address) {
+                        *inst = if width == 1 {
+                            Instr::FpuMov { dst, src }
+                        } else {
+                            Instr::FpuVecMove { dst, src }
+                        };
+                        changed = true;
+                    } else if !mutable.contains(&dst) {
+                        memory.insert(address, dst);
                     }
                 }
                 Instr::StoreLocal { slot, src } => {
@@ -956,7 +1000,7 @@ fn forward_memory_values(f: &mut IrFunc) -> bool {
                         && !mutable.contains(&base)
                         && !mutable.contains(&src)
                     {
-                        memory.insert((base, offset), src);
+                        memory.insert((base, offset, ReadWidth::Word), src);
                     }
                 }
                 _ if has_observable_effect(inst) => {
@@ -966,7 +1010,7 @@ fn forward_memory_values(f: &mut IrFunc) -> bool {
                 _ => {}
             }
         }
-        outgoing[id] = Some(locals);
+        outgoing[id] = Some(words);
     }
     changed
 }
@@ -1624,6 +1668,62 @@ mod tests {
                 |inst| matches!(inst, Instr::Mov { dst, src } if *dst == result && *src == value),
             );
             assert_eq!(forwarded, !overwrite);
+        }
+    }
+
+    #[test]
+    fn indirect_memory_forwarding_respects_writes_on_one_predecessor() {
+        for write in [false, true] {
+            let (mut b, args) = FuncBuilder::new("indirect_join", 2, 1);
+            let address = b.get(args[0]);
+            let condition = b.get(args[1]);
+            let before = b.load_mem(address, 3);
+            let test = b.cmp(condition, CmpRhs::Imm(0), CompareOp::Equal);
+            b.if_then(test, |b| {
+                if write {
+                    // A different address operand can still alias the first load.
+                    b.store_mem(condition, 3, before);
+                }
+            });
+            let after = b.load_mem(address, 3);
+            b.ret(&[after]);
+            let mut f = b.finish();
+            forward_memory_values(&mut f);
+            let forwarded = f.blocks.iter().flat_map(|block| &block.insts).any(
+                |inst| matches!(inst, Instr::Mov { dst, src } if *dst == after && *src == before),
+            );
+            assert_eq!(forwarded, !write);
+        }
+    }
+
+    #[test]
+    fn fpu_memory_forwarding_keeps_widths_distinct_and_obeys_join_barriers() {
+        for write in [false, true] {
+            let (mut b, args) = FuncBuilder::new("float_join", 2, 2);
+            let base = b.get(args[0]);
+            let condition = b.get(args[1]);
+            b.load_mem(base, 0);
+            let scalar = b.fpu_load(base, 0);
+            let vector = b.fpu_vec_load(base, 0, 2);
+            let test = b.cmp(condition, CmpRhs::Imm(0), CompareOp::Equal);
+            b.if_then(test, |b| {
+                if write {
+                    // The store can alias either read without sharing its base SSA value.
+                    b.fpu_store(condition, 0, scalar);
+                }
+            });
+            let scalar_after = b.fpu_load(base, 0);
+            let vector_after = b.fpu_vec_load(base, 0, 2);
+            b.ret(&[scalar_after, vector_after]);
+            let mut f = b.finish();
+            forward_memory_values(&mut f);
+            let instructions = || f.blocks.iter().flat_map(|block| &block.insts);
+            assert!(instructions()
+                .any(|inst| matches!(inst, Instr::FpuLoad { dst, .. } if *dst == scalar)));
+            assert!(instructions()
+                .any(|inst| matches!(inst, Instr::FpuVecLoad { dst, .. } if *dst == vector)));
+            assert_eq!(instructions().any(|inst| matches!(inst, Instr::FpuMov { dst, src } if (*dst, *src) == (scalar_after, scalar))), !write);
+            assert_eq!(instructions().any(|inst| matches!(inst, Instr::FpuVecMove { dst, src } if (*dst, *src) == (vector_after, vector))), !write);
         }
     }
 

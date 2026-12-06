@@ -39,6 +39,136 @@ fn checked(
         }
     })
 }
+
+#[test]
+fn cseg_code_padding_relaxes_calls_and_skips_stale_profiles() {
+    let source = r#"#![link_csegs(default="app", app=7, work=6)]
+#[link_cseg="work"]
+#[inline(never)]
+fn next(n:u16)->u16 { answer(n) }
+#[inline(never)]
+fn answer(n:u16)->u16 { n+1 }
+fn main(){ halt(next(41)); }
+"#;
+    let build = |options: &CompilerOptions| {
+        try_compile(
+            checked(source, "cache-padding", options).unwrap(),
+            options,
+            "main",
+        )
+        .unwrap()
+    };
+    let mut options = CompilerOptions::for_separate_code_and_data_segments(0);
+    let baseline = build(&options);
+    let original = &baseline.code_segments[0];
+    let next = original
+        .debug
+        .functions
+        .iter()
+        .find(|function| function.name == "next")
+        .unwrap();
+    assert_eq!(
+        original.debug.files[usize::from(next.file)],
+        "cache-padding"
+    );
+    options.code_padding.push(CodePadding {
+        segment: 6,
+        before: next.addr.0 as u16,
+        source: "cache-padding",
+        words: 144,
+    });
+
+    let padded = build(&options);
+    let moved = &padded.code_segments[0];
+    assert_eq!(moved.words.len(), original.words.len() + 144);
+    let mut cpu = CpuV3Sim::with_initial_code_segment(1 << 22, 7);
+    cpu.load_segment(7, padded.code_base, &padded.words)
+        .unwrap();
+    cpu.load_segment(6, moved.code_base, &moved.words).unwrap();
+    assert!(matches!(
+        cpu.run(100_000).unwrap(),
+        RunOutcome::Halted { signal: 42, .. }
+    ));
+
+    options.code_padding.push(CodePadding {
+        segment: 6,
+        before: next.addr.0 as u16 + 1,
+        source: "cache-padding",
+        words: 16,
+    });
+    let stale = build(&options);
+    assert_eq!(stale.words, baseline.words);
+    assert_eq!(&stale.code_segments[0].words, &original.words);
+
+    let entry = baseline
+        .debug
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .unwrap();
+    assert!(baseline.listing.contains("<cseg-entry-return>"));
+    options.code_padding[1] = CodePadding {
+        segment: 7,
+        before: entry.addr.0 as u16,
+        source: "cache-padding",
+        words: 16,
+    };
+    let at_entry = build(&options);
+    assert_eq!(at_entry.words, baseline.words);
+    assert_eq!(&at_entry.code_segments[0].words, &original.words);
+}
+#[test]
+fn cseg_replica_shares_state_and_skips_a_segment_observer() {
+    let source = r#"#![link_csegs(default="app", app=7, work=6)]
+static COUNTER:u16=0;
+#[link_cseg="work"]
+#[inline(never)]
+fn advance(n:u16)->u16 {
+ let total=COUNTER+n;
+ unsafe{addr_of(&COUNTER).write(0,total);}
+ total
+}
+#[link_cseg="work"]
+#[inline(never)]
+fn segment()->u16 { read_cseg() }
+fn main(){
+ if advance(12)!=12 || advance(30)!=42 || COUNTER!=42 || segment()!=6 {halt(0xbad);}
+ halt(0x600d);
+}
+"#;
+    let mut options = CompilerOptions::for_separate_code_and_data_segments(0);
+    options.code_replicas = ["advance", "segment"]
+        .into_iter()
+        .map(|function| CodeReplica {
+            source: "local-leaf",
+            function,
+            caller_segments: &[7],
+        })
+        .collect();
+    // read_cseg is a target intrinsic without a host Rust runtime shim.
+    let ir = rcc::frontend::compile_program_named("local-leaf", source, &options, &mut |name| {
+        Err(format!("unknown module {name}"))
+    })
+    .unwrap();
+    let program = try_compile(ir, &options, "main").unwrap();
+    assert_eq!(
+        program.listing.matches("advance[local-CSEG-7] @").count(),
+        1
+    );
+    assert!(!program.listing.contains("segment[local-CSEG-7]"));
+    let mut cpu = CpuV3Sim::with_initial_code_segment(1 << 22, 7);
+    cpu.load_segment(7, program.code_base, &program.words)
+        .unwrap();
+    for segment in program.code_segments {
+        cpu.load_segment(segment.cseg, segment.code_base, &segment.words)
+            .unwrap();
+    }
+    assert!(matches!(
+        cpu.run(100_000).unwrap(),
+        RunOutcome::Halted { signal: 0x600d, .. }
+    ));
+}
+
 #[test]
 fn cseg_far_calls_preserve_arguments_returns_recursion_and_mapping() {
     // code_base 10/11 puts the first math entry at 15/16; base15 also
@@ -271,4 +401,60 @@ fn main(){let a=bump(10);let b=worker();let c=retained();if a!=11||b!=22||c!=33|
         ));
         assert_eq!(cpu.code_segment(), 7);
     }
+}
+
+#[test]
+fn precise_call_clobbers_reduce_the_far_caller_frame() {
+    let source = r#"#![link_csegs(default="app", app=7, leaf=6)]
+#[link_cseg="leaf"] #[inline(never)]
+fn tag(x:u16)->u16{x^0x0059}
+#[inline(never)]
+fn append(y:u16)->u16{y+7}
+#[inline(never)]
+fn capture(words:Array<u16>)->u16{
+    let a=words[0u16]; let b=words[1u16]; let c=words[2u16]; let d=words[3u16];
+    let e=words[4u16]; let f=words[5u16]; let g=words[6u16]; let h=words[7u16];
+    let i=words[8u16]; let j=words[9u16]; let k=words[10u16]; let l=words[11u16];
+    let key=tag(words[12u16]);
+    let local=a+b+c+d+e+f+g+h+i+j+k+l+key;
+    append(words[13u16])+local
+}
+fn main(){
+    let input:Buf<u16,14>=Buf::new([1,2,3,4,5,6,7,8,9,10,11,12,13,14]);
+    halt(capture(input.as_array()));
+}
+"#;
+    let mut options = CompilerOptions::for_separate_code_and_data_segments(0);
+    options.inline.enabled = false;
+    let mut frames = Vec::new();
+    for enabled in [false, true] {
+        options.use_direct_call_clobbers = enabled;
+        let label = format!("precise-call-clobbers-{enabled}");
+        let program =
+            try_compile(checked(source, &label, &options).unwrap(), &options, "main").unwrap();
+        let caller = program
+            .debug
+            .functions
+            .iter()
+            .find(|f| f.name == "capture")
+            .unwrap();
+        frames.push(caller.frame_size);
+        let mut cpu = CpuV3Sim::with_initial_code_segment(1 << 22, 7);
+        cpu.load_segment(7, program.code_base, &program.words)
+            .unwrap();
+        for segment in &program.code_segments {
+            cpu.load_segment(segment.cseg, segment.code_base, &segment.words)
+                .unwrap();
+        }
+        assert!(
+            matches!(
+                cpu.run(100_000).unwrap(),
+                RunOutcome::Halted { signal: 183, .. }
+            ),
+            "{}",
+            program.listing,
+        );
+        assert_eq!(cpu.code_segment(), 7);
+    }
+    assert!(frames[1] < frames[0], "caller frames: {frames:?}");
 }

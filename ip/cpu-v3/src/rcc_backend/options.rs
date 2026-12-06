@@ -1,11 +1,32 @@
 use rcc::{Opts, RccConfig};
 
+/// Instruction padding before a measured function boundary in a code bank.
+#[derive(Clone, Debug)]
+pub struct CodePadding {
+    pub segment: u16,
+    pub before: u16,
+    pub source: &'static str,
+    pub words: u16,
+}
+
+/// Keep a small position-independent leaf in the listed caller code banks.
+#[derive(Clone, Debug)]
+pub struct CodeReplica {
+    pub source: &'static str,
+    pub function: &'static str,
+    pub caller_segments: &'static [u16],
+}
+
 /// CpuV3 target and ABI options.
 #[derive(Clone, Debug)]
 pub struct CompilerOptions {
     pub asset_banks: Vec<rcc::frontend::static_assets::AssetBank>,
     pub asset_dependencies: Vec<(String, String)>,
     pub gpu_debug: bool,
+    /// Preserve F44..F62 across all calls in one consistently built RCC image.
+    pub preserve_fpu_across_calls: bool,
+    /// Reuse spare caller-saved registers across direct calls in a closed image.
+    pub use_direct_call_clobbers: bool,
     pub opt: Opts,
     /// Automatic/explicit pre-ABI inlining policy and bounded compilation costs.
     pub inline: rcc::InlineOptions,
@@ -15,6 +36,9 @@ pub struct CompilerOptions {
     /// Code and ordinary data use different physical segments. This permits
     /// their 16-bit offset ranges to overlap.
     pub separate_code_data_segments: bool,
+    /// Apply this measured layout only when every unpadded boundary matches.
+    pub code_padding: Vec<CodePadding>,
+    pub code_replicas: Vec<CodeReplica>,
     pub heap_begin: u16,
     pub heap_size: u16,
     pub vec_init_cap: u16,
@@ -26,12 +50,16 @@ impl Default for CompilerOptions {
             asset_banks: Vec::new(),
             asset_dependencies: Vec::new(),
             gpu_debug: false,
+            preserve_fpu_across_calls: false,
+            use_direct_call_clobbers: false,
             opt: Opts::default(),
             inline: rcc::InlineOptions::default(),
             stack_init: crate::DEFAULT_STACK_TOP,
             data_base: crate::DEFAULT_DATA_BASE,
             code_base: 0,
             separate_code_data_segments: false,
+            code_padding: Vec::new(),
+            code_replicas: Vec::new(),
             heap_begin: 0x8000,
             heap_size: 0x6000,
             vec_init_cap: 4,

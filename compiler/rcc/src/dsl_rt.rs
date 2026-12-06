@@ -977,6 +977,11 @@ pub fn fdot<T: Fdot>(a: T, b: T) -> fix32 {
     fix32((a.dot_terms(b) >> FIX32_FRACTION_BITS) as i32)
 }
 
+/// Number of zero bits before the highest set bit, or sixteen for zero.
+pub const fn clz(x: u16) -> u16 {
+    x.leading_zeros() as u16
+}
+
 // The special-function declarations below are target intrinsics lowered to
 // the two-word FPU v2 special subops (`RCP`, `RSQRT`, and `SINCOS`
 // modes 00/01/10). Const/host evaluation uses a shared high-precision model;

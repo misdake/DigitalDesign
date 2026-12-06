@@ -10,7 +10,34 @@ The CPU V3 backend links a whole program into independently addressed 64-Kword
 (128-KiB) instruction windows. Source placement syntax belongs to the
 [RCC language specification](/compiler/rcc/src/frontend/spec.md#code-placement-on-cpu-v3).
 Data/static allocation and the ordinary register ABI are shared across windows.
+
+RCC builds that set `CompilerOptions::preserve_fpu_across_calls` preserve
+`F44..F62` across calls. The compiler allocates values that survive a call to
+that window and saves the register groups a function uses in its aligned
+stack frame. All code segments and indirect call targets in the image must
+use the same option. Argument, return and scratch registers follow the
+ordinary ABI. The Tang Nano 20K TankRacer driving image enables this option.
+
+`CompilerOptions::use_direct_call_clobbers` allows a caller to reuse GPRs and
+FPU lanes that its final direct callees preserve. The backend computes the
+masks from the allocated callee bodies and processes those bodies before
+their callers. Recursive dependencies without a completed summary, indirect
+calls and unresolved calls use the ordinary ABI clobbers. Every direct summary
+accounts for the far adapter's use of r15. TankRacer enables this option.
 No ISA or RTL change is required; transfers use existing JSEG.
+
+Backward liveness applies call clobbers to values that actually survive
+the call on its control-flow path. Allocation with call summaries also
+tracks separate GPR live ranges through branches. Integer values with
+disjoint live ranges can share a register. ABI pins remain reserved.
+When a register is unavailable, the scanner uses access counts weighted by
+loop nesting to estimate GPR spill traffic. An allocation error triggers a
+retry with the ordinary end-of-range priority.
+
+After register allocation, RCC reuses a GPR in place of an integer stack
+reload when it still holds that frame word. At a control-flow join this
+requires the same physical register on every incoming edge after its phi
+moves. Calls, unknown writes and DSEG changes discard the tracked values.
 
 ## Layout and calls
 
@@ -60,6 +87,14 @@ reach the next body with a short relative offset. Entry, return islands and
 stubs keep their roles. The original order is retained if branch relaxation
 finds no gain or absolute stub-width changes enlarge a bank.
 
+An application can request a `CodeReplica` by source file and function name
+for specific caller banks. The linker appends one copy per bank that has a
+matching direct call. It keeps the original function, adapters and data
+addresses. The caller uses the ordinary near-call ABI and the copy carries
+the original source metadata. The linker accepts bodies up to 64 words with
+local branches and ordinary returns. Functions that read CSEG, take function
+addresses, or use nonlocal transfers keep their original call path.
+
 The Bloxorz closed shadow-math placement uses one 8-byte
 return island in CSEG6, a 12-byte shared entry in CSEG7, and three target stubs
 of 6/8/6 bytes. CSEG7 has no incoming far calls and needs no header. Its total
@@ -84,6 +119,14 @@ code growth, frame and spill checks still apply. Copied code consumes the
 caller's bank capacity. Use `#[inline(never)]` for functions whose behavior
 requires execution in their declared bank, including placement-sensitive code.
 There is no automatic partitioning or migration when a bank is full.
+
+Application builders may supply a measured `CompilerOptions::code_padding`
+profile for an explicit multi-bank image. Each entry names a bank, an
+unpadded function address, its source file, and the number of padding words.
+The linker applies the profile only when every entry matches a function
+boundary after a terminal transfer and the final code fits its banks. It
+recomputes branch and stub widths after inserting the padding. A stale
+profile leaves the linker-selected layout in place.
 
 ## Products and system boundary
 
