@@ -89,6 +89,7 @@ pub struct World {
     pvs_mask: Ptr,
     pvs_key: u16,
     pub refine_range_depths: bool,
+    pub prepared_pvs_root: u16,
     pvs_selection: PvsSelection,
     range_visibility: RangeVisibility,
 }
@@ -184,6 +185,7 @@ impl World {
             pvs_mask: pvs::new(map_stage::pvs_scratch()),
             pvs_key: 65535,
             refine_range_depths: false,
+            prepared_pvs_root: 65535,
             pvs_selection: PvsSelection {
                 first: 65535,
                 count: 0,
@@ -259,22 +261,23 @@ impl World {
                 let material = key & 32767;
                 let index = material * 2 + (key >> 15);
                 if map[index] == 0 {
+                    let offset = map_material_offset(material);
                     self.set_material(key);
                     let mut state = self.opaque.ptr();
                     if words[at + 10] >= OPAQUE_COUNT {
                         state = self.blended.ptr();
-                        if map_materials()[material * 4 + 1] & 8 != 0 {
+                        if map_materials()[offset + 1] & 8 != 0 {
                             state = self.cutout.ptr();
                         }
                     }
-                    let texture_id = map_materials()[material * 4];
+                    let texture_id = map_materials()[offset];
                     if texture_id == 0 {
                         map[index] = self.unlit.add_colored(state, self.material.ptr());
                     } else {
                         let texture = map_texture(texture_id - 1);
                         let mut view = texture.view();
-                        view.set_min_mip_size((map_materials()[material * 4 + 1] >> 1) & 3);
-                        if map_materials()[material * 4 + 1] & 1 != 0 {
+                        view.set_min_mip_size((map_materials()[offset + 1] >> 1) & 3);
+                        if map_materials()[offset + 1] & 1 != 0 {
                             view.set_address_mode(TextureAddressMode::ClampToEdge);
                         }
                         map[index] =
@@ -316,6 +319,10 @@ impl World {
 
     pub fn route_segment(&self) -> u16 {
         RENDER_ROUTE_POSITION[1u16]
+    }
+
+    pub fn prepared_range_plan(&self) -> Array<u16> {
+        unsafe { self.pvs_mask.as_u16_array() }
     }
 
     #[inline]
@@ -514,7 +521,7 @@ impl World {
             state = self.cutout.ptr();
         }
         part.set_state(state);
-        let at = (material & 32767) * 4;
+        let at = map_material_offset(material & 32767);
         let texture_id = map_materials()[at];
         if texture_id == 0 {
             part.draw_colored(self.transform.ptr(), mesh, self.material.ptr());
@@ -600,7 +607,7 @@ impl World {
         pass.set_state(state);
         if seed.count != 0 {
             self.set_material(seed.material);
-            let at = (seed.material & 32767) * 4;
+            let at = map_material_offset(seed.material & 32767);
             let texture_id = map_materials()[at];
             if texture_id == 0 {
                 pass.draw_colored(self.transform.ptr(), mesh, self.material.ptr());
@@ -695,7 +702,7 @@ impl World {
     }
 
     fn set_material(&mut self, material: u16) {
-        let at = (material & 32767) * 4;
+        let at = map_material_offset(material & 32767);
         let rg = map_materials()[at + 2];
         let ba = map_materials()[at + 3];
         self.material.set_uniform_color(Rgba8 {
@@ -748,6 +755,10 @@ impl World {
             }
         }
         self.refine_range_depths = MAP_TRIM_RANGE_DEPTHS != 0 && use_pvs;
+        self.prepared_pvs_root = if pvs_only { pvs::plan_root(self.pvs_mask) } else { 65535 };
+        if self.prepared_pvs_root != 65535 {
+            return result;
+        }
         if MAP_PVS_UNITS != 0 && use_pvs {
             if pvs_only || self.refine_range_depths {
                 let mut word = 0u16;
@@ -876,7 +887,7 @@ impl World {
                             // Only fractional-alpha draws need camera depth to
                             // establish their draw order after mask selection.
                             if words[record + 10] >= OPAQUE_COUNT
-                                && map_materials()[(words[record + 9] & 32767) * 4 + 1] & 8 == 0
+                                && map_materials()[map_material_offset(words[record + 9] & 32767) + 1] & 8 == 0
                             {
                                 depth = -project(&view.matrix.row2, &group_bound(words, record));
                             }
@@ -896,7 +907,7 @@ impl World {
                             } else if words[record + 10] >= OPAQUE_COUNT {
                                 let mut output = blended;
                                 let cutout =
-                                    map_materials()[(draw_material & 32767) * 4 + 1] & 8 != 0;
+                                    map_materials()[map_material_offset(draw_material & 32767) + 1] & 8 != 0;
                                 let mut target = result.blended * 6;
                                 if cutout {
                                     target = (GROUP_COUNT - OPAQUE_COUNT - 1 - result.cutout) * 6;

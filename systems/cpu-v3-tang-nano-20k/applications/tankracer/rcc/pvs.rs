@@ -17,7 +17,7 @@ pub fn new(mut storage: Ptr) -> Ptr {
         words[13u16] = 65535;
         return storage;
     }
-    let needed = MAP_PVS_MASK_BLOCKS * 10 + MAP_PVS_YAW_SECTORS + 2;
+    let needed = MAP_PVS_MASK_BLOCKS * 10 + MAP_PVS_YAW_SECTORS + 2 + MAP_PVS_BAKED;
     // Include the boundary tags when sizing full 32-byte cache lines. Later
     // Prepared-offset allocations retain their original cache-line phase.
     let allocation = ((needed + 2 + 15) >> 4) << 4;
@@ -33,6 +33,15 @@ pub fn new(mut storage: Ptr) -> Ptr {
         i += 1;
     }
     storage
+}
+
+pub fn plan_root(storage: Ptr) -> u16 {
+    if MAP_PVS_BAKED != 0 {
+        let words = unsafe { storage.as_u16_array() };
+        let control = MAP_PVS_MASK_BLOCKS * 10 + MAP_PVS_YAW_SECTORS;
+        if words[control + 2] != 0 { return words[control + 1]; }
+    }
+    65535
 }
 
 pub fn load(storage: Ptr, key: u16) -> bool {
@@ -63,7 +72,7 @@ pub fn load(storage: Ptr, key: u16) -> bool {
     if root == words[control + 1] {
         return true;
     }
-    let refs = unsafe {
+    let mut refs = unsafe {
         storage
             .add((MAP_PVS_MASK_BLOCKS * 8 + MAP_PVS_YAW_SECTORS) as i16)
             .as_u16_array()
@@ -75,6 +84,10 @@ pub fn load(storage: Ptr, key: u16) -> bool {
         MAP_PVS_MASK_BLOCKS,
     ) {
         return false;
+    }
+    if MAP_PVS_BAKED != 0 {
+        words[control + 2] = refs[0u16] >> 15;
+        refs[0u16] &= 32767;
     }
     let mut blocks = unsafe {
         storage

@@ -1,5 +1,6 @@
 """Conservative cell/yaw admission as bounded, directly executable marked ranges."""
 import heapq
+from collections import Counter
 from itertools import groupby
 import math
 import struct
@@ -39,7 +40,7 @@ def unit_depth_bounds(packed, units):
     return struct.pack(f'<{len(words)}H', *words)
 
 
-def cover(required, pages, weights, limit):
+def cover(required, pages, weights, limit, *, preserve_earliest=False):
     """Keep the most expensive gaps; never merge across physical pages."""
     intervals, gaps = [], []
     for page in range(max(pages, default=-1) + 1):
@@ -54,7 +55,11 @@ def cover(required, pages, weights, limit):
         intervals.append((first, prior+1))
     if len(intervals) > limit:
         raise ValueError('physical page count exceeds the range budget')
-    cuts = {(a,b) for _,a,b in sorted(gaps, reverse=True)[:limit-len(intervals)]}
+    if preserve_earliest:
+        gaps.sort(key=lambda gap: (-gap[0], gap[1]))
+    else:
+        gaps.sort(reverse=True)
+    cuts = {(a,b) for _,a,b in gaps[:limit-len(intervals)]}
     result = []
     for first,end in intervals:
         for a,b in sorted(cuts):
@@ -65,6 +70,145 @@ def cover(required, pages, weights, limit):
     assert len(result) <= limit
     assert set(required) <= {i for a,b in result for i in range(a,b)}
     return tuple(result)
+
+
+def native_unit_widths(units, draws, materials):
+    """Return command widths of shared-opaque units with independent cutout entries."""
+    widths = []
+    for unit in units:
+        first, count, kind = unit['first'], unit['count'], unit['kind']
+        if not 1 <= count <= 3:
+            raise ValueError('baked native weights require one to three draws in a unit')
+        width = sum(draws[4 * i + 1] * 3 for i in range(first, first + count))
+        # Marks before the first and second draws force a World upload.
+        # A cutout slice also sets raster state at its entry.
+        width += (2 + 2 * kind) * min(count, 2)
+        if count == 3:
+            before, after = draws[4 * (first + 1) + 2], draws[4 * (first + 2) + 2]
+            a, b = (before & 32767) * 4, (after & 32767) * 4
+            width += 2 * (materials[a:a + 4] != materials[b:b + 4])
+            # Returning from a billboard to the ordinary mesh configures
+            # the pipeline response and therefore needs a drain.
+            width += bool(kind and before & 32768 and not after & 32768)
+        if not 0 < width <= 2048:
+            raise ValueError('invalid baked native command width')
+        widths.append(width)
+
+    return widths
+
+
+def pack_baked_plan(seed, spans):
+    # Pack each range as a gap from the prior end and a length. Four
+    # 16-byte blocks fit the existing nine-bit-ID unit PVS root payload.
+    words = [seed, len(spans), 0, 0, 0, 0] + [0] * 26
+    prior = 0
+    for i, (start, end) in enumerate(spans):
+        gap, length = start - prior, end - start
+        if not (0 <= gap <= 511 and 0 < length <= 511):
+            raise ValueError('baked range delta does not fit nine bits')
+        words[2 + (i >> 3)] |= ((gap >> 8) | ((length >> 8) << 1)) << ((i & 7) * 2)
+        words[6 + i] = (gap & 255) | ((length & 255) << 8)
+        prior = end
+    return struct.pack('<32H', *words)
+
+
+def bake_pvs_roots(pvs, info, units, draws, materials, limit):
+    """Spare runtime gap selection without growing the shared block dictionary."""
+    if not (0 < len(units) <= 511 and 2 <= limit <= 26 and info['block_count'] == 4):
+        raise ValueError('baked ranges require nine-bit unit IDs, four blocks and up to 26 ranges')
+    widths = native_unit_widths(units, draws, materials)
+    root_base = info['root_first_sector'] * 128
+    block_base = info['block_first_sector'] * 128
+    slots = (len(pvs) - block_base) // 16
+    output = bytearray(pvs[:block_base])
+    source_rows = []
+    choices = {}
+    fixed = (bytes(16), b'\xff' * 16)
+    occupants = Counter(fixed)
+    pages = [unit['page'] for unit in units]
+
+    def blocks(row):
+        return tuple(row[at:at + 16] for at in range(0, 64, 16))
+
+    for i in range(info['unique_masks']):
+        at = root_base + i * info['root_stride_bytes']
+        refs = struct.unpack_from('<4H', pvs, at)
+        initial = tuple(pvs[block_base + ref * 16:block_base + (ref + 1) * 16] for ref in refs)
+        source_rows.append(initial)
+        occupants.update(initial)
+        mask = int.from_bytes(b''.join(initial), 'little')
+        if mask >> len(units):
+            raise ValueError('PVS selected an unknown unit')
+        selected = []
+        while mask:
+            first_bit = mask & -mask
+            selected.append(first_bit.bit_length() - 1)
+            mask ^= first_bit
+        if not selected:
+            continue
+        seed = selected[0]
+        if units[seed]['count'] == 1:
+            selected = selected[1:]
+        raw_ranges = sum(i == 0 or unit != selected[i - 1] + 1
+                         or pages[unit] != pages[selected[i - 1]]
+                         for i, unit in enumerate(selected))
+        if raw_ranges <= limit:
+            continue
+        spans = cover(selected, pages, widths, limit, preserve_earliest=True)
+        native = pack_baked_plan(seed, spans)
+        merged = 1 << seed
+        for start, end in spans:
+            merged |= ((1 << (end - start)) - 1) << start
+        choices[i] = (raw_ranges, blocks(native), blocks(merged.to_bytes(64, 'little')))
+
+    applied = {}
+    used = len(occupants)
+
+    def cost(before, after):
+        delta = Counter(after)
+        delta.subtract(before)
+        return sum(int(occupants[block] + change > 0) - int(occupants[block] > 0)
+                   for block, change in delta.items())
+
+    def replace(i, kind, row, extra):
+        nonlocal used
+        occupants.subtract(source_rows[i])
+        occupants.update(row)
+        source_rows[i] = row
+        used += extra
+        applied[i] = kind
+
+    # Merging already-selected gaps can free mask blocks and removes the
+    # ranking pass. Spend the recovered slots on complete plans next.
+    priority = sorted(choices.items(), key=lambda item: (-item[1][0], item[0]))
+    for i, (_, _, mask) in priority:
+        extra = cost(source_rows[i], mask)
+        if extra <= 0:
+            replace(i, 'mask', mask, extra)
+    for i, (_, plan, _) in priority:
+        extra = cost(source_rows[i], plan)
+        if used + extra <= slots:
+            replace(i, 'plan', plan, extra)
+    for i, (_, _, mask) in priority:
+        if i in applied:
+            continue
+        extra = cost(source_rows[i], mask)
+        if used + extra <= slots:
+            replace(i, 'mask', mask, extra)
+
+    dictionary = {block: i for i, block in enumerate(fixed)}
+    for i, row in enumerate(source_rows):
+        refs = [dictionary.setdefault(block, len(dictionary)) for block in row]
+        if applied.get(i) == 'plan':
+            refs[0] |= 32768
+        struct.pack_into('<4H', output, root_base + i * info['root_stride_bytes'], *refs)
+    if len(dictionary) >= 32768 or len(dictionary) > slots:
+        raise ValueError('baked PVS layout exceeded its original allocation')
+    output.extend(b''.join(dictionary))
+    output.extend(bytes(len(pvs) - len(output)))
+    counts = Counter(applied.values())
+    return bytes(output), dict(info, baked_ranges=counts['plan'], merged_masks=counts['mask'],
+                               shared_blocks=len(dictionary), bytes=len(output))
 
 
 def plan_ranges(required, units, pages, weights, limit):

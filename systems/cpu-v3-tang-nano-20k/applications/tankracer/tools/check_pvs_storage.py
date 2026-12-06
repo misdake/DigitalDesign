@@ -10,13 +10,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import range_pvs
 import view_pvs
 
 ROOT = Path(__file__).resolve().parents[5]
 REAL = None
 
 
-def native_cache(data, info, expected):
+def native_cache(data, info, expected, plan_flags=()):
     """Compile the unchanged RCC cache body with guarded host pointer operations."""
     source = (Path(__file__).resolve().parents[1]/'rcc/pvs.rs').read_text()
     source = '\n'.join(line.replace('//!', '//') for line in source.splitlines()
@@ -28,7 +29,8 @@ def native_cache(data, info, expected):
         packed, golden = temporary/'pvs.bin', temporary/'expected.bin'
         packed.write_bytes(data)
         golden.write_bytes(expected)
-        constants = dict(MAP_PVS_MASK_BLOCKS=info['block_count'],
+        constants = dict(MAP_PVS_BAKED=int(bool(info.get('baked_ranges'))),
+                         MAP_PVS_MASK_BLOCKS=info['block_count'],
                          MAP_PVS_COARSE=int(info.get('encoding') == 'direct-chunk-masks'),
                          MAP_PVS_MASK_WORDS=info['mask_words'],
                          MAP_PVS_YAW_SECTORS=info['yaw_sectors'],
@@ -38,6 +40,7 @@ def native_cache(data, info, expected):
                          MAP_PVS_ROOT_SHIFT=info['root_sector_shift'])
         fixture = '#![allow(dead_code, non_camel_case_types, unused_mut)]\n'
         fixture += f'const DATA: &[u8] = include_bytes!({json.dumps(packed.as_posix())});\n'
+        fixture += f'const PLAN_FLAGS: &[u8] = &{list(plan_flags)};\n'
         fixture += f'const EXPECTED: &[u8] = include_bytes!({json.dumps(golden.as_posix())});\n'
         fixture += '\n'.join(f'const {k}: u16 = {v};' for k, v in constants.items())
         fixture += '\n' + HOST + '\n' + source + '\n' + MAIN
@@ -165,6 +168,27 @@ class PvsStorage(unittest.TestCase):
             keys = [rng.randrange(len(masks)) for _ in range(64)]
             data, info, expected = packed(keys, masks, width)
             native_cache(data, info, expected)
+
+    def test_shared_roots_switch_between_masks_and_wide_range_plans(self):
+        width = 32
+        ordinary = (1 << 256).to_bytes(width * 2, 'little')
+        spans = ((270, 271), (278, 511))
+        plan = range_pvs.pack_baked_plan(2, spans)
+        keys = [0, 1] * view_pvs.YAW_SECTORS
+        data, info, expected = packed(keys, [ordinary, plan], width)
+        data = bytearray(data)
+        row = struct.unpack_from('<H', data, 0)[0]
+        root = struct.unpack_from('<H', data, info['heading_first_sector'] * 128
+                                  + row * view_pvs.YAW_SECTORS * 2 + 2)[0]
+        offset = info['root_first_sector'] * 128 + root * info['root_unit_bytes']
+        first = struct.unpack_from('<H', data, offset)[0]
+        struct.pack_into('<H', data, offset, first | 32768)
+        info['baked_ranges'] = 1
+        selected = (1 << 2) | (1 << 270) | (((1 << 233) - 1) << 278)
+        self.assertEqual(struct.pack('<32H', *view_pvs.decode(data, info, 1)),
+                         selected.to_bytes(64, 'little'))
+        self.assertEqual(struct.pack('<32H', *view_pvs.decode(data, info, 2)), ordinary)
+        native_cache(data, info, expected, keys)
 
     def test_large_root_directory_increases_address_unit_without_truncation(self):
         width = 78
@@ -309,6 +333,9 @@ fn main() {
             (state >> 16) as usize % count
         } as u16;
         assert!(load(cache, key));
+        if !PLAN_FLAGS.is_empty() {
+            assert_eq!(plan_root(cache) != 65535, PLAN_FLAGS[key as usize] != 0, "key {key}");
+        }
         let mask = unsafe { cache.as_u16_array() };
         for i in 0..MAP_PVS_MASK_WORDS {
             let at = (key as usize*MAP_PVS_MASK_WORDS as usize+i as usize)*2;

@@ -269,7 +269,21 @@ def decode(data, info, key):
     offset = info['root_first_sector'] * 128 + root * info['root_unit_bytes']
     refs = struct.unpack_from(f"<{info['block_count']}H", data, offset)
     first = info['block_first_sector'] * 128
+    baked = info.get('baked_ranges') and refs[0] & 32768
+    if baked:
+        refs = (refs[0] & 32767, *refs[1:])
     raw = b''.join(data[first + ref * 16:first + (ref + 1) * 16] for ref in refs)
+    if baked:
+        words = struct.unpack('<32H', raw)
+        mask = 0 if words[0] == 65535 else 1 << words[0]
+        prior = 0
+        for i in range(words[1]):
+            high = words[2 + (i >> 3)] >> ((i & 7) * 2)
+            start = prior + (words[6 + i] & 255) + ((high & 1) << 8)
+            length = (words[6 + i] >> 8) + ((high & 2) << 7)
+            mask |= ((1 << length) - 1) << start
+            prior = start + length
+        raw = mask.to_bytes(info['mask_words'] * 2, 'little')
     return struct.unpack_from(f"<{info['mask_words']}H", raw)
 
 

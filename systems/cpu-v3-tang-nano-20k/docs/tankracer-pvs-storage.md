@@ -83,6 +83,20 @@ For the current ENGLAND map:
 | 10,997 shared blocks and padding | 176,000 |
 | Total | 303,616 |
 
+## Prepared unit plans
+
+The combined renderer's unrefined unit PVS can use the existing shared blocks
+for a precomputed range plan. The high bit of the first block reference marks
+a plan. Its four blocks contain the seed unit and up to 26 ordered ranges, each
+encoded as a nine-bit gap and length. Each range stays inside one Prepared page.
+
+The asset packer chooses the same cuts as runtime selection. It ranks gaps by
+native command count and keeps earlier cuts on ties. Some roots instead store
+masks with those chosen gaps already merged. Both encodings preserve the seed,
+draw order and command ranges of the original selection. The packer uses the
+existing section sizes and 16-byte dictionary. Camera views outside the PVS
+domain still use runtime selection.
+
 ## Runtime reuse
 
 `rcc/pvs.rs` owns the persistent cache behind World's original PVS pointer:
@@ -106,8 +120,8 @@ the CPU mask in its original representation.
 There is one startup allocation and no per-frame allocations. It contains the
 padded mask, 32 heading references, incoming root references, cached block IDs
 and the current cell/root. ENGLAND uses 284 bytes of payload, 288 bytes including
-the heap tag and cache-line sizing padding. Reference scratch shares this allocation; World keeps its original
-size and stack layout.
+the heap tag and cache-line sizing padding. Reference scratch shares this allocation. The combined renderer also caches
+the root ID and whether its payload is a range plan.
 
 ## Validation
 

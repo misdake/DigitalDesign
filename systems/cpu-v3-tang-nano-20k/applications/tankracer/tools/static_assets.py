@@ -683,6 +683,12 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
         pvs, pvs_info = view_pvs.build_units(
             ring[0], location, scale, location_cells, location_lists, ring[1],
             select_index, len(range_units), display)
+        if (combined and visibility == 'pvs' and not trim_range_depths
+                and not shared_cutouts and range_info['shared_opaque']
+                and not range_info['split_blocks'] and range_info['limit'] <= 26
+                and len(range_units) <= 511 and pvs_info['block_count'] == 4):
+            pvs, pvs_info = range_pvs.bake_pvs_roots(
+                pvs, pvs_info, range_units, range_draws, material_words, range_info['limit'])
         assets.bytes('MAP_VIEW_PVS', pvs)
     if unit_depth_bounds:
         depths = range_pvs.unit_depth_bounds(packed, range_units)
@@ -719,6 +725,7 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
         MAP_PVS_ONLY=int(visibility == 'pvs'),
         MAP_PVS_COARSE=int(hybrid and not unit_pvs),
         MAP_PVS_UNITS=int(unit_pvs),
+        MAP_PVS_BAKED=int(bool(pvs_info.get('baked_ranges'))),
         MAP_PVS_MASK_WORDS=pvs_info['mask_words'],
         MAP_PVS_ROOT_SHIFT=pvs_info['root_sector_shift'],
         MAP_PVS_MASK_BLOCKS=pvs_info['block_count'],

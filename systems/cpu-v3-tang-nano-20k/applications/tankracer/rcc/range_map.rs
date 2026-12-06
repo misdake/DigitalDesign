@@ -21,6 +21,73 @@ const PAGE_MASK: u16 = 7;
 const FIRST_DRAW_END_MASK: u16 = 4095;
 const DEPTH_MASK_SHIFT: u16 = 12;
 
+// Stop at the first bit that differs from the requested run or at its page end.
+fn mask_run_end(mask: Array<u16>, mut unit: u16, end: u16, invert: u16) -> u16 {
+    while unit < end {
+        let lane = unit & 15;
+        let changes = (mask[unit >> 4] ^ invert) >> lane;
+        if changes != 0 {
+            let first = changes & (0u16 - changes);
+            unit += 15 - clz(first);
+            break;
+        }
+        unit += 16 - lane;
+    }
+    if unit < end { unit } else { end }
+}
+
+#[inline]
+fn gap_cost(offsets: Array<u16>, raw: Array<u16>, cut: u16) -> u16 {
+    let before = (raw[cut * 2 - 1] - 1) * 5;
+    let after = raw[cut * 2] * 5;
+    if (offsets[before + 3] ^ offsets[after + 3]) & PAGE_MASK != 0 {
+        return 65535;
+    }
+    offsets[after] - offsets[before + 1]
+}
+
+fn gap_threshold(offsets: Array<u16>, raw: Array<u16>, count: u16, budget: &mut u16) -> u16 {
+    let histogram: Buf<u16, 64> = Buf::new([0; 64]);
+    let mut bins = histogram.as_array();
+    let mut cut = 1u16;
+    while cut < count {
+        let cost = gap_cost(offsets, raw, cut);
+        // Every physical page holds at most 2048 commands. Its boundary
+        // outranks all in-page gaps and gets the final histogram bucket.
+        let bucket = if cost == 65535 { 33 } else { cost >> 6 };
+        bins[bucket] += 1;
+        cut += 1;
+    }
+    let mut high = 33u16;
+    while bins[high] < *budget {
+        *budget -= bins[high];
+        high -= 1;
+    }
+    if high == 33 {
+        return 65535;
+    }
+
+    let mut low = 0u16;
+    while low < 64 {
+        bins[low] = 0;
+        low += 1;
+    }
+    cut = 1;
+    while cut < count {
+        let cost = gap_cost(offsets, raw, cut);
+        if cost >> 6 == high {
+            bins[cost & 63] += 1;
+        }
+        cut += 1;
+    }
+    low = 63;
+    while bins[low] < *budget {
+        *budget -= bins[low];
+        low -= 1;
+    }
+    (high << 6) | low
+}
+
 pub struct RangeMap {
     pool: PreparedPool,
     parts: Buf<PreparedDrawsPtr, 8>,
@@ -30,6 +97,7 @@ pub struct RangeMap {
     scratch: Ptr,
     prior_mask: Ptr,
     selection_valid: bool,
+    baked_root: u16,
     seed: Buf<u16, 4>,
     cell: u16,
     root: u16,
@@ -52,6 +120,7 @@ impl RangeMap {
             scratch: Ptr::from_addr(0),
             prior_mask: Ptr::from_addr(0),
             selection_valid: false,
+            baked_root: 65535,
             headings: unsafe { malloc(32).as_u16_array() },
             plan: unsafe { malloc(64).as_u16_array() },
             seed: Buf::new([0; 4]),
@@ -215,9 +284,39 @@ impl RangeMap {
         self.root = root;
     }
 
+    fn select_baked(&mut self, words: Array<u16>) {
+        if words[1u16] > RANGE_LIMIT { halt(0x7b55); }
+        self.plan[0u16] = words[1u16];
+        self.plan[1u16] = words[0u16];
+        self.root = words[0u16];
+        if self.root == 65535 {
+            self.seed = Buf::new([0; 4]);
+            self.root_draw = 65535;
+        }
+        let mut last = 0u16;
+        let mut i = 0u16;
+        while i < words[1u16] {
+            let value = words[6 + i];
+            let high = words[2 + (i >> 3)] >> ((i & 7) * 2);
+            let start = last + (value & 255) + ((high & 1) << 8);
+            let end = start + (value >> 8) + ((high & 2) << 7);
+            self.store_range(i, start, end);
+            last = end;
+            i += 1;
+        }
+    }
+
     // Selection rounds up to marked units. Only overflow merges holes; page
     // boundaries are mandatory cuts, and the CPU never records a cutout tail.
     pub fn select(&mut self, mut mask: Array<u16>, world: &World) -> bool {
+        if MAP_PVS_BAKED != 0 && world.prepared_pvs_root != 65535 {
+            if self.baked_root == world.prepared_pvs_root { return false; }
+            self.select_baked(world.prepared_range_plan());
+            self.baked_root = world.prepared_pvs_root;
+            self.selection_valid = false;
+            return true;
+        }
+        self.baked_root = 65535;
         if world.refine_range_depths {
             let camera = world.camera();
             let view = camera.view();
@@ -264,17 +363,9 @@ impl RangeMap {
             }
             split += 2;
         }
-        unit = 0;
-        while unit < RANGE_UNITS {
-            if mask[unit >> 4] == 0 {
-                unit += 16 - (unit & 15);
-            } else {
-                if mask[unit >> 4] & (1u16 << (unit & 15)) != 0 {
-                    seed = unit;
-                    break;
-                }
-                unit += 1;
-            }
+        let first = mask_run_end(mask, 0, RANGE_UNITS, 0);
+        if first < RANGE_UNITS {
+            seed = first;
         }
         if seed != self.root {
             if seed == 65535 {
@@ -295,24 +386,16 @@ impl RangeMap {
         let mut count: u16 = 0;
         unit = seed;
         while unit < RANGE_UNITS {
-            if mask[unit >> 4] == 0 {
-                unit += 16 - (unit & 15);
-            } else if mask[unit >> 4] & (1u16 << (unit & 15)) == 0 {
-                unit += 1;
-            } else {
-                let first = unit;
-                let page = offsets[unit * 5 + 3] & PAGE_MASK;
-                unit += 1;
-                while unit < RANGE_UNITS
-                    && (offsets[unit * 5 + 3] & PAGE_MASK) == page
-                    && mask[unit >> 4] & (1u16 << (unit & 15)) != 0
-                {
-                    unit += 1;
-                }
-                raw[count * 2] = first;
-                raw[count * 2 + 1] = unit;
-                count += 1;
+            let first = mask_run_end(mask, unit, RANGE_UNITS, 0);
+            if first == RANGE_UNITS {
+                break;
             }
+            // The same generated boundaries assign the Prepared pages in new().
+            let page = offsets[first * 5 + 3] & PAGE_MASK;
+            unit = mask_run_end(mask, first + 1, MAP_RANGE_PAGE_FIRST[page + 1], 65535);
+            raw[count * 2] = first;
+            raw[count * 2 + 1] = unit;
+            count += 1;
         }
         if count <= RANGE_LIMIT {
             let mut i: u16 = 0;
@@ -323,55 +406,26 @@ impl RangeMap {
             self.plan[0u16] = count;
             return true;
         }
-        // Keep the most expensive gaps, treating page crossings as infinite.
-        // At most eight pages exist, so every physical boundary is retained.
-        let mut costs: Buf<u16, 32> = Buf::new([0; 32]);
-        let mut cuts: Buf<u16, 32> = Buf::new([65535; 32]);
-        let mut i: u16 = 1;
-        while i < count {
-            let before = raw[i * 2 - 1] - 1;
-            let after = raw[i * 2];
-            let mut cost: u16 = 65535;
-            if (offsets[before * 5 + 3] & PAGE_MASK) == (offsets[after * 5 + 3] & PAGE_MASK) {
-                cost = offsets[after * 5] - offsets[before * 5 + 1];
-            }
-            let mut at: u16 = 0;
-            while at < RANGE_LIMIT - 1 && cuts[at] != 65535 && costs[at] >= cost {
-                at += 1;
-            }
-            if at < RANGE_LIMIT - 1 {
-                let mut move_to = RANGE_LIMIT - 2;
-                while move_to > at {
-                    costs[move_to] = costs[move_to - 1];
-                    cuts[move_to] = cuts[move_to - 1];
-                    move_to -= 1;
+        // Rank gaps by command cost. Ties keep the earlier gap, which
+        // preserves the original draw order as well as the selected ranges.
+        let mut equal_budget = RANGE_LIMIT - 1;
+        let threshold = gap_threshold(offsets, raw, count, &mut equal_budget);
+        let mut first = raw[0u16];
+        let mut out = 0u16;
+        let mut cut = 1u16;
+        while cut < count {
+            let cost = gap_cost(offsets, raw, cut);
+            if cost > threshold || (cost == threshold && equal_budget != 0) {
+                if cost == threshold {
+                    equal_budget -= 1;
                 }
-                costs[at] = cost;
-                cuts[at] = i;
+                self.store_range(out, first, raw[cut * 2 - 1]);
+                first = raw[cut * 2];
+                out += 1;
             }
-            i += 1;
+            cut += 1;
         }
-        // Order the retained cuts along the existing command stream.
-        i = 1;
-        while i < RANGE_LIMIT - 1 {
-            let value = cuts[i];
-            let mut at = i;
-            while at != 0 && cuts[at - 1] > value {
-                cuts[at] = cuts[at - 1];
-                at -= 1;
-            }
-            cuts[at] = value;
-            i += 1;
-        }
-        let mut start = raw[0u16];
-        i = 0;
-        while i < RANGE_LIMIT - 1 {
-            let cut = cuts[i];
-            self.store_range(i, start, raw[cut * 2 - 1]);
-            start = raw[cut * 2];
-            i += 1;
-        }
-        self.store_range(i, start, raw[count * 2 - 1]);
+        self.store_range(out, first, raw[count * 2 - 1]);
         self.plan[0u16] = RANGE_LIMIT;
         true
     }
