@@ -99,6 +99,26 @@ pub fn binding(state: &State, id: fix32) -> Binding {
     Binding { kind, index }
 }
 
+// Route points need only a narrow obstacle index. 65535 is outside every
+// route table, and also represents a missing or wide binding.
+#[inline]
+pub fn obstacle_index(state: &State, id: fix32) -> u16 {
+    if !valid(state, id) {
+        return 65535;
+    }
+    let entry = row(state, id);
+    if entry[0u16] & 29 != 5 {
+        return 65535;
+    }
+    if state.row_words == PACKED_ROWS {
+        return entry[1u16];
+    }
+    if entry[3u16] != 0 {
+        return 65535;
+    }
+    entry[2u16]
+}
+
 pub fn handle(state: &State, id: fix32) -> fix32 {
     if !valid(state, id) {
         return fix32::zero();

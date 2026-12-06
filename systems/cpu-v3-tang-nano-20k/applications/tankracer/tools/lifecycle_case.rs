@@ -1,9 +1,12 @@
 // Explicit operation loops exercise live cursor/queue changes without callbacks.
 fn load_list(list: &mut ordered::List, input: Array<u16>, index: u16) {
-    list.count = attitude::get(input, index).lo_bits();
+    let count = attitude::get(input, index).lo_bits();
+    list.count = 0;
     let mut i = 0u16;
-    while i < list.count {
-        attitude::put(list.items, i, attitude::get(input, index + 1 + i));
+    while i < count {
+        if ordered::append(list, attitude::get(input, index + 1 + i)) != 0 {
+            halt(0x6018);
+        }
         i += 1;
     }
 }
@@ -13,7 +16,7 @@ fn write_list(list: &ordered::List, out: Array<u16>, index: u16) {
     while i < 8 {
         let mut value = integer::from_i16(-1);
         if i < list.count {
-            value = attitude::get(list.items, i);
+            value = ordered::get(list, i);
         }
         attitude::put(out, index + 1 + i, value);
         i += 1;
@@ -26,18 +29,20 @@ fn run_lifecycle(input: Array<u16>, out: Array<u16>) {
     let notifications: Buf<u16, 32> = Buf::new([0; 32]);
     let destruction: Buf<u16, 32> = Buf::new([0; 32]);
     let visit_storage: Buf<u16, 32> = Buf::new([0; 32]);
-    let mut width = 2u16;
-    if unsafe { Ptr::from_addr(0x1ffd).read(0) } != 0 {
-        width = 1;
-    }
+    let layout = unsafe { Ptr::from_addr(0x1ffd).read(0) };
+    let width = if layout == 0 { 2u16 } else { 1u16 };
     let mut ticks = lifecycle::Ticks {
         flag_words: width,
         flags: flags,
         flag_count: 6,
-        order: ordered::List {
-            items: order.as_array(),
-            count: 0,
-            capacity: 16,
+        order: if layout == 2 {
+            ordered::packed(order.as_array(), 0, 16)
+        } else {
+            ordered::List {
+                items: order.as_array(),
+                count: 0,
+                capacity: 16,
+            }
         },
         next: attitude::get(input, 15),
     };

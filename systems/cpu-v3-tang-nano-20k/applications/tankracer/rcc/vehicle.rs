@@ -175,17 +175,24 @@ pub fn publish_pose(s: Array<u16>, a: Array<u16>, m: Array<u16>, pose: Array<u16
 pub fn finish_rates(rates: Array<u16>, dt: fix32) {
     let mut scale = fix32::zero();
     let mut bias = fix32::zero();
+    let mut reciprocal = 0u16;
     if dt == fix32::from_words(16, 0) {
         scale = fix32::from_words(4096, 0);
         bias = fix32::from_words(15, 0);
     } else if dt == fix32::from_words(32, 0) {
         scale = fix32::from_words(2048, 0);
         bias = fix32::from_words(31, 0);
+    } else if dt == fix32::from_words(33, 0) {
+        reciprocal = 1985;
+    } else if dt == fix32::from_words(34, 0) {
+        reciprocal = 1927;
     }
     let mut word = 0u16;
     while word < 8 {
         let mut value = fmul_lo32(fix32::load_words(rates, word), fix32::from_words(40, 0));
-        if scale == fix32::zero() {
+        if reciprocal != 0 {
+            value = integer::div_with_word_reciprocal(value, dt.lo_bits(), reciprocal);
+        } else if scale == fix32::zero() {
             value = integer::div(value, dt);
         } else {
             // The signed bias converts the arithmetic floor to truncation,

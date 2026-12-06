@@ -829,6 +829,8 @@ pub fn run(
         vehicle_count: state.car_count,
         hit: integer::from_i16(-1),
     };
+    let quad_end: Buf<u16, 1> = Buf::new([160]);
+    pickups.quads.track_active_end(quad_end.as_array());
     while frame < frames {
         let finish_tick = DRIVING_VERIFY != 0 && frame >= meta[20u16];
         let mut camera_rear = false;

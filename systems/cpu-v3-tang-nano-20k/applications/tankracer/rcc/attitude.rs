@@ -149,12 +149,13 @@ pub fn rotate(m: Array<u16>, base: u16, axis: u16, a: fix32, table: Array<i16>) 
 fn rotate_shift(v: vec3) -> vec3 {
     // ABS wraps INT_MIN. The multiply then arithmetic-shifts by 12,
     // preserving legacy signed truncation even at that boundary.
-    let q = v.abs() * fix32::from_words(16, 0);
-    let zero = fix32::zero();
-    let x = if v.x() < zero { -q.x() } else { q.x() };
-    let y = if v.y() < zero { -q.y() } else { q.y() };
-    let z = if v.z() < zero { -q.z() } else { q.z() };
-    vec3::new(x, y, z)
+    let shift16 = fix32::from_words(1, 0);
+    let sign = v * shift16 * shift16;
+    // Convert raw -1/0 to Q16.16 1/0 without extracting the lanes.
+    let half_mask = sign * fix32::from_words(0, 0x8000);
+    let magnitude = v.abs() * fix32::from_words(16, 0);
+    let negative = magnitude * (half_mask + half_mask);
+    magnitude - negative - negative
 }
 fn transform(m: Array<u16>, base: u16, v: Array<u16>, vb: u16, i: u16) -> fix32 {
     let row = (base + i) * 2;

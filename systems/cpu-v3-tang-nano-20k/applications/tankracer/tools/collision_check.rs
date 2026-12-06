@@ -226,7 +226,17 @@ status
                     .iter()
                     .all(|v| v.as_u64().is_some_and(|v| v <= u64::from(u16::MAX))) =>
             {
-                2
+                let input = case["input"].as_array().unwrap();
+                let order_count = input[6].as_u64().unwrap() as usize;
+                if order_count <= 8
+                    && input[7..7 + order_count]
+                        .iter()
+                        .all(|v| v.as_u64().is_some_and(|v| v <= u64::from(u16::MAX)))
+                {
+                    3
+                } else {
+                    2
+                }
             }
             _ => 1,
         };

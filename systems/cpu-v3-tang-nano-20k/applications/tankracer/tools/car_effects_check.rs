@@ -26,7 +26,7 @@ fn main(){
  let s=ptr(0x8000);let capture=at(s,1558);let tracks=at(s,4134);
  let banks:Buf<impact::Batch,4>=Buf::new([impact::batch_zero(),impact::batch_zero(),impact::batch_zero(),impact::batch_zero()]);
  let mut live_impacts=impact::State{visuals:Ptr::from_addr(0),page:65535,batches:banks.as_array(),next:fix32::zero()};
- let mut live_quads=quad_pool::Pool{records:at(tracks,384),exhausted:at(tracks,5492),count:g(tracks,2762)};
+ let mut live_quads=quad_pool::Pool::new(at(tracks,384), at(tracks,5492), g(tracks,2762));
  let mut shared=car_effects::Shared{pickup:pickup_light::State{banks:at(s,11294)},impacts:view_of(&mut live_impacts),debris:at(s,350),shield:at(s,744),quads:view_of(&mut live_quads),temporary:temporary::State{core:at(s,12926),rows:at(s,13008)},owners:vehicle_debris::Owners{rows:at(s,714),count:1,stride:4},own:0,owner_slots:1,impact_accumulator:at(s,738),sound:at(s,740)};
  restore(&mut live_impacts,capture);
  let state=car_effects::State{spray:track_effects::Spray{header:tracks,particles:at(tracks,6)},marks:at(tracks,198),smoke:s,lights:at(tracks,374)};

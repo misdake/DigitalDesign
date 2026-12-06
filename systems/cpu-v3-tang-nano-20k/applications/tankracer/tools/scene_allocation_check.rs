@@ -582,7 +582,7 @@ fn main(){
  let mut runtime=scene_world::Runtime{ticks:lifecycle::Ticks{flag_words:$FLAG_WORDS,flags:pointer(0xe00),flag_count:meta[2u16],order:list(0),next:g(pointer(0xb0),0)},
  slot:pointer(0xb2),seed:pointer(0xb4),queues:lifecycle::Queues{notifications:list(1),destruction:list(2)},ordinary:list(3),special:list(4)};
  // Quads use DSEG3 while blast metadata uses DSEG2, matching the driving owner.
- let mut quads=quad_pool::Pool{records:pointer(0xc000),exhausted:pointer(0xd3f4),count:g(pointer(0x2364),0)};
+ let mut quads=quad_pool::Pool::new(pointer(0xc000), pointer(0xd3f4), g(pointer(0x2364),0));
  let mut lines=effect_pool::Pool{page:65535,lines:pointer(0x9418),exhausted:pointer(0x9a68),count:g(pointer(0x2366),0),overflow:effect_pool::line_zero()};
  let overflow=unsafe{view_of(&mut lines.overflow).as_ptr().as_u16_array()};
  $EXPLOSION_SETUP

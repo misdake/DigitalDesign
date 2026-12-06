@@ -683,45 +683,6 @@ pub fn prepare(
         map: view_of(&mut state.map),
         tables,
     };
-    let empty = projectile_sweep::Car {
-        entity: fix32::zero(),
-        present: false,
-        disabled: false,
-        visible: false,
-        ai_disabled: false,
-        position: ptr(0),
-        basis: ptr(0),
-        turret: ptr(0),
-        velocity: ptr(0),
-        bounds: ptr(0),
-        radius: fix32::zero(),
-    };
-    let targets: Buf<projectile_sweep::Car, 8> = Buf::new([empty; 8]);
-    let mut rows = targets.as_array();
-    // Control only dispatches Fire for a set fire key. Even when firing,
-    // target selection only reads these rows for homing projectile kinds.
-    let weapon = g(at(player.inventory, (own * 4) as i16), 0);
-    let mut i = 0u16;
-    if (!car.player || command & 128 != 0) && (weapon == n(3) || weapon == n(10)) {
-        while i < state.car_count {
-            let c = &state.cars[i];
-            let e = c.effects;
-            rows[i] = projectile_sweep::Car {
-                entity: c.entity,
-                present: true,
-                disabled: g(at(e, 950), 0) != fix32::zero(),
-                visible: c.visible,
-                ai_disabled: false,
-                position: at(c.motion, 18),
-                basis: c.attitude,
-                turret: e,
-                velocity: c.motion,
-                bounds: at(bounds, (c.profile * 14) as i16),
-                radius: g(at(bounds, (c.profile * 14) as i16), 6),
-            };
-            i += 1;
-        }
-    }
     let shot: Buf<u16, 3> = Buf::new([0; 3]);
     let mut fire = scene_fire::Fire {
         car: scene_fire::Car {
@@ -742,10 +703,10 @@ pub fn prepare(
         boost_feedback: at(complete.prepared[0u16].boost, 12),
         spin_shared: complete.prepared[0u16].spin,
         cars: projectile_sweep::Cars {
-            live: unsafe { Ptr::from_addr(0).as_array::<driving::Car>() },
-            bounds: ptr(0),
-            effects_page: 65535,
-            records: targets.as_array(),
+            records: unsafe { Ptr::from_addr(0).as_array::<projectile_sweep::Car>() },
+            live: state.cars,
+            bounds,
+            effects_page: complete.page,
             count: state.car_count,
             slots: state.slots,
             present: true,
@@ -778,7 +739,7 @@ pub fn prepare(
     );
     let mut a = attachments.as_array();
     let mut surfaces = player.surfaces;
-    i = 0;
+    let mut i = 0u16;
     while i < DRIVING_DEFORM_COUNT {
         let s = &mut surfaces[i];
         a[i] = scene_laps::Attachment {

@@ -69,11 +69,11 @@ fn check_pool_window(banked: &mut effect_pool::Pool, resident_lines: Array<u16>)
         }
         placement += 1;
     }
-    let quad = quad_pool::Pool {
-        records: resident_lines,
-        exhausted: aliases.as_array(),
-        count: fix32::zero(),
-    };
+    let quad = quad_pool::Pool::new(
+        resident_lines,
+        aliases.as_array(),
+        fix32::zero(),
+    );
     let mut index = 2u16;
     while index < 16 {
         let expected = attitude::get(resident.lines, index - 2);

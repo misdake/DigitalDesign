@@ -126,10 +126,10 @@ pub fn edge_weight(local: Array<u16>, edges: Array<u16>, cap: fix32) -> fix32 {
 }
 
 // Encode the first eligible signed vertex coordinate and its interval length.
-fn sample_interval(center: fix32) -> fix32 {
+fn sample_interval(center: fix32, reach: u16) -> fix32 {
     let minimum = fix32::from_words(32768, 65535);
     let maximum = fix32::from_words(32767, 0);
-    let radius = fix32::from_words(127, 0);
+    let radius = fix32::from_words(reach, 0);
     if center < minimum - radius || center > maximum + radius {
         return fix32::zero();
     }
@@ -145,8 +145,8 @@ fn sample_interval(center: fix32) -> fix32 {
 }
 
 fn sample_height(surface: &Surface, x: fix32, z: fix32) -> i16 {
-    let x_interval = sample_interval(x);
-    let z_interval = sample_interval(z);
+    let x_interval = sample_interval(x, 127);
+    let z_interval = sample_interval(z, 127);
     let x_len = x_interval.hi_bits();
     let z_len = z_interval.hi_bits();
     if x_len == 0 || z_len == 0 {
@@ -278,11 +278,13 @@ pub fn hit(
     if collider.has_external != n(0) {
         collision::transform(point, collider.external.as_array(), point, true);
     }
-    i = 0;
-    while i < 3 {
-        p(point, i, integer::trunc_shift(g(point, i), 3));
-        i += 1;
-    }
+    // Only local X and Z decide which vertices this hit can modify.
+    let bounds_x = sample_interval(integer::trunc_shift(g(point, 0), 3), 255);
+    let bounds_z = sample_interval(integer::trunc_shift(g(point, 2), 3), 255);
+    let x_min = bounds_x.lo_bits();
+    let z_min = bounds_z.lo_bits();
+    let x_len = bounds_x.hi_bits();
+    let z_len = bounds_z.hi_bits();
     let saved_page = read_dseg_page(3);
     if mesh.vertex_page != 65535 && mesh.vertex_page != saved_page {
         unsafe {
@@ -291,12 +293,18 @@ pub fn hit(
     }
     let mut vertices = mesh.vertices;
     let mut changed = false;
+    let limit = if x_len != 0 && z_len != 0 { mesh.vertex_count } else { 0 };
     i = 0;
-    while i < mesh.vertex_count {
-        let dx = g(point, 0) - integer::from_i16(vertices[i * 3]);
-        let dz = g(point, 2) - integer::from_i16(vertices[i * 3 + 2]);
-        let height = integer::from_i16(vertices[i * 3 + 1]);
-        if dx > n(-256) && dx < n(256) && dz > n(-256) && dz < n(256) && height > config.floor {
+    while i < limit {
+        let at = i * 3;
+        if (vertices[at] as u16 - x_min) < x_len
+            && (vertices[at + 2] as u16 - z_min) < z_len
+        {
+            let height = integer::from_i16(vertices[at + 1]);
+            if height <= config.floor {
+                i += 1;
+                continue;
+            }
             let mut level = integer::sar(height, 5);
             if level < n(0) {
                 level = n(0);
@@ -308,11 +316,11 @@ pub fn hit(
                 fmul_lo32(fmul_lo32(config.compression, level + n(1)), vehicle.dt),
                 6,
             );
-            vertices[i * 3 + 1] = (height - amount).lo_bits() as i16;
-            if integer::from_i16(vertices[i * 3 + 1]) > config.floor {
+            vertices[at + 1] = (height - amount).lo_bits() as i16;
+            if integer::from_i16(vertices[at + 1]) > config.floor {
                 changed = true;
             } else {
-                vertices[i * 3 + 1] = config.floor.lo_bits() as i16;
+                vertices[at + 1] = config.floor.lo_bits() as i16;
             }
             if i >= mesh.flag_count {
                 if mesh.vertex_page != 65535 && mesh.vertex_page != saved_page {
@@ -325,8 +333,8 @@ pub fn hit(
             let flag = mesh.flags[i];
             if flag & 4 != 0 {
                 let drift = integer::sar(vehicle.dt, config.drift_shift).lo_bits() as i16;
-                let mut x = vertices[i * 3];
-                let mut z = vertices[i * 3 + 2];
+                let mut x = vertices[at];
+                let mut z = vertices[at + 2];
                 if flag & 1 != 0 {
                     x = x - drift;
                 } else {
@@ -337,8 +345,8 @@ pub fn hit(
                 } else {
                     z = z + drift;
                 }
-                vertices[i * 3] = x;
-                vertices[i * 3 + 2] = z;
+                vertices[at] = x;
+                vertices[at + 2] = z;
             }
         }
         i += 1;

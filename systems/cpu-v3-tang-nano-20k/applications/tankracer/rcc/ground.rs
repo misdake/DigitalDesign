@@ -200,15 +200,15 @@ impl World {
         }
     }
 
-    // A decal stays within one cell in the common case. Restore DSEG3 after the batch.
-    pub fn project_heights(&mut self, points: Array<u16>, count: u16, ground: &State) -> bool {
+    // The shadow renderer owns these five independent face hints per car.
+    // Each hint is checked against the current cell and strict face interior.
+    pub fn project_heights(
+        &mut self,
+        points: Array<u16>,
+        count: u16,
+        mut receivers: Array<terrain::ContactHint>,
+    ) -> bool {
         let saved = read_dseg_page(3);
-        // Start with this car's certified suspension face. The decal owns the
-        // local cursor as it visits the corners and center in their original order.
-        let mut hint = terrain::no_contact_hint();
-        if self.contact_geometry_proven && ground.hints.as_ptr().addr() != 0 {
-            hint = ground.hints[0u16];
-        }
         let mut i = 0u16;
         while i < count {
             let at = i * 6;
@@ -219,9 +219,12 @@ impl World {
             let sz = z * scale;
             let cell = self.terrain.cell_scaled(sx, sz);
             self.bind_cell(cell);
-            let mut plane = terrain::Plane { status: 0, height: fix32::zero() };
+            let mut plane = terrain::Plane {
+                status: 0,
+                height: fix32::zero(),
+            };
             if self.contact_geometry_proven {
-                plane = self.terrain.height_cached_scaled(cell, sx, sz, &mut hint);
+                plane = self.terrain.height_cached_scaled(cell, sx, sz, &mut receivers[i]);
             } else {
                 plane = self.terrain.height_cell(cell, x, z);
             }

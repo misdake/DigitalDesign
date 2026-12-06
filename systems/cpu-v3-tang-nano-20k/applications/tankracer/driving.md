@@ -382,6 +382,19 @@ Boundary guards check the unused ends of both working pages. Dedicated checks
 also exercise external-grid capacity/work-limit failure with a different incoming
 page, and out-of-map terrain reentry with unchanged seed and query result.
 
+### Combined race layout
+
+The frame dispatcher enters the vehicle, world, scene and render stages at
+their existing call boundaries. Route steering, checkpoints and route search
+share the world CSEG with weapon dispatch. Projectile flight, trails and sprite
+records stay together in that bank. Car motion and immediate effects use the
+vehicle CSEG. Render preparation and recording use the render CSEG.
+
+The combined release build installs bank-local copies of selected small
+arithmetic, lookup and record helpers. Each copy serves all matching direct
+calls from its bank and uses the original data. Stage code and debug builds
+retain their normal entry points.
+
 ## Tick order
 
 1. Apply/decay boost using the existing vehicle prefix.
@@ -426,9 +439,15 @@ The module's `tick` remains a convenience for contact/power, integration and
 finish. The normal driving owner invokes the phases separately and inserts
 car/deformable/ground response and impact animation through ordinary calls.
 Scenery response retains its position before ground response.
+The car tick keeps the scenery query, threshold-only bounce and impact
+publication together. A confirmed method hit dispatches mine, pickup,
+ordinary object or parent response in a separate call with its own scratch.
 The scenery trajectories run the original ordered car/scenery tick
 pass, including activation at its actual frame boundary, then drain Stop and
-destruction requests. `scene_lifecycle::Store` shares the current entity records,
+destruction requests. The tick cursor compares packed and wide IDs as integer
+words and saves the successor before dispatch. After a successful callback,
+it resumes from the successor as updated by any list mutation.
+`scene_lifecycle::Store` shares the current entity records,
 component rows, collision grid and lifetime lists. Peer and scheduled-object
 resolution use these entity records, so a released ID stops resolving on the
 next frame. Unrelated actors are frozen in the qualification's initial snapshot.
@@ -485,7 +504,9 @@ columns are ignored and replaced at this boundary.
 
 `finish` runs only after immediate effects succeed. It publishes the four-point
 contact hull, sets ready and applies the original wrapping multiply and signed
-division to all four `40/dt` rates. Contact stride and gap offsets bind either
+division to all four `40/dt` rates. At the live 33 and 34 ms steps, an integer
+reciprocal with remainder correction gives the same truncating quotient.
+Contact stride and gap offsets bind either
 compact contacts or the live terrain rows. Both numerical attitude policies use
 the existing integer kernel and immutable original lookup tables.
 
@@ -561,7 +582,9 @@ progress, next-binding kind/entity, lap, hairpin and width. The nine header
 columns hold grid origin/shifts/radii and backwards/fallback metadata. The
 caller binds the metadata bank for the query phase; collider reads retain the
 current DSEG mappings. Route queries use the shared live identity and collision
-owners and consume no RNG.
+owners and consume no RNG. Player and finish route lookups read the
+obstacle index directly from the active entity row. Both layouts retain
+the original entity and route-bound checks.
 
 `search` selects progress or nearest queries. Both retain the original row,
 column and item traversal, unsigned work limit and stable first-hit ties.
@@ -777,6 +800,10 @@ line 0 and line 1; quad -1 has its distinct record. There is one live copy of
 each value. Including counters and the existing lines/overflow/tail, the shared
 state is 16,816 bytes. Guards bound the external prefix and page.
 
+Quad publication scans up to a level-owned bound. Writes can extend the bound,
+and publication trims it to the last occupied slot while preserving slot order.
+Sprite publication resolves the packed sine-table descriptor once per frame.
+
 Activation projects the bank through the original camera and updates the pool.
 Subsequent fade advances follow motion, radii, ray angles/colors and ordered
 handle retirement. Repeated rendering does not advance this simulation state.
@@ -795,6 +822,10 @@ are separate integration boundaries.
 Track origins use the body basis and averaged shifted front/rear travel. Pitch
 comes from the original angle table and rotates that basis afterwards. Dot
 products wrap before arithmetic Q12 shifts; rotation uses truncation toward zero.
+
+The shared integer quotient keeps its reciprocal estimate in the FPU. A checked
+signed remainder certifies the estimate or a one-unit correction. The restoring
+division path still handles values outside that range.
 
 The contact adapter stages ground state and the 44 spring integers because the
 original adapter commits them and RNG only on success. Query errors retain that
@@ -1099,6 +1130,11 @@ acceleration, angular motion and track-slip rate. Status and height have separat
 outputs; a negative returned ground height is successful. Height publishes only
 after the whole operation succeeds. Both modules borrow persistent state directly
 and consume no gameplay RNG.
+
+Tracks, turret and attachments can publish a copied basis and its translated
+position from the same three loaded columns. This uses vector Q12 products for
+signed 16-bit local offsets and the full-width transform for other offsets.
+The inactive vehicle path shares this pose publisher.
 
 `vehicle-pose` qualifies complete original `pose::State::update` calls, including
 both wobble sources, recoil modes/bases, pivot/offset wrap, legacy shifts, and
@@ -1511,6 +1547,23 @@ places the seven immutable tuning rows in actor-bank words 1088 through 2207.
 The opponent stages read those rows through their existing DSEG2 mapping.
 Level restart reloads the rows after reusing the same space for construction.
 
+The ordered actor loop has a dedicated update for opponents on the distant
+rail. It uses the frame's original elapsed time and the live start flag,
+then advances the rail pose, waypoint, checkpoint, race progress and turret
+at their existing points in the actor update.
+
+
+The far-rail and gate checks share a live checkpoint lookup. After validating
+the current identity and its linked route row, the lookup reads the selected
+edge from that row. The far driver resolves the target identity and copies its
+current collider center before updating the car.
+The ordered opponent update returns a passed gate's entity ID and lap bit
+in one value. The race and drive checks reuse that result when they share
+the same checkpoint, side and position.
+The gate predicate takes the position by value. Fixed gate callers load the
+three coordinates before switching to the collider's DSEG2 page. The test
+uses the original signed radius and wrapped Q12 plane arithmetic.
+
 Run the CPU instruction simulator and functional GPU/Display through a short recorded
 race clip in the same booted application. The first capture restores the world
 once. Subsequent records supply elapsed time, player keys and opponent decisions.
@@ -1569,6 +1622,10 @@ Hybrid selection uses the cutout order in the Prepared ranges. The ordinary
 selection path owns its cutout rank table. Each Prepared range page reserves
 up to one 128-byte push sector per draw for its World and material response.
 The active pass supplies View and Scene.
+
+The live renderer caches 32 immutable model descriptors in the renderer heap.
+The index mixes low and high bits of the model ID to reduce collisions between
+adjacent variants. Each cache tag holds the full ID.
 
 The build artifact's boot map accounts for installed COPY and ZERO ranges.
 The selection layout in the render asset manifest accounts for the DSEG2

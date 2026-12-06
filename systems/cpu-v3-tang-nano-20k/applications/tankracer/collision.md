@@ -120,6 +120,10 @@ shared tick flags/order, slot and seed. Null methods retain their normal success
 behavior. The caller supplies a fresh hit record; its metadata and failure
 prefix remain available after the call.
 
+The ordered world update builds the model and fragment context in a separate
+handler after the query selects a scenery parent. The query and the other
+class responses keep their existing dispatch order.
+
 Component bindings use eight u16 words per object: kind (1 plain Fall, 2 Bounce),
 state/config word offsets, alias/mesh flags, current cell X/Z/present, reserved.
 Fall state/config use five/four i32 values. Bounce uses eleven state values and
@@ -281,6 +285,8 @@ flags, random consumption and completed faces remain committed on work failure.
 Updates apply gravity once per update, then the source friction/bounce policy
 across all six velocity/angular words. Each visible face moves its existing
 vertices and center directly; a paired head also moves the tail's extra vertex.
+All vertices of a face reuse the loaded translation, pivot and rotation
+coefficients while keeping the signed fixed-point truncation at each rotation.
 Pairs spend one loop step and retire two faces. Missing geometry or center
 columns fail at the original access, retaining earlier writes. Return values
 are active 0, complete 1 and original negative errors. Resource allocation and

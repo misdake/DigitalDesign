@@ -86,41 +86,61 @@ fn insert_cells(
             present: true,
         },
     };
-    let x = n(result.cell.x);
-    let z = fix32::from_words(result.cell.z, 0);
+    let x = result.cell.x;
+    let z = result.cell.z as i16;
     let mut radius = n(5632);
     if shape_present {
         radius = fmul_lo32(fix32::from_words(shape_radius, 0) + n(352), n(16));
     }
     let px = attitude::get(position, 0);
     let pz = attitude::get(position, 2);
-    let mut row = z - n(1);
-    while row <= z + n(1) {
-        if row >= n(0) && row < n(8) {
-            let lower = integer::shl(row, grid.shift_z) + attitude::get(grid.origin, 1);
-            let top = lower + integer::shl(n(1), grid.shift_z);
-            if pz - radius < top && lower < pz + radius {
-                let mut col = x - n(1);
-                while col <= x + n(1) {
-                    if col >= n(0) && col < n(8) {
-                        let left = integer::shl(col, grid.shift_x) + attitude::get(grid.origin, 0);
-                        let right = left + integer::shl(n(1), grid.shift_x);
-                        if px - radius < right && px + radius > left {
-                            let index = col.lo_bits() + row.lo_bits() * 8;
-                            let mut target = list(grid, index);
-                            let status = ordered::prepend(&mut target, id);
-                            count(grid, index, target.count);
-                            if status != 0 {
-                                result.status = status;
-                                return result;
-                            }
-                        }
+    let min_x = px - radius;
+    let max_x = px + radius;
+    let min_z = pz - radius;
+    let max_z = pz + radius;
+    let width = integer::shl(n(1), grid.shift_x);
+    let height = integer::shl(n(1), grid.shift_z);
+    // The same three columns are tested once for all intersecting rows.
+    let first_col = x - 1;
+    let mut col = first_col;
+    let mut left = attitude::get(grid.origin, 0) + fmul_lo32(n(col), width);
+    let mut bit = 1u16;
+    let mut columns = 0u16;
+    while col <= x + 1 {
+        if col >= 0 && col < 8 && min_x < left + width && max_x > left {
+            columns |= bit;
+        }
+        col += 1;
+        left = left + width;
+        bit <<= 1;
+    }
+
+    if columns == 0 {
+        return result;
+    }
+    let mut row = z - 1;
+    let mut lower = attitude::get(grid.origin, 1) + fmul_lo32(n(row), height);
+    while row <= z + 1 {
+        if row >= 0 && row < 8 && min_z < lower + height && lower < max_z {
+            col = first_col;
+            let mut selected = columns;
+            while selected != 0 {
+                if selected & 1 != 0 {
+                    let index = col as u16 + (row as u16) * 8;
+                    let mut target = list(grid, index);
+                    let status = ordered::prepend(&mut target, id);
+                    count(grid, index, target.count);
+                    if status != 0 {
+                        result.status = status;
+                        return result;
                     }
-                    col = col + n(1);
                 }
+                col += 1;
+                selected >>= 1;
             }
         }
-        row = row + n(1);
+        row += 1;
+        lower = lower + height;
     }
     result
 }

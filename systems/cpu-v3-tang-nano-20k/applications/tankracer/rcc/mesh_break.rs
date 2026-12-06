@@ -212,66 +212,83 @@ pub fn activate(
     attitude::put(state.header, 0, n(0));
     n(0)
 }
-fn vertex(
+fn advance_vertices(
     mesh: &Mesh,
-    index: u16,
+    tri: Array<u16>,
     step: Array<u16>,
     center: Array<u16>,
     rotation: Array<u16>,
+    tail: Ptr,
 ) -> bool {
-    if index >= mesh.vertex_count {
-        return false;
-    }
     let mut points = mesh.vertices;
-    let base = index * 3;
-    // Translation wraps through each signed i16 vertex lane before rotation.
-    // These intermediate coordinates are local and only the final row is stored.
+    let dx = step[0u16];
+    let dy = step[1u16];
+    let dz = step[2u16];
     let px = fix32::load_words(center, 0);
     let py = fix32::load_words(center, 2);
     let pz = fix32::load_words(center, 4);
-    let tx = (points[base] as u16 + step[0u16]) as i16;
-    let ty = (points[base + 1] as u16 + step[1u16]) as i16;
-    let tz = (points[base + 2] as u16 + step[2u16]) as i16;
-    let vx = integer::from_i16(tx) - px;
-    let vy = integer::from_i16(ty) - py;
-    let vz = integer::from_i16(tz) - pz;
-    // Keep the six shifts in this leaf. A Q16 multiply by ±1 restores
-    // the sign after shifting ABS, including the wrapped INT_MIN case.
+    let c_yaw = fix32::load_words(rotation, 0);
+    let s_yaw = fix32::load_words(rotation, 2);
+    let c_pitch = fix32::load_words(rotation, 4);
+    let s_pitch = fix32::load_words(rotation, 6);
+    let c_roll = fix32::load_words(rotation, 8);
+    let s_roll = fix32::load_words(rotation, 10);
     let shift = fix32::from_words(16, 0);
-    let c = fix32::load_words(rotation, 0);
-    let s = fix32::load_words(rotation, 2);
-    let x = fmul_lo32(c, vx) - fmul_lo32(s, vz);
-    let z = fmul_lo32(c, vz) + fmul_lo32(s, vx);
-    let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
-    let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
-    let x = (x.abs() * shift) * fix32::from_words(0, sign_x);
-    let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
-    let c = fix32::load_words(rotation, 4);
-    let s = fix32::load_words(rotation, 6);
-    let y = fmul_lo32(c, vy) + fmul_lo32(s, z);
-    let z = fmul_lo32(c, z) - fmul_lo32(s, vy);
-    let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
-    let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
-    let y = (y.abs() * shift) * fix32::from_words(0, sign_y);
-    let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
-    let c = fix32::load_words(rotation, 8);
-    let s = fix32::load_words(rotation, 10);
-    let result_x = fmul_lo32(c, x) - fmul_lo32(s, y);
-    let result_y = fmul_lo32(c, y) + fmul_lo32(s, x);
-    let sign_x = (((result_x.hi_bits() as i16) >> 15) as u16) | 1;
-    let sign_y = (((result_y.hi_bits() as i16) >> 15) as u16) | 1;
-    let result_x = (result_x.abs() * shift) * fix32::from_words(0, sign_x);
-    let result_y = (result_y.abs() * shift) * fix32::from_words(0, sign_y);
-    points[base] = (px + result_x).lo_bits() as i16;
-    points[base + 1] = (py + result_y).lo_bits() as i16;
-    points[base + 2] = (pz + z).lo_bits() as i16;
+    let count = if tail.addr() != 0 { 4 } else { 3 };
+    let mut j = 0u16;
+    while j < count {
+        let mut index = 0u16;
+        if j < 3 {
+            index = tri[j];
+        } else {
+            index = unsafe { tail.read(0) };
+            if (index as i16) < 0 {
+                return false;
+            }
+        }
+        if index >= mesh.vertex_count {
+            return false;
+        }
+        let base = index * 3;
+        // Translation wraps at i16. Preserve each signed Q12 stage.
+        let tx = (points[base] as u16 + dx) as i16;
+        let ty = (points[base + 1] as u16 + dy) as i16;
+        let tz = (points[base + 2] as u16 + dz) as i16;
+        let vx = integer::from_i16(tx) - px;
+        let vy = integer::from_i16(ty) - py;
+        let vz = integer::from_i16(tz) - pz;
+        // Keep the six shifts in this leaf. A Q16 multiply by ±1 restores
+        // the sign after shifting ABS, including the wrapped INT_MIN case.
+        let x = fmul_lo32(c_yaw, vx) - fmul_lo32(s_yaw, vz);
+        let z = fmul_lo32(c_yaw, vz) + fmul_lo32(s_yaw, vx);
+        let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
+        let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
+        let x = (x.abs() * shift) * fix32::from_words(0, sign_x);
+        let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
+        let y = fmul_lo32(c_pitch, vy) + fmul_lo32(s_pitch, z);
+        let z = fmul_lo32(c_pitch, z) - fmul_lo32(s_pitch, vy);
+        let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
+        let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
+        let y = (y.abs() * shift) * fix32::from_words(0, sign_y);
+        let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
+        let result_x = fmul_lo32(c_roll, x) - fmul_lo32(s_roll, y);
+        let result_y = fmul_lo32(c_roll, y) + fmul_lo32(s_roll, x);
+        let sign_x = (((result_x.hi_bits() as i16) >> 15) as u16) | 1;
+        let sign_y = (((result_y.hi_bits() as i16) >> 15) as u16) | 1;
+        let result_x = (result_x.abs() * shift) * fix32::from_words(0, sign_x);
+        let result_y = (result_y.abs() * shift) * fix32::from_words(0, sign_y);
+        points[base] = (px + result_x).lo_bits() as i16;
+        points[base + 1] = (py + result_y).lo_bits() as i16;
+        points[base + 2] = (pz + z).lo_bits() as i16;
+        j += 1;
+    }
     true
 }
 // Returns 0 active, 1 complete, or the original negative error. All views remain
 // authoritative on failure, including earlier face/vertex/center writes.
 pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 {
-    if frame.limit == n(0) {
-        return n(-1);
+    if frame.limit == fix32::zero() {
+        return fix32::from_words(65535, 65535);
     }
     let delta: Buf<u16, 3> = Buf::new([0; 3]);
     let center: Buf<u16, 6> = Buf::new([0; 6]);
@@ -281,35 +298,35 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
     let pivot = center.as_array();
     let mut flags = mesh.flags;
     let mut i = 0u16;
-    let mut used = n(0);
+    let mut used = fix32::zero();
     while i < state.count {
         if exhausted(used, frame.limit) {
-            return n(-3);
+            return fix32::from_words(65533, 65535);
         }
-        used = used + n(1);
+        used = used + fix32::from_words(1, 0);
         let face = at(state.faces, i * 16);
         let paired = face[15u16] == 0;
-        let life = attitude::get(face, 6);
-        if life > n(0) {
+        let life = fix32::load_words(face, 12);
+        if life > fix32::zero() {
             let life = life - frame.dt;
-            attitude::put(face, 6, life);
-            if life <= n(0) {
-                attitude::put(state.header, 0, attitude::get(state.header, 0) + n(1));
+            fix32::store_words(face, 12, life);
+            if life <= fix32::zero() {
+                fix32::store_words(state.header, 0, fix32::load_words(state.header, 0) + fix32::from_words(1, 0));
                 if i >= mesh.triangle_count {
-                    return n(-1);
+                    return fix32::from_words(65535, 65535);
                 }
                 flags[i] |= 64;
                 if paired {
-                    attitude::put(state.header, 0, attitude::get(state.header, 0) + n(1));
+                    fix32::store_words(state.header, 0, fix32::load_words(state.header, 0) + fix32::from_words(1, 0));
                     if i + 1 >= mesh.triangle_count {
-                        return n(-1);
+                        return fix32::from_words(65535, 65535);
                     }
                     flags[i + 1] |= 64;
                 }
             } else {
-                attitude::put(face, 1, attitude::get(face, 1) - config.gravity);
+                fix32::store_words(face, 2, fix32::load_words(face, 2) - config.gravity);
                 if i >= mesh.triangle_count {
-                    return n(-1);
+                    return fix32::from_words(65535, 65535);
                 }
                 let tri = at(mesh.indices, i * 3);
                 let mut minimum = 32767i16;
@@ -317,7 +334,7 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                 while j < 3 {
                     let v = tri[j];
                     if v >= mesh.vertex_count {
-                        return n(-1);
+                        return fix32::from_words(65535, 65535);
                     }
                     let height = mesh.vertices[v * 3 + 1];
                     if height < minimum {
@@ -325,9 +342,9 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     }
                     j += 1;
                 }
-                if attitude::get(frame.position, 1) + integer::mul(integer::from_i16(minimum), n(8))
-                    <= attitude::get(state.header, 1)
-                    && attitude::get(face, 1) < n(0)
+                if fix32::load_words(frame.position, 2) + fmul_lo32(fix32::from_words(minimum as u16, (minimum >> 15) as u16), fix32::from_words(8, 0))
+                    <= fix32::load_words(state.header, 2)
+                    && fix32::load_words(face, 2) < fix32::zero()
                 {
                     j = 0;
                     while j < 6 {
@@ -335,32 +352,30 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                         if j & 1 != 0 {
                             pair = 0;
                         }
-                        let mut value = scaled(attitude::get(face, j), config.gains, pair);
+                        let mut value = scaled(fix32::load_words(face, (j) * 2), config.gains, pair);
                         if j & 1 != 0 {
                             value = -value;
                         }
-                        attitude::put(face, j, value);
+                        fix32::store_words(face, (j) * 2, value);
                         j += 1;
                     }
                 }
                 j = 0;
                 while j < 3 {
                     step[j] =
-                        integer::trunc_shift(integer::mul(attitude::get(face, j), frame.dt), 11)
+                        integer::trunc_shift(fmul_lo32(fix32::load_words(face, (j) * 2), frame.dt), 11)
                             .lo_bits();
                     if mesh.center_lengths[j] == 65535 || i >= mesh.center_lengths[j] {
-                        return n(-1);
+                        return fix32::from_words(65535, 65535);
                     }
-                    attitude::put(
-                        pivot,
-                        j,
-                        integer::from_i16(mesh.centers[j * mesh.center_stride + i]),
-                    );
+                    let coordinate = mesh.centers[j * mesh.center_stride + i];
+                    let coordinate = fix32::from_words(coordinate as u16, (coordinate >> 15) as u16);
+                    fix32::store_words(pivot, j * 2, coordinate);
                     j += 1;
                 }
                 // Bounce has already changed this face's angular velocity.
                 // Reuse its six exact lookup values for all three/four vertices;
-                // retain the Y, X, Z arithmetic and truncation inside vertex().
+                // retain the Y, X, Z arithmetic and truncation for each vertex.
                 j = 0;
                 while j < 3 {
                     let mut axis = j;
@@ -369,28 +384,24 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     } else if j == 1 {
                         axis = 0;
                     }
-                    let angle = integer::mul(frame.dt, attitude::get(face, 3 + axis));
+                    let angle = fmul_lo32(frame.dt, fix32::load_words(face, (3 + axis) * 2));
                     let index = (angle.lo_bits() & 65532) >> 2;
                     let angles = trig_lookup::pair(frame.sine, 4096 + index, index);
-                    attitude::put(turn, j * 2, integer::from_i16(angles.lo_bits() as i16));
-                    attitude::put(turn, j * 2 + 1, integer::from_i16(angles.hi_bits() as i16));
+                    let c = angles.lo_bits();
+                    let s = angles.hi_bits();
+                    fix32::store_words(turn, (j * 2) * 2, fix32::from_words(c, ((c as i16) >> 15) as u16));
+                    fix32::store_words(turn, (j * 2 + 1) * 2, fix32::from_words(s, ((s as i16) >> 15) as u16));
                     j += 1;
                 }
-                j = 0;
-                while j < 3 {
-                    if !vertex(mesh, tri[j], step, pivot, turn) {
-                        return n(-1);
-                    }
-                    j += 1;
-                }
-                if paired {
-                    if i + 1 >= state.count {
-                        return n(-1);
-                    }
-                    let tail = at(state.faces, (i + 1) * 16);
-                    if (tail[14u16] as i16) < 0 || !vertex(mesh, tail[14u16], step, pivot, turn) {
-                        return n(-1);
-                    }
+                let has_tail = paired && i + 1 < state.count;
+                let tail = if has_tail {
+                    state.faces.as_ptr().add(((i + 1) * 16 + 14) as i16)
+                } else {
+                    Ptr::from_addr(0)
+                };
+                // Preserve first-face writes before reporting a missing tail.
+                if !advance_vertices(mesh, tri, step, pivot, turn, tail) || (paired && !has_tail) {
+                    return fix32::from_words(65535, 65535);
                 }
                 let mut centers = mesh.centers;
                 j = 0;
@@ -406,8 +417,8 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
             i += 1;
         }
     }
-    if attitude::get(state.header, 0) == fix32::from_words(state.count, 0) {
-        return n(1);
+    if fix32::load_words(state.header, 0) == fix32::from_words(state.count, 0) {
+        return fix32::from_words(1, 0);
     }
-    n(0)
+    fix32::zero()
 }

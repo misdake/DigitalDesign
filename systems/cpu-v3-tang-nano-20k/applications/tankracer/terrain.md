@@ -47,6 +47,10 @@ All queries use the selected page directly. `finish()` restores the incoming
 mapping. Window pointers stay inside the module. Immutable reads use the
 physical D-cache tags and the existing DSEG mapping instructions.
 
+For the ENGLAND grid's two 14-bit shifts, root indices come from bits 14–16
+of each coordinate offset and primary subtile indices from bits 11–13.
+Other grid shifts use arithmetic right shifts to decode the same indices.
+
 Each car retains six optional last-face hints for four primary and two auxiliary
 contacts. Installation certifies that a marked face wins the original ordered
 query throughout its strict interior and is present in every intersecting
@@ -71,8 +75,10 @@ contacts, sampling effects and continuous driving remain separate integration.
 Packed driving cells can store a transition for each edge of a certified
 contact face. The packer pairs reversed edges within a node after proving
 that each face's strict interior wins the ordered source query. The sampler
-tries the cached face first, then tests the neighbor across the first failed
-edge. Boundaries and misses use the ordered query.
+tests the cached face first, then follows at most two certified neighbors
+across the first failed edge at each step. A missing transition or a step
+back toward the original face ends the walk. Boundaries and misses use the
+ordered query.
 
 Cell header word 14 contains 0x4841 when the neighbor tables are present.
 The word before each node's certified-face bitmap holds the table offset.

@@ -106,6 +106,48 @@ def initial_band_source(source, sine):
     )
 
 
+def projected_band_animation(out, sine):
+    # The original band starts at 10 and grows by 45 units per elapsed ms.
+    # Birth can occur on any of the three phases of the fixed frame clock.
+    cadence = (33, 33, 34)
+    ages = {0}
+    for phase in range(3):
+        elapsed = 0
+        for tick in range(13):
+            elapsed += cadence[(phase + tick) % 3]
+            ages.add(elapsed)
+
+    empty = 65535
+    limit = 20480
+    if len(ages) > 32:
+        raise ValueError('projected band animation exceeds its five-bit sector index')
+    buckets = [empty] * (2 * (limit >> 10))
+    payload = bytearray(128 * len(ages))
+    for sector, elapsed in enumerate(sorted(ages)):
+        inner = 10 + 45 * elapsed
+        if inner >= limit:
+            raise ValueError('projected band radius exceeds the authored limit')
+        outer = inner - (inner >> 2)
+        slot = (inner >> 10) * 2
+        if buckets[slot] != empty:
+            slot += 1
+        if buckets[slot] != empty:
+            raise ValueError('projected band animation bucket exceeds two records')
+        # The bucket supplies the high radius bits. The entry stores the
+        # remaining ten radius bits and the sector in the packed payload.
+        buckets[slot] = (inner & 1023) | (sector << 10)
+        points = []
+        for sample in range(13):
+            index = (sample * 5461) >> 2
+            for radius in (inner, outer):
+                for axis in (sine[4096 + index], sine[index]):
+                    magnitude = (radius * abs(axis)) >> 12
+                    points.append(-magnitude if axis < 0 else magnitude)
+        struct.pack_into('<52h', payload, sector * 128, *points)
+    (out / 'projected-band-points.bin').write_bytes(payload)
+    return buckets
+
+
 def module_directory(output):
     """Each producer invocation owns a complete set of generated RCC modules."""
     output = Path(output).resolve()
@@ -603,6 +645,7 @@ def main():
         if module == 'explosion_blasts':
             sine = struct.unpack('<20480h', (out / 'sine.i16.bin').read_bytes())
             source = initial_band_source(source, sine)
+            projected_band_buckets = projected_band_animation(out, sine)
         (modules / f'{module}.rs').write_text('#![link_cseg = "world"]\n' + source)
     for module in ['powerup','inventory','quad_pool','pickup_light','scene_pickups']:
         (modules/f'{module}.rs').write_text('#![link_cseg = "vehicle"]\n'+(owner.parent/'rcc'/f'{module}.rs').read_text())
@@ -699,6 +742,9 @@ pub fn scene_changed(object: u16) {}
                                 ('INVERSE_COSINE', 'cosine-angle.bin', 128),
                                 ('SCENERY', 'scenery.bin', 128), ('IDENTITY', 'identity.bin', 128), ('LIFETIME', 'lifetime.bin', 128)]
     resource_specs.append(('FINISH_SCENE', 'finish-scene.bin', 128))
+    resource_specs.append(('PROJECTED_BAND_POINTS', 'projected-band-points.bin', 128))
+    declarations.append(f'pub static DRIVING_PROJECTED_BAND_BUCKETS:Buf<u16,{len(projected_band_buckets)}>='
+                        f'Buf::new({projected_band_buckets});\n')
     verification_images = {'before', 'expected', 'flights', 'weapons-after', 'fragments-after'}
     for name in ('race', 'commands', 'profiles', 'meshes', 'before', 'expected', 'impacts',
                  'scene', 'flights', 'weapons', 'weapons-after', 'weapon-params',

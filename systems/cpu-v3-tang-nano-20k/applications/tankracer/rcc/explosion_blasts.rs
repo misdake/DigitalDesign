@@ -288,34 +288,28 @@ fn initial_band_points(out: Array<u16>, row: Array<u16>, ctx: &Context) {
         band_points(out, row, true, ctx);
         return;
     }
-    let local = INITIAL_BAND_POINTS.as_array();
-    let origin = at(row, 4);
+    project_local_band_points(out, row, INITIAL_BAND_POINTS.as_array(), ctx);
+}
+
+// Both the initial band and the fixed-step animation use the live Q12 camera.
+pub fn project_local_band_points(out: Array<u16>, row: Array<u16>, local: Array<u16>, ctx: &Context) {
+    let origin = vec3::load_words(row, 4);
+    let right = vec3::load_words(ctx.camera, 0);
+    let up = vec3::load_words(ctx.camera, 6);
+    let scale = fix32::from_words(16, 0);
     let mut i = 0u16;
     while i < 26 {
-        view_point(
-            at(out, i * 6),
-            origin,
-            n(local[i * 2] as i16),
-            n(local[i * 2 + 1] as i16),
-            ctx,
-        );
+        // An i16 in the high half of a Q16 scalar is a whole number.
+        // Vector multiply keeps the same signed low 32 bits per lane.
+        let u = fix32::from_words(0, local[i * 2]);
+        let v = fix32::from_words(0, local[i * 2 + 1]);
+        let delta = right * u + up * v;
+        vec3::store_words(out, i * 6, origin + delta * scale);
         i += 1;
     }
 }
-fn band_quad(
-    mut out: Array<u16>,
-    row: Array<u16>,
-    index: u16,
-    initial: bool,
-    ctx: &Context,
-    points: Array<u16>,
-) {
+fn band_appearance(mut out: Array<u16>, row: Array<u16>, initial: bool, ctx: &Context) {
     let inner = g(row, 0);
-    let start = index * 12;
-    vec3::store_words(out, 0, vec3::load_words(points, start));
-    vec3::store_words(out, 6, vec3::load_words(points, start + 6));
-    vec3::store_words(out, 12, vec3::load_words(points, start + 18));
-    vec3::store_words(out, 18, vec3::load_words(points, start + 12));
     let flipped = g(row, 7) != n(0);
     let mut extra = 15u16;
     if initial || flipped {
@@ -329,14 +323,24 @@ fn band_quad(
         red = 100;
         blue = alpha;
     }
-    p(out, 12, g(ctx.resources, 1));
-    out[26u16] = 1 | (red << 8);
-    out[27u16] = red | (blue << 8);
-    out[28u16] = 0;
-    out[29u16] = 16128;
-    out[30u16] = 16191;
-    out[31u16] = 63;
+    p(out, 0, g(ctx.resources, 1));
+    out[2u16] = 1 | (red << 8);
+    out[3u16] = red | (blue << 8);
+    out[4u16] = 0;
+    out[5u16] = 16128;
+    out[6u16] = 16191;
+    out[7u16] = 63;
 }
+
+fn band_quad(out: Array<u16>, row: Array<u16>, index: u16, ctx: &Context, points: Array<u16>) {
+    let start = index * 12;
+    vec3::store_words(out, 0, vec3::load_words(points, start));
+    vec3::store_words(out, 6, vec3::load_words(points, start + 6));
+    vec3::store_words(out, 12, vec3::load_words(points, start + 18));
+    vec3::store_words(out, 18, vec3::load_words(points, start + 12));
+    band_appearance(at(out, 24), row, false, ctx);
+}
+
 fn ring_quad(mut out: Array<u16>, row: Array<u16>, ray: Array<u16>, project: bool, ctx: &Context) {
     let kind = g(row, 6).lo_bits();
     let value = integer::sar(g(row, 0), 2);
@@ -415,30 +419,93 @@ pub fn band(
     if start.flipped {
         p(row, 7, n(1));
     }
-    let quad: Buf<u16, 32> = Buf::new([0; 32]);
-    let points: Buf<u16, 156> = Buf::new([0; 156]);
-    initial_band_points(points.as_array(), row, ctx);
-    let mut cursor = 0u16;
-    i = 0;
+    let appearance: Buf<u16, 8> = Buf::new([0; 8]);
+    band_appearance(appearance.as_array(), row, true, ctx);
+    if PRECOMPUTED_INITIAL_BAND
+        && reserve_projected_band(quads, row, appearance.as_array(), ctx)
+    {
+        return out;
+    }
+    let allocation = allocate_band_geometry(row, ctx, quads, lines, appearance.as_array());
+    if allocation != n(0) {
+        if allocation == n(-1) {
+            return result(-1);
+        }
+        out.slot = n(-1);
+    }
+    out
+}
+
+// The live publisher projects bands from their owner and current view.
+// The quad pool only needs each slot's original occupancy word and appearance.
+#[inline(never)]
+fn reserve_projected_band(
+    quads: &mut quad_pool::Pool,
+    row: Array<u16>,
+    appearance: Array<u16>,
+    ctx: &Context,
+) -> bool {
+    let local = INITIAL_BAND_POINTS.as_array();
+    let heights: Buf<u16, 24> = Buf::new([0; 24]);
+    let packed = heights.as_array();
+    let origin = g(row, 3);
+    let right = g(ctx.camera, 1);
+    let up = g(ctx.camera, 4);
+    let projection = fix32::from_words(16, 0);
+    let scale = fix32::from_words(8192, 0);
+    let free = effect_pool::free();
+    let mut i = 0u16;
     while i < 12 {
-        band_quad(quad.as_array(), row, i, true, ctx, points.as_array());
-        let handle = quad_pool::allocate_from(quads, lines, quad.as_array(), cursor);
+        // Only the inner first corner contributes to the pool's occupancy.
+        let x = fix32::from_words(0, local[i * 4]);
+        let y = fix32::from_words(0, local[i * 4 + 1]);
+        let value = (origin + (right * x + up * y) * projection) * scale;
+        if value == free {
+            return false;
+        }
+        p(packed, i, value);
+        i += 1;
+    }
+    quad_pool::reserve_projected_band(quads, packed, appearance, at(row, 16))
+}
+
+// Retain the original geometry and alias behavior on the generic path.
+#[inline(never)]
+fn allocate_band_geometry(
+    row: Array<u16>,
+    ctx: &Context,
+    quads: &mut quad_pool::Pool,
+    lines: &effect_pool::Pool,
+    appearance: Array<u16>,
+) -> fix32 {
+    let points: Buf<u16, 156> = Buf::new([0; 156]);
+    let strip = points.as_array();
+    initial_band_points(strip, row, ctx);
+    let scale = fix32::from_words(8192, 0);
+    let mut word = 0u16;
+    while word < 156 {
+        vec3::store_words(strip, word, vec3::load_words(strip, word) * scale);
+        word += 6;
+    }
+    let mut cursor = 0u16;
+    let mut i = 0u16;
+    while i < 12 {
+        let handle = quad_pool::allocate_strip_quad(quads, lines, at(strip, i * 12), appearance, cursor);
         cursor = handle.lo_bits();
         p(row, 8 + i, handle);
         if handle == n(-1) {
             let mut j = 0u16;
             while j < i {
                 if quad_pool::release(quads, lines, g(row, 8 + j)) != 0 {
-                    return result(-1);
+                    return n(-1);
                 }
                 j += 1;
             }
-            out.slot = n(-1);
-            return out;
+            return n(1);
         }
         i += 1;
     }
-    out
+    n(0)
 }
 pub fn ring(
     state: &State,
@@ -600,7 +667,7 @@ pub fn project_slot(
             i = 0;
         }
         while i < 12 {
-            band_quad(at(out, i * 32), row, i, false, ctx, points.as_array());
+            band_quad(at(out, i * 32), row, i, ctx, points.as_array());
             i += 1;
         }
     } else {

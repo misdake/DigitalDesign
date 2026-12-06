@@ -1,5 +1,5 @@
 //! ENGLAND finish AITank stages around the existing ordered Tank update.
-#![link_cseg = "vehicle"]
+#![link_cseg = "world"]
 use super::*;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
@@ -46,9 +46,8 @@ pub struct Driver {
     pub player_rank: u16,
     pub rank: u16,
     pub finishing: bool,
-    // Zero reads the shared frame. Rail-only dispatch records the per-car
-    // start flag as one (inactive) or two (active).
-    rail_activity: u16,
+    // Optional destination for the active Tank tuning used by the full tick.
+    pub tank_profile: Array<u16>,
 }
 
 impl Driver {
@@ -61,22 +60,8 @@ impl Driver {
             player_rank: 0,
             rank: 0,
             finishing: true,
-            rail_activity: 0,
+            tank_profile: ptr(0),
         }
-    }
-
-    #[inline]
-    pub fn snapshot_rail_activity(&mut self, player: &player_world::Player, car_owner: u16) {
-        self.rail_activity =
-            1 + (fix32::load_words(player.fields, car_owner * 30 + 26) != n(0)) as u16;
-    }
-
-    #[inline]
-    fn after_active(&self) -> bool {
-        if self.rail_activity != 0 {
-            return self.rail_activity == 2;
-        }
-        g(self.frame, 3) != n(0)
     }
 
     fn config(&self, player: &player_world::Player) -> finish_drive::Config {
@@ -141,32 +126,12 @@ fn far(
     driver: &Driver,
     speed: fix32,
 ) -> fix32 {
-    let a = driver.ai;
-    if g(a, 9) == n(0) {
-        return n(-4);
-    }
-    let id = finish_drive::point(route, &state.lifetime.identities, g(a, 10));
-    if id < n(0) {
-        return id;
-    }
-    let side = g(a, 12);
-    if side.hi_bits() != 0 || side.lo_bits() > 1 {
-        return n(-4);
-    }
-    let entity = finish_drive::next(route, id.lo_bits(), side.lo_bits());
-    if entity == n(-1) {
-        return n(-4);
-    }
-    if entity < n(-1) {
-        return entity;
-    }
-    let id = finish_drive::point(route, &state.lifetime.identities, entity);
-    if id < n(0) {
-        return id;
-    }
     let row: Buf<u16, 6> = Buf::new([0; 6]);
-    if !finish_drive::load_target_position(route, world, id.lo_bits(), row.as_array()) {
-        return n(-4);
+    let status = finish_drive::load_rail_target(
+        route, &state.lifetime.identities, world, driver.ai, row.as_array(),
+    );
+    if status != n(0) {
+        return status;
     }
     let car = &state.cars[driver.owner];
     let direction: Buf<u16, 6> = Buf::new([0; 6]);
@@ -300,6 +265,15 @@ fn visibility(
     let collision_page = DRIVING_WORLD.first_sector() >> 8;
     let mut cars = state.cars;
     let distance = camera_distance(&cars[owner]);
+    let old = g(ai, 2).lo_bits();
+    let rail_distance = fix32::from_words(19200, 0);
+    // Established rail ticks use opponent tuning only. Load the tank profile
+    // before a transition can change its shared drive fields.
+    if driver.tank_profile.as_ptr().addr() != 0
+        && (distance < rail_distance || old & 2 == 0 || owner == driver.frame[55u16])
+    {
+        recorded_race::load_profile(driver.tank_profile, owner);
+    }
     if distance < fix32::from_words(8320, 0) {
         if !cars[owner].visible {
             cars[owner].visible = true;
@@ -317,8 +291,7 @@ fn visibility(
         return n(0);
     }
     cars[owner].visible = false;
-    let old = g(ai, 2).lo_bits();
-    if distance >= fix32::from_words(19200, 0) {
+    if distance >= rail_distance {
         flags(ai, 65535, 1);
         if old & 2 == 0 {
             p(ai, 9, g(ai, 7));
@@ -517,7 +490,7 @@ pub fn opponent(player: &player_world::Player, primary: u16, owner: u16, frame: 
         player_rank: rows[RANKS_WORD + primary],
         rank: rows[RANKS_WORD + owner],
         finishing: false,
-        rail_activity: 0,
+        tank_profile: ptr(0),
     }
 }
 
@@ -635,7 +608,9 @@ pub fn global_opponents(
             if ramp && g(driver.ai, 2).lo_bits() & 1 != 0 {
                 unsafe { write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8) };
                 let route = routes(DRIVING_WORLD.first_sector() >> 8);
-                let speed = integer::div(integer::mul(number, g(driver.tuning, 64)), n(200));
+                let speed = integer::div_with_word_reciprocal(
+                    integer::mul(number, g(driver.tuning, 64)), 200, 327,
+                );
                 status = far(state, world, player, &route, &driver, speed);
                 effect_pool::restore(saved2);
             }
@@ -741,6 +716,121 @@ pub fn progress(
     }
     status
 }
+fn advance_rail(
+    state: &scene_parent::State,
+    world: &scene_world::World,
+    player: &player_world::Player,
+    route: &finish_drive::Routes,
+    driver: &Driver,
+    dt: fix32,
+) -> fix32 {
+    let car = &state.cars[driver.owner];
+    let position = at(car.motion, 18);
+    let mut status = n(0);
+    finish_drive::advance_rail(position, car.motion, dt);
+    if g(driver.ai, 2).lo_bits() & 8 != 0 {
+        status = far(
+            state,
+            world,
+            player,
+            route,
+            driver,
+            rail_speed(driver, player),
+        );
+        if status == n(0) {
+            flags(driver.ai, 65527, 0);
+        }
+    }
+    status
+}
+
+fn advance_checkpoints(
+    state: &scene_parent::State,
+    world: &scene_world::World,
+    player: &player_world::Player,
+    route: &finish_drive::Routes,
+    driver: &Driver,
+) -> fix32 {
+    let position = at(state.cars[driver.owner].motion, 18);
+    let fields = at(player.fields, (driver.owner * 30) as i16);
+    let mut status = finish_routes::advance_waypoints(
+        &finish_routes::WaypointCar { ai: driver.ai, position },
+        &player_route::Car {
+            route: fields,
+            race: at(fields, 22),
+            limit_laps: true,
+        },
+        route,
+        &state.lifetime.identities,
+        world,
+        state.runtime.seed,
+    );
+    if status == n(1) {
+        status = far(
+            state,
+            world,
+            player,
+            route,
+            driver,
+            rail_speed(driver, player),
+        );
+    }
+    status
+}
+
+fn update_turret(effects: Array<u16>, turret: Array<u16>, dt: fix32) {
+    if g(turret, 9) > n(0) {
+        let velocity = g(turret, 5);
+        p(
+            at(effects, 902),
+            5,
+            n(
+                (g(at(effects, 902), 5) + integer::sar(integer::mul(dt, velocity), 6)).lo_bits()
+                    as i16,
+            ),
+        );
+        p(
+            turret,
+            5,
+            integer::decay(integer::rate_step(velocity, n(1), dt), 7, dt),
+        );
+    }
+}
+
+// The ordered live tick calls this after visibility has selected the rail
+// path. The incoming frame still holds the original timestep.
+pub fn after_rail_driver(
+    state: &scene_parent::State,
+    world: &scene_world::World,
+    player: &player_world::Player,
+    driver: &Driver,
+    active: bool,
+) -> fix32 {
+    let saved3 = read_dseg_page(3);
+    unsafe { write_dseg_page(3, player.weapons.effect_page) };
+    let dt = g(driver.frame, 0);
+    let mut status = n(0);
+    if active {
+        let saved2 = read_dseg_page(2);
+        unsafe { write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8) };
+        let route = routes(saved2);
+        status = advance_rail(state, world, player, &route, driver, dt);
+        if status == n(0) {
+            status = advance_checkpoints(state, world, player, &route, driver);
+        }
+        effect_pool::restore(saved2);
+        if status == n(0) {
+            status = progress(state, world, player, driver.owner, false);
+        }
+    }
+    if status == n(0) {
+        let car = &state.cars[driver.owner];
+        update_turret(car.effects, car.input, dt);
+    }
+    unsafe { write_dseg_page(3, saved3) };
+    status
+}
+
 pub fn after_driver(
     scene: &scene_query::Scene,
     state: &mut scene_parent::State,
@@ -766,7 +856,7 @@ pub fn after_driver(
     let route = routes(saved2);
     let position = at(car.motion, 18);
     let mut status = n(0);
-    if driver.after_active() {
+    if g(frame, 3) != n(0) {
         if g(driver.ai, 2).lo_bits() & 1 == 0 {
             let c = driver.config(player);
             let horn: Buf<u16, 2> = Buf::new([0; 2]);
@@ -818,67 +908,18 @@ pub fn after_driver(
                 finish_drive::publish_controls(&view, &c, &f);
             }
         } else {
-            finish_drive::advance_rail(position, car.motion, dt);
-            if g(driver.ai, 2).lo_bits() & 8 != 0 {
-                status = far(
-                    state,
-                    world,
-                    player,
-                    &route,
-                    driver,
-                    rail_speed(driver, player),
-                );
-                if status == n(0) {
-                    flags(driver.ai, 65527, 0);
-                }
-            }
+            status = advance_rail(state, world, player, &route, driver, dt);
         }
         if status == n(0) {
-            status = finish_routes::advance_waypoints(
-                &finish_routes::WaypointCar { ai: driver.ai, position },
-                &player_route::Car {
-                    route: fields,
-                    race: at(fields, 22),
-                    limit_laps: true,
-                },
-                &route,
-                &state.lifetime.identities,
-                world,
-                state.runtime.seed,
-            );
-            if status == n(1) {
-                status = far(
-                    state,
-                    world,
-                    player,
-                    &route,
-                    driver,
-                    rail_speed(driver, player),
-                );
-            }
+            status = advance_checkpoints(state, world, player, &route, driver);
         }
     }
     effect_pool::restore(saved2);
-    if status == n(0) && driver.after_active() {
+    if status == n(0) && g(frame, 3) != n(0) {
         status = progress(state, world, player, owner, false);
     }
     if status == n(0) {
-        if g(turret, 9) > n(0) {
-            let velocity = g(turret, 5);
-            p(
-                at(effects, 902),
-                5,
-                n(
-                    (g(at(effects, 902), 5) + integer::sar(integer::mul(dt, velocity), 6)).lo_bits()
-                        as i16,
-                ),
-            );
-            p(
-                turret,
-                5,
-                integer::decay(integer::rate_step(velocity, n(1), dt), 7, dt),
-            );
-        }
+        update_turret(effects, turret, dt);
         if driver.finishing && visible {
             let mut bytes = ptr(0xc000 + player_world::TAIL_WORD + owner * 7);
             bytes[0u16] = 0;

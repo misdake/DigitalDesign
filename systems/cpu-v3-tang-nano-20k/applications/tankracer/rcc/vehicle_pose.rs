@@ -72,6 +72,42 @@ pub fn translate(out: Array<u16>, basis: Array<u16>, local: Array<u16>, origin: 
         word += 2;
     }
 }
+/// Copy a part's three basis columns and publish its translated position.
+/// The input spans are disjoint from the destination part. Signed 16-bit
+/// offsets use one vector transform with the original wrapping Q12 products.
+pub fn copy_translated_basis(
+    part: Array<u16>,
+    basis: Array<u16>,
+    local: Array<u16>,
+    origin: Array<u16>,
+) {
+    let x = fix32::load_words(local, 0);
+    let y = fix32::load_words(local, 2);
+    let z = fix32::load_words(local, 4);
+    let xl = x.lo_bits();
+    let yl = y.lo_bits();
+    let zl = z.lo_bits();
+    if x.hi_bits() != ((xl as i16) >> 15) as u16
+        || y.hi_bits() != ((yl as i16) >> 15) as u16
+        || z.hi_bits() != ((zl as i16) >> 15) as u16
+    {
+        copy_basis(part, basis);
+        translate(at(part, 18), part, local, origin);
+        return;
+    }
+    let right = vec3::load_words(basis, 0);
+    let up = vec3::load_words(basis, 6);
+    let back = vec3::load_words(basis, 12);
+    let offset = right * fix32::from_words(0, xl)
+        + up * fix32::from_words(0, yl)
+        + back * fix32::from_words(0, zl);
+    let position = offset * fix32::from_words(16, 0) + vec3::load_words(origin, 0);
+    vec3::store_words(part, 0, right);
+    vec3::store_words(part, 6, up);
+    vec3::store_words(part, 12, back);
+    vec3::store_words(part, 18, position);
+}
+
 fn wobble(table: Array<i16>, phase: fix32) -> fix32 {
     integer::sar(
         fmul_lo32(
@@ -113,10 +149,9 @@ pub fn update(
     let mut side = 0u16;
     while side < 2 {
         let attachment = at(state.attachments, side * 24);
-        copy_basis(attachment, state.body_basis);
-        translate(
-            at(attachment, 18),
+        copy_translated_basis(
             attachment,
+            state.body_basis,
             at(config, 30 + side * 6),
             state.body_position,
         );
@@ -174,7 +209,6 @@ fn update_tracks(
             pitch = -pitch;
         }
         let track = at(state.tracks, side * 24);
-        copy_basis(track, state.body_basis);
         p(local, 0, g(config, 3 + side * 3));
         p(
             local,
@@ -182,7 +216,7 @@ fn update_tracks(
             g(config, 4 + side * 3) + integer::sar(front + rear, 1) - wave,
         );
         p(local, 2, g(config, 5 + side * 3));
-        translate(at(track, 18), track, local, state.body_position);
+        copy_translated_basis(track, state.body_basis, local, state.body_position);
         attitude::rotate(track, 0, 0, pitch, sine);
         side += 1;
     }
@@ -193,7 +227,6 @@ fn update_armament(state: &State, config: Array<u16>, input: &Environment, sine:
     let env = input.values;
     let local_buffer: Buf<u16, 6> = Buf::new([0; 6]);
     let local = local_buffer.as_array();
-    copy_basis(state.turret, state.body_basis);
     let mut shift = 1u16;
     let mut factor = n(1);
     if g(env, 4) == n(3) {
@@ -206,9 +239,9 @@ fn update_armament(state: &State, config: Array<u16>, input: &Environment, sine:
     p(state.recoil, 1, fix32::from_words(shift, 0));
     let amount = fmul_lo32(integer::trunc_shift(input.recoil, shift), factor);
     let yaw = g(env, 5);
-    translate(
-        at(state.turret, 18),
+    copy_translated_basis(
         state.turret,
+        state.body_basis,
         at(config, 18),
         state.body_position,
     );

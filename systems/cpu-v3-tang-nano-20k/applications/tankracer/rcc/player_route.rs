@@ -74,16 +74,11 @@ fn exhausted(used: fix32, limit: fix32) -> bool {
     !above(limit, used)
 }
 fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
-    let identity = entities::binding(ids, entity);
-    if identity.kind != 1 {
+    let id = entities::obstacle_index(ids, entity);
+    if id >= r.count || g(at(r.points, id * 14), 0) == n(0) {
         return n(-4);
     }
-    let id = identity.index;
-    if id.hi_bits() != 0 || id.lo_bits() >= r.count || g(at(r.points, id.lo_bits() * 14), 0) == n(0)
-    {
-        return n(-4);
-    }
-    id
+    fix32::from_words(id, 0)
 }
 fn hint(table: Array<u16>, cell: u16, x: fix32, z: fix32, shift_x: u16, shift_z: u16) -> u16 {
     let root = table[cell] & 49151;
@@ -513,37 +508,35 @@ fn publish(
 }
 // Shared checkpoint plane test. The caller resolves the link and collider;
 // geometry is readonly and this query consumes no RNG.
-pub fn inside_gate(raw: Array<u16>, position: Array<u16>, width: fix32) -> bool {
+pub fn inside_gate(raw: Array<u16>, position: vec3, width: fix32) -> bool {
     let radius = fix32::from_words(51200, 0);
-    let x = g(position, 0) - g(raw, 1);
-    if abs(x) >= radius {
+    let delta = position - vec3::load_words(raw, 2);
+    let magnitude = delta.abs();
+    if magnitude.x() >= radius || magnitude.y() >= radius || magnitude.z() >= radius {
         return false;
     }
-    let y = g(position, 1) - g(raw, 2);
-    if abs(y) >= radius {
-        return false;
-    }
-    let z = g(position, 2) - g(raw, 3);
-    if abs(z) >= radius {
-        return false;
-    }
+
     let half = width * fix32::from_words(32768, 0);
-    if g(raw, 29) == n(0) {
-        return z > n(0) && abs(x) < half;
+    if fix32::load_words(raw, 58) == fix32::zero() {
+        return delta.z() > fix32::zero() && magnitude.x() < half;
     }
-    // The inverse Q12 transform is only consumed in X and Z. Preserve
-    // the wrapped dot products and arithmetic shift used by collision.
+
+    // The inverse Q12 transform uses only its X and Z rows.
     let shift = fix32::from_words(16, 0);
-    let local_z = (fmul_lo32(g(raw, 19), x)
-        + fmul_lo32(g(raw, 20), y)
-        + fmul_lo32(g(raw, 21), z)) * shift;
-    if local_z <= n(0) {
+    let forward = vec3::load_words(raw, 38);
+    let local_z = (fmul_lo32(forward.x(), delta.x())
+        + fmul_lo32(forward.y(), delta.y())
+        + fmul_lo32(forward.z(), delta.z()))
+        * shift;
+    if local_z <= fix32::zero() {
         return false;
     }
-    let local_x = (fmul_lo32(g(raw, 13), x)
-        + fmul_lo32(g(raw, 14), y)
-        + fmul_lo32(g(raw, 15), z)) * shift;
-    abs(local_x) < half
+    let right = vec3::load_words(raw, 26);
+    let local_x = (fmul_lo32(right.x(), delta.x())
+        + fmul_lo32(right.y(), delta.y())
+        + fmul_lo32(right.z(), delta.z()))
+        * shift;
+    local_x.abs() < half
 }
 pub fn cross(
     r: &Routes,
@@ -580,14 +573,14 @@ pub fn cross(
         if object >= world.count {
             return n(-4);
         }
-        inside_gate(at(world.colliders, object * 60), position, width)
+        inside_gate(at(world.colliders, object * 60), vec3::load_words(position, 0), width)
     } else {
         let collider: Buf<u16, 60> = Buf::new([0; 60]);
         let raw = collider.as_array();
         if !scene_world::load_collider(world, object, raw) {
             return n(-4);
         }
-        inside_gate(raw, position, width)
+        inside_gate(raw, vec3::load_words(position, 0), width)
     };
     if !inside {
         p(result, 0, n(0));

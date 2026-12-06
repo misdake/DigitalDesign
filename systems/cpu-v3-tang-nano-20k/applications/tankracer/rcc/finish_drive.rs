@@ -1,5 +1,5 @@
 //! Route driving used by the finish owner, over live vehicle and scene views.
-#![link_cseg = "parents"]
+#![link_cseg = "world"]
 use crate::dsl_rt::*;
 use crate::{attitude, entities, integer, random, scene_world};
 
@@ -115,22 +115,32 @@ pub fn load_target_position(r: &Routes, world: &scene_world::World, id: u16, out
     found
 }
 pub fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
-    let binding = entities::binding(ids, entity);
-    if binding.kind != 1 {
+    let id = entities::obstacle_index(ids, entity);
+    if id >= r.count {
         return n(-4);
     }
-    let id = binding.index;
-    if id.hi_bits() != 0 || id.lo_bits() >= r.count {
+    let index = r.indices[id];
+    if index >= r.point_count || g(at(r.points, index * 22), 0) == n(0) {
         return n(-4);
     }
-    if r.indices[id.lo_bits()] >= r.point_count {
-        return n(-4);
-    }
-    if g(row(r, id.lo_bits()), 0) == n(0) {
-        return n(-4);
-    }
-    id
+    fix32::from_words(id, 0)
 }
+
+#[inline]
+fn next_on_row(row: Array<u16>, side: u16) -> fix32 {
+    let word = 2 + side * 4;
+    if row[word + 1] == 0 {
+        let kind = row[word];
+        if kind == 0 {
+            return n(-1);
+        }
+        if kind == 1 {
+            return fix32::load_words(row, word + 2);
+        }
+    }
+    n(-5)
+}
+
 // -1 is a direct None binding; named bindings remain unresolved errors.
 pub fn next(r: &Routes, id: u16, side: u16) -> fix32 {
     if side > 1 || id >= r.count {
@@ -139,16 +149,21 @@ pub fn next(r: &Routes, id: u16, side: u16) -> fix32 {
     if r.indices[id] >= r.point_count {
         return n(-4);
     }
-    let row = row(r, id);
-    let kind = g(row, 1 + side * 2);
-    if kind == n(0) {
-        return n(-1);
-    }
-    if kind == n(1) {
-        return g(row, 2 + side * 2);
-    }
-    n(-5)
+    next_on_row(row(r, id), side)
 }
+
+pub fn checkpoint_target(r: &Routes, ids: &entities::State, checkpoint: fix32, side: fix32) -> fix32 {
+    let id = point(r, ids, checkpoint);
+    if id < n(0) {
+        return id;
+    }
+    if side.hi_bits() != 0 || side.lo_bits() > 1 {
+        return n(-4);
+    }
+    // point has validated this collider and its compact route row.
+    next_on_row(row(r, id.lo_bits()), side.lo_bits())
+}
+
 pub fn successor(r: &Routes, ids: &entities::State, s: Array<u16>, look: bool) -> fix32 {
     let mut index = 9u16;
     let mut side = 12u16;
@@ -159,20 +174,30 @@ pub fn successor(r: &Routes, ids: &entities::State, s: Array<u16>, look: bool) -
     if g(s, index) == n(0) {
         return n(-4);
     }
-    let id = point(r, ids, g(s, index + 1));
-    if id < n(0) {
-        return id;
-    }
-    let selected = g(s, side);
-    if selected.hi_bits() != 0 || selected.lo_bits() > 1 {
-        return n(-4);
-    }
-    let entity = next(r, id.lo_bits(), selected.lo_bits());
+    let entity = checkpoint_target(r, ids, g(s, index + 1), g(s, side));
     if entity == n(-1) {
         return n(-4);
     }
     entity
 }
+
+pub fn load_rail_target(
+    r: &Routes, ids: &entities::State, world: &scene_world::World, state: Array<u16>, out: Array<u16>,
+) -> fix32 {
+    let entity = successor(r, ids, state, false);
+    if entity < n(0) {
+        return entity;
+    }
+    let id = point(r, ids, entity);
+    if id < n(0) {
+        return id;
+    }
+    if !load_target_position(r, world, id.lo_bits(), out) {
+        return n(-4);
+    }
+    n(0)
+}
+
 pub fn branch(
     r: &Routes,
     ids: &entities::State,

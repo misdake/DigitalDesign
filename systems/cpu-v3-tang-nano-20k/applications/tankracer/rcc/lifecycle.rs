@@ -16,7 +16,8 @@ pub struct Queues {
 pub struct Pass {
     pub current: fix32,
     pub position: u16,
-    pub work: fix32,
+    work_lo: u16,
+    work_hi: u16,
     pub status: u16,
 }
 pub struct Drain {
@@ -146,7 +147,8 @@ pub fn begin(t: &Ticks, limit: fix32) -> Pass {
     let mut pass = Pass {
         current: n(-1),
         position: 0,
-        work: n(0),
+        work_lo: 0,
+        work_hi: 0,
         status: 0,
     };
     if limit == n(0) {
@@ -160,29 +162,35 @@ pub fn begin(t: &Ticks, limit: fix32) -> Pass {
 }
 // Save the successor before dispatch. The caller resumes only after success.
 pub fn prepare(t: &mut Ticks, pass: &mut Pass, limit: fix32) -> u16 {
-    let end = fix32::from_words(65535, 65535);
     if pass.status != 0 {
         return pass.status;
     }
-    if pass.current == end {
-        t.next = end;
+    let current = unsafe { addr_of(&pass.current).as_u16_array() };
+    let lo = current[0u16];
+    let hi = current[1u16];
+    if lo & hi == 65535 {
+        t.next = fix32::from_words(65535, 65535);
         return 0;
     }
-    // Wrapping add of the sign bit maps the unsigned work counter to CMP.
-    let sign = fix32::from_words(0, 32768);
-    if pass.work + sign >= limit + sign {
+    let limit_hi = limit.hi_bits();
+    if pass.work_hi > limit_hi || (pass.work_hi == limit_hi && pass.work_lo >= limit.lo_bits()) {
         return 3;
     }
-    pass.work = pass.work + fix32::from_words(1, 0);
+    pass.work_lo += 1;
+    if pass.work_lo == 0 {
+        pass.work_hi += 1;
+    }
     let mut index = pass.position;
     let order = t.order.items;
+    let count = t.order.count;
     let packed = ordered::is_packed(&t.order);
-    let matches = if index >= t.order.count {
+    let matches = if index >= count {
         false
     } else if packed {
-        pass.current.hi_bits() == 0 && order[index] == pass.current.lo_bits()
+        hi == 0 && order[index] == lo
     } else {
-        fix32::load_words(order, index * 2) == pass.current
+        let at = index * 2;
+        order[at] == lo && order[at + 1] == hi
     };
     if !matches {
         let found = ordered::find(&t.order, pass.current, fix32::from_words(0, 1));
@@ -191,14 +199,20 @@ pub fn prepare(t: &mut Ticks, pass: &mut Pass, limit: fix32) -> u16 {
         }
         index = found.index;
     }
-    pass.position = index + 1;
-    t.next = end;
-    if pass.position < t.order.count {
-        t.next = if packed {
-            fix32::from_words(order[pass.position], 0)
-        } else {
-            fix32::load_words(order, pass.position * 2)
-        };
+    let successor = index + 1;
+    pass.position = successor;
+    let next_ptr = view_of(&mut t.next).as_ptr();
+    let mut next = unsafe { next_ptr.as_u16_array() };
+    if successor >= count {
+        next[0u16] = 65535;
+        next[1u16] = 65535;
+    } else if packed {
+        next[0u16] = order[successor];
+        next[1u16] = 0;
+    } else {
+        let at = successor * 2;
+        next[0u16] = order[at];
+        next[1u16] = order[at + 1];
     }
     1
 }

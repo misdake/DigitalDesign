@@ -27,14 +27,33 @@ pub fn get(list: &List, index: u16) -> fix32 {
         attitude::get(list.items, index)
     }
 }
-// In-place compaction only copies IDs already accepted into the list.
-pub fn copy_id(list: &List, to: u16, from: u16) {
-    let mut items = list.items;
-    if is_packed(list) {
-        items[to] = items[from];
-    } else {
-        attitude::put(items, to, attitude::get(items, from));
+/// Remove every occurrence of an ID while preserving the other entries' order.
+pub fn retain_except(list: &mut List, id: fix32) {
+    let packed = is_packed(list);
+    let high = id.hi_bits();
+    if packed && high != 0 {
+        return;
     }
+    let low = id.lo_bits();
+    let stride = if packed { 1 } else { 2 };
+    let end = list.count * stride;
+    let mut items = list.items;
+    let mut from = 0u16;
+    let mut to = 0u16;
+    while from < end {
+        let found = items[from] == low && (packed || items[from + 1] == high);
+        if !found {
+            if from != to {
+                items[to] = items[from];
+                if !packed {
+                    items[to + 1] = items[from + 1];
+                }
+            }
+            to += stride;
+        }
+        from += stride;
+    }
+    list.count = if packed { to } else { to >> 1 };
 }
 pub struct Found {
     pub status: u16,

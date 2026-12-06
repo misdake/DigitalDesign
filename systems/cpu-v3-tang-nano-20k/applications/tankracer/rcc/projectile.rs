@@ -96,12 +96,13 @@ pub fn random_word(seed: Array<u16>) -> u16 {
 pub fn basis(out: Array<u16>, pitch: fix32, yaw: fix32, sine: Array<i16>) {
     let x = (pitch.lo_bits() & 65532) >> 2;
     let y = (yaw.lo_bits() & 65532) >> 2;
-    let pitch = trig_lookup::pair(sine, 4096 + x, x);
-    let yaw = trig_lookup::pair(sine, 4096 + y, y);
-    let cx = n(pitch.lo_bits() as i16);
-    let sx = n(pitch.hi_bits() as i16);
-    let cy = n(yaw.lo_bits() as i16);
-    let sy = n(yaw.hi_bits() as i16);
+    let pairs = trig_lookup::quarter_pairs(sine, x, y);
+    let pitch = pairs.x();
+    let yaw = pairs.y();
+    let cx = n(pitch.hi_bits() as i16);
+    let sx = n(pitch.lo_bits() as i16);
+    let cy = n(yaw.hi_bits() as i16);
+    let sy = n(yaw.lo_bits() as i16);
     // Signed table words fit in i16. Pre-scale pitch by 16 so Q16
     // multiplication rounds the products exactly as the original SAR 12.
     let scale = fix32::from_words(16, 0);

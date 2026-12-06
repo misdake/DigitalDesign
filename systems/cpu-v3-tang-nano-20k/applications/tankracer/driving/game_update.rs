@@ -70,6 +70,168 @@ fn peer_basis(
     state.cars[state.slots[0u16]].attitude
 }
 
+struct ParentContact {
+    frame: Array<u16>,
+    owner: u16,
+    parent_data: Array<u16>,
+    catalog_scratch: Array<u16>,
+    components: Array<scenery_contact::Components>,
+    sine: Array<i16>,
+}
+
+// Parent resolution can build a mesh model and nest a fragment hit. Only
+// parent collisions need this scratch; ordinary queries stay in the tick.
+#[inline(never)]
+fn parent_contact(
+    scene: &scene_query::Scene,
+    state: &mut scene_parent::State,
+    scenery: &mut scene_world::World,
+    v: &scenery_contact::Vehicle,
+    selected: u16,
+    input: &ParentContact,
+) -> fix32 {
+    let mut actors = state.actors;
+    let actor = &mut actors[selected];
+    let class = fix32::load_words(actor.properties, 0);
+    let mut status = integer::from_i16(-1);
+    if class >= fix32::zero()
+        && class < fix32::from_words(scene.header[4u16], 0)
+    {
+        let saved = fix32::load_words(state.runtime.slot, 0);
+        fix32::store_words(state.runtime.slot, 0, integer::from_i16(24));
+        let method = scene.method(class.lo_bits(), 24);
+        if method.status == 0 {
+            status = fix32::zero();
+            fix32::store_words(state.runtime.slot, 0, saved);
+        } else if method.status == 2 {
+            status = fix32::zero();
+        } else if method.status == 1 {
+            let row = at(input.parent_data, (8 + selected * 26) as i16);
+            let mut model = scene_meshes::empty_model();
+            if row[2u16] != 65535 {
+                model = mesh_catalog::model(
+                    &state.models,
+                    row[2u16],
+                    input.catalog_scratch,
+                );
+            }
+            let result: Buf<u16, 2> = Buf::new([0; 2]);
+            let nested: Buf<u16, 2> = Buf::new([0; 2]);
+            let call = scene_parent::Hit {
+                method: method.id,
+                auxiliary: scene_fragments::Hit {
+                    row: at(
+                        input.components[0u16].records,
+                        (actor.fragments.id * 8) as i16,
+                    ),
+                    limit: input.components[0u16].work_limit,
+                    powerup: false,
+                    name: row[3u16],
+                    model_status: fix32::zero(),
+                    model: model,
+                    has_terrain: true,
+                    vehicle: v.entity,
+                    velocity: v.velocity,
+                    paired_tail: 0,
+                    has_paired_tail: false,
+                    result: nested.as_array(),
+                },
+                result: result.as_array(),
+                forward: v.forward,
+                minimum_turn: input.components[0u16].minimum_turn,
+                maximum_turn: input.components[0u16].maximum_turn,
+                current: input.owner,
+                mode: fix32::load_words(input.frame, 2),
+                dt: fix32::load_words(input.frame, 0),
+                sine: input.sine,
+            };
+            status = scene_parent::hit(
+                scene,
+                state,
+                &mut scenery.grid,
+                actor,
+                &call,
+            );
+            if status == fix32::zero() {
+                fix32::store_words(state.runtime.slot, 0, saved);
+            }
+        }
+    }
+    status
+}
+
+struct SceneryImpact {
+    frame: Array<u16>,
+    own: u16,
+    sine: Array<i16>,
+}
+
+#[inline(never)]
+fn dispatch_scenery_hit(
+    runtime: &Runtime,
+    scene: &scene_query::Scene,
+    scenery: &mut scene_world::World,
+    v: scenery_contact::Vehicle,
+    hit: &object_query::Hit,
+    step: &SceneryImpact,
+) -> fix32 {
+    let data = step.frame;
+    let own = step.own;
+    let object = hit.object.lo_bits();
+    let mut parent_rows = runtime.parents;
+    let mut player_rows = runtime.players;
+    let mut pickup_rows = runtime.pickups;
+    let state = &mut parent_rows[0u16];
+    let player = &mut player_rows[0u16];
+    let pickups = &mut pickup_rows[0u16];
+    let components = &runtime.components[0u16];
+    let selected = driving_parent_index(object);
+    if scene_creation::component_kind(&player.weapons, object) == 2 {
+        weapon_mines::contact(
+            scene,
+            state,
+            scenery,
+            player,
+            data,
+            object,
+        )
+    } else if pickup_index(pickups, object) != 65535 {
+        let call = PickupContact {
+            vehicle: v,
+            target: object,
+            own: own,
+            inventory: at(player.inventory, (own * 4) as i16),
+            mode: fix32::load_words(data, 2),
+            number: if runtime.player_enabled {
+                fix32::load_words(data, 52)
+            } else {
+                fix32::zero()
+            },
+            camera: runtime.camera,
+        };
+        pickup_contact(scene, state, scenery, components, pickups, &call)
+    } else if selected == 65535 {
+        scenery_contact::method(
+            &v,
+            scene,
+            scenery,
+            components,
+            &mut state.runtime,
+            hit,
+        )
+    } else {
+        let contact = ParentContact {
+            frame: data,
+            owner: own,
+            parent_data: runtime.parent_data,
+            catalog_scratch: runtime.catalog_scratch,
+            components: runtime.components,
+            sine: step.sine,
+        };
+        parent_contact(scene, state, scenery, &v, selected, &contact)
+    }
+}
+
 pub fn tick(
     runtime: &mut Runtime,
     c: &driving::Config,
@@ -79,18 +241,24 @@ pub fn tick(
     peers: &mut tank_response::World,
 ) {
     let record = frame.input;
-    let state = &mut runtime.parents[0u16];
-    let player = &mut runtime.players[0u16];
-    let pickups = &mut runtime.pickups[0u16];
-    let complete = &mut runtime.vehicles[0u16];
-    let impacts = &mut runtime.impacts[0u16];
-    let effects = &mut runtime.effects[0u16];
-    let surface = &mut runtime.surface[0u16];
+    let mut parent_rows = runtime.parents;
+    let state = &mut parent_rows[0u16];
+    let mut player_rows = runtime.players;
+    let player = &mut player_rows[0u16];
+    let mut pickup_rows = runtime.pickups;
+    let pickups = &mut pickup_rows[0u16];
+    let mut vehicle_rows = runtime.vehicles;
+    let complete = &mut vehicle_rows[0u16];
+    let mut impact_rows = runtime.impacts;
+    let impacts = &mut impact_rows[0u16];
+    let mut effect_rows = runtime.effects;
+    let effects = &mut effect_rows[0u16];
+    let mut surface_rows = runtime.surface;
+    let surface = &mut surface_rows[0u16];
     let prefix_shared = &runtime.prefix_shared[0u16];
     let components = &runtime.components[0u16];
     let mut actors = state.cars;
     let mut parent_actors = state.actors;
-    let parent_data = runtime.parent_data;
     let mut deform = runtime.deform;
     let aux = player.auxiliary;
     let mut geo = peers.geometry;
@@ -244,8 +412,8 @@ pub fn tick(
                 }
             }
             if DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
-                recorded_race::load_profile(c.spring, own);
                 let mut driver = finish_driver::opponent(player, state.slots[0u16], own, record);
+                driver.tank_profile = c.spring;
                 driver.rank = finish_driver::update_rank(state, player, own);
                 let status = finish_driver::before_driver(
                     scene, state, scenery, player, complete, &driver,
@@ -261,11 +429,12 @@ pub fn tick(
                     }
                     // The rail tick uses the original dt and the live racer
                     // start flag. It never consumes Tank controls or physics tuning.
-                    let mut driver = finish_driver::opponent(player, state.slots[0u16], own, data);
-                    driver.snapshot_rail_activity(player, actors[own].owner);
+                    let driver = finish_driver::opponent(player, state.slots[0u16], own, data);
+                    let active = fix32::load_words(player.fields, actors[own].owner * 30 + 26)
+                        != fix32::zero();
                     fix32::store_words(state.runtime.slot, 0, integer::from_i16(12));
                     let status =
-                        finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
+                        finish_driver::after_rail_driver(state, scenery, player, &driver, active);
                     if status != fix32::zero() {
                         unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
                         halt(0x7fb2);
@@ -523,111 +692,8 @@ pub fn tick(
                     let mut hit = object_query::hit_zero();
                     let mut status = scenery_contact::query(&v, scenery, components, &mut hit);
                     if status == integer::from_i16(1) {
-                        let selected = driving_parent_index(hit.object.lo_bits());
-                        if scene_creation::component_kind(&player.weapons, hit.object.lo_bits())
-                            == 2
-                        {
-                            status = weapon_mines::contact(
-                                scene,
-                                state,
-                                scenery,
-                                player,
-                                data,
-                                hit.object.lo_bits(),
-                            );
-                        } else if pickup_index(pickups, hit.object.lo_bits()) != 65535 {
-                            let call = PickupContact {
-                                vehicle: v,
-                                target: hit.object.lo_bits(),
-                                own: own,
-                                inventory: at(player.inventory, (own * 4) as i16),
-                                mode: fix32::load_words(data, 2),
-                                number: if runtime.player_enabled {
-                                    fix32::load_words(data, 52)
-                                } else {
-                                    fix32::zero()
-                                },
-                                camera: runtime.camera,
-                            };
-                            status =
-                                pickup_contact(scene, state, scenery, components, pickups, &call);
-                        } else if selected == 65535 {
-                            status = scenery_contact::method(
-                                &v,
-                                scene,
-                                scenery,
-                                components,
-                                &mut state.runtime,
-                                &hit,
-                            );
-                        } else {
-                            let actor = &mut parent_actors[selected];
-                            let class = fix32::load_words(actor.properties, 0);
-                            status = integer::from_i16(-1);
-                            if class >= fix32::zero()
-                                && class < fix32::from_words(scene.header[4u16], 0)
-                            {
-                                let saved = fix32::load_words(state.runtime.slot, 0);
-                                fix32::store_words(state.runtime.slot, 0, integer::from_i16(24));
-                                let method = scene.method(class.lo_bits(), 24);
-                                if method.status == 0 {
-                                    status = fix32::zero();
-                                    fix32::store_words(state.runtime.slot, 0, saved);
-                                } else if method.status == 2 {
-                                    status = fix32::zero();
-                                } else if method.status == 1 {
-                                    let row = at(parent_data, (8 + selected * 26) as i16);
-                                    let mut model = scene_meshes::empty_model();
-                                    if row[2u16] != 65535 {
-                                        model = mesh_catalog::model(
-                                            &state.models,
-                                            row[2u16],
-                                            runtime.catalog_scratch,
-                                        );
-                                    }
-                                    let result: Buf<u16, 2> = Buf::new([0; 2]);
-                                    let nested: Buf<u16, 2> = Buf::new([0; 2]);
-                                    let call = scene_parent::Hit {
-                                        method: method.id,
-                                        auxiliary: scene_fragments::Hit {
-                                            row: at(
-                                                components.records,
-                                                (actor.fragments.id * 8) as i16,
-                                            ),
-                                            limit: components.work_limit,
-                                            powerup: false,
-                                            name: row[3u16],
-                                            model_status: fix32::zero(),
-                                            model: model,
-                                            has_terrain: true,
-                                            vehicle: v.entity,
-                                            velocity: v.velocity,
-                                            paired_tail: 0,
-                                            has_paired_tail: false,
-                                            result: nested.as_array(),
-                                        },
-                                        result: result.as_array(),
-                                        forward: v.forward,
-                                        minimum_turn: components.minimum_turn,
-                                        maximum_turn: components.maximum_turn,
-                                        current: own,
-                                        mode: fix32::load_words(data, 2),
-                                        dt: fix32::load_words(data, 0),
-                                        sine: c.sine,
-                                    };
-                                    status = scene_parent::hit(
-                                        scene,
-                                        state,
-                                        &mut scenery.grid,
-                                        actor,
-                                        &call,
-                                    );
-                                    if status == fix32::zero() {
-                                        fix32::store_words(state.runtime.slot, 0, saved);
-                                    }
-                                }
-                            }
-                        }
+                        let step = SceneryImpact { frame: data, own, sine: c.sine };
+                        status = dispatch_scenery_hit(runtime, scene, scenery, v, &hit, &step);
                     }
                     if status != fix32::zero() {
                         halt(0x7f14);

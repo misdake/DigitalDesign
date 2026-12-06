@@ -15,7 +15,7 @@ fn main(){
  let controls=unsafe{Ptr::from_addr(0x0100).as_u16_array()};
  let mut lines=effect_pool::Pool{page:65535,lines:at(input,6776),count:g(input,3387),overflow:effect_pool::line_zero(),exhausted:at(input,8392)};
  let overflow=unsafe{view_of(&mut lines.overflow).as_ptr().as_u16_array()};copy(overflow,at(input,8376),16);
- let mut pool=quad_pool::Pool{records:at(input,1632),exhausted:at(input,6740),count:g(input,3386)};
+ let mut pool=quad_pool::Pool::new(at(input,1632), at(input,6740), g(input,3386));
  let state=pickup_light::State{banks:input};
  let tuning:Buf<u16,36>=Buf::new([0;36]);copy(tuning.as_array(),at(input,8436),6);
  let mut i=0u16;let mut rates=tuning.as_array();while i<30{rates[6+i]=g(input,4221+i).lo_bits();i+=1;}

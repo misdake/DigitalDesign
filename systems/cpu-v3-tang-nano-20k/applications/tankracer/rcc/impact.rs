@@ -114,8 +114,9 @@ fn offset(v: &Vehicle, c: &Context, out: Array<u16>) {
 fn angles(yaw: fix32, pitch: fix32, sine: Array<i16>) -> vec4 {
     let y = (yaw.lo_bits() & 65532) >> 2;
     let a = (pitch.lo_bits() & 65532) >> 2;
-    let horizontal = trig_lookup::pair(sine, y, y + 4096);
-    let vertical = trig_lookup::pair(sine, a, a + 4096);
+    let pairs = trig_lookup::quarter_pairs(sine, y, a);
+    let horizontal = pairs.x();
+    let vertical = pairs.y();
     vec4::new(
         n(horizontal.lo_bits() as i16),
         n(horizontal.hi_bits() as i16),
@@ -246,6 +247,35 @@ pub fn emit(
     effect_pool::restore(saved);
     status
 }
+
+// With floor(65536 / divisor), the high product underestimates the
+// unsigned quotient by at most one. A single correction gives the remainder.
+#[inline]
+fn emission_remainder(value: u16, divisor: u16, reciprocal: u16) -> u16 {
+    let remainder = value - mul16(value, reciprocal) * divisor;
+    if remainder >= divisor { remainder - divisor } else { remainder }
+}
+
+fn release_batch(pool: &mut effect_pool::Pool, batch: &mut Batch, clear: bool) -> bool {
+    let storage: Buf<u16, 20> = Buf::new([0; 20]);
+    let handles = storage.as_array();
+    let mut i = 0u16;
+    while i < 10 {
+        fix32::store_words(handles, i * 2, batch.particles[i].line);
+        i += 1;
+    }
+    let done = unsafe { effect_pool::release_many(pool, handles, 10) };
+    if clear {
+        i = 0;
+        let marker = effect_pool::released();
+        while i < done {
+            batch.particles[i].line = marker;
+            i += 1;
+        }
+    }
+    done == 10
+}
+
 fn emit_selected(
     state: &mut State,
     v: &mut Vehicle,
@@ -265,17 +295,12 @@ fn emit_selected(
     let prepared = state.visuals.addr() != 0;
     let batch = &mut state.batches[state.next.lo_bits()];
     let mut i = 0u16;
-    if batch.active {
-        while i < 10 {
-            let handle = batch.particles[i].line;
-            if handle != effect_pool::released() && effect_pool::release(&mut c.pool, handle) != 0 {
-                return 3;
-            }
-            i += 1;
-        }
+    if batch.active && !release_batch(&mut c.pool, batch, false) {
+        return 3;
     }
     let mut angle = n(0);
     let mut spread = 65520u16;
+    let mut spread_reciprocal = 1u16;
     if kind != n(0) {
         let mut first = 2u16;
         if kind == n(1) || kind == n(3) || kind == n(5) {
@@ -298,8 +323,10 @@ fn emit_selected(
             p(v.cooldown, 0, n(0));
         }
         spread = 5460;
+        spread_reciprocal = 12;
         if kind == n(5) || kind == n(6) {
             spread = 9100;
+            spread_reciprocal = 7;
         }
     }
     let displacement: Buf<u16, 6> = Buf::new([0; 6]);
@@ -321,29 +348,29 @@ fn emit_selected(
     let mut spin = 0u16;
     let mut full_batch = true;
     let mut first_line = 0u16;
+    let mut seed = g(c.seed, 0);
     i = 0;
     while i < 10 {
-        p(c.seed, 0, random::next(g(c.seed, 0)));
-        let r0 = integer::sar(g(c.seed, 0), 4).lo_bits();
-        p(c.seed, 0, random::next(g(c.seed, 0)));
-        let r1 = integer::sar(g(c.seed, 0), 4).lo_bits();
+        seed = random::next(seed);
+        let r0 = (seed.lo_bits() >> 4) | (seed.hi_bits() << 12);
+        seed = random::next(seed);
+        let r1 = (seed.lo_bits() >> 4) | (seed.hi_bits() << 12);
         if prepared && i == 0 {
             template = (r0 & 3) * 4;
-            spin = (g(c.seed, 0).hi_bits() & 240) << 8;
+            spin = (seed.hi_bits() & 240) << 8;
         }
-        let speed = integer::shl(fix32::from_words(r0 % 55 + 10, 0), 8);
-        let pitch = fix32::from_words(r0 % spread, 0) - fix32::from_words(spread >> 1, 0);
-        let yaw = fix32::from_words(r1 % spread, 0) + angle - fix32::from_words(spread >> 1, 0);
+        let speed = fix32::from_words((emission_remainder(r0, 55, 1191) + 10) << 8, 0);
+        let pitch = fix32::from_words(emission_remainder(r0, spread, spread_reciprocal), 0)
+            - fix32::from_words(spread >> 1, 0);
+        let yaw = fix32::from_words(emission_remainder(r1, spread, spread_reciprocal), 0)
+            + angle - fix32::from_words(spread >> 1, 0);
         let particle = &mut batch.particles[i];
         particle.distance[0u16] = 1000;
         particle.distance[1u16] = 1800;
-        p(particle.speed.as_array(), 0, speed);
-        p(particle.speed.as_array(), 1, speed);
-        p(particle.pitch.as_array(), 0, pitch);
-        p(particle.pitch.as_array(), 1, pitch);
-        p(particle.yaw.as_array(), 0, yaw);
-        p(particle.yaw.as_array(), 1, yaw);
-        let green = (r0 % 126 - 126) & 255;
+        vec2::store_words(particle.speed.as_array(), 0, vec2::new(speed, speed));
+        vec2::store_words(particle.pitch.as_array(), 0, vec2::new(pitch, pitch));
+        vec2::store_words(particle.yaw.as_array(), 0, vec2::new(yaw, yaw));
+        let green = (emission_remainder(r0, 126, 520) - 126) & 255;
         particle.colors[0u16] = 0;
         particle.colors[1u16] = 0;
         particle.colors[2u16] = 255 | (green << 8);
@@ -366,6 +393,8 @@ fn emit_selected(
         }
         i += 1;
     }
+    // The emitter owns this RNG stream through the whole batch.
+    p(c.seed, 0, seed);
     batch.owner = v.entity;
     batch.active = true;
     batch.corner = corner;
@@ -479,16 +508,8 @@ fn tick_selected(state: &mut State, v: &mut Vehicle, dt: fix32, c: &mut Context)
             }
             batch.age = batch.age + dt;
             if batch.age > n(60) {
-                i = 0;
-                while i < 10 {
-                    let particle = &mut batch.particles[i];
-                    if particle.line != effect_pool::released() {
-                        if effect_pool::release(&mut c.pool, particle.line) != 0 {
-                            return 3;
-                        }
-                        particle.line = effect_pool::released();
-                    }
-                    i += 1;
+                if !release_batch(&mut c.pool, batch, true) {
+                    return 3;
                 }
                 batch.active = false;
                 batch.age = n(0);

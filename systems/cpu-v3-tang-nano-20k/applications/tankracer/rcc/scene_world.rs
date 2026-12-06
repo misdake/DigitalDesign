@@ -107,6 +107,42 @@ pub fn load_collider_position(world: &World, index: u16, out: Array<u16>) -> boo
     }
     transfer(world, index, out, 2, 6, false)
 }
+// Position-only ticks publish their basis after the actor has finished.
+pub fn update_collider_basis(world: &World, index: u16) -> bool {
+    if index >= world.count {
+        return false;
+    }
+    let mut row = world.colliders;
+    let mut offset = index * 60;
+    let mut saved = 0u16;
+    let dynamic = index >= world.fixed_count;
+    if dynamic {
+        let local = index - world.fixed_count;
+        if local >= world.dynamic_capacity || local >= DYNAMIC_ROWS {
+            return false;
+        }
+        saved = read_dseg_page(3);
+        if saved != world.dynamic_page {
+            unsafe { write_dseg_page(3, world.dynamic_page) };
+        }
+        row = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+        offset = local * 76;
+    }
+    let raw = unsafe { row.as_ptr().add(offset as i16).as_u16_array() };
+    let basis = unsafe { raw.as_ptr().add(8).as_u16_array() };
+    let external = unsafe { raw.as_ptr().add(26).as_u16_array() };
+    if attitude::get(raw, 29) == fix32::zero() {
+        copy_words(external, basis, 18);
+    } else {
+        copy_words(basis, external, 18);
+    }
+    attitude::put(raw, 29, fix32::from_words(1, 0));
+    if dynamic && saved != world.dynamic_page {
+        unsafe { write_dseg_page(3, saved) };
+    }
+    true
+}
+
 // Snapshot XYZ and the low radius word before switching to the spatial grid.
 pub fn load_collider_placement(world: &World, index: u16, mut out: Array<u16>) -> bool {
     if index >= world.count {

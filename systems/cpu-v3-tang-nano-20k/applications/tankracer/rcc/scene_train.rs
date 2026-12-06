@@ -90,54 +90,90 @@ pub fn dispatch(
                 return n(-1);
             }
             let record = &tick.records[index];
-            let collider: Buf<u16, 60> = Buf::new([0; 60]);
-            let raw = collider.as_array();
-            if !scene_world::load_collider(world, object.lo_bits(), raw) {
+            let id = object.lo_bits();
+            if id >= world.count {
                 return n(-1);
             }
-            let mut basis = at(raw, 8);
-            if g(raw, 29) != n(0) {
-                let external = at(raw, 26);
-                let mut i = 0u16;
-                while i < 18 {
-                    basis[i] = external[i];
-                    i += 1;
-                }
-            }
-            let status = train::tick(
-                &train::State {
-                    travel: record.travel,
-                    path: at(record.motion, 4),
-                    position: at(raw, 2),
-                    basis,
-                    speed: g(record.motion, 0),
-                    range: g(record.motion, 1),
-                    sound: record.sound,
-                    seed: runtime.seed,
-                    sine: tick.sine,
-                },
-                &train::Frame {
-                    player: tick.player.position,
-                    entity,
-                    number: tick.number,
-                    dt: tick.dt,
-                },
-            );
+            let status = if id < world.fixed_count {
+                advance(tick, record, runtime.seed, at(world.colliders, id * 60))
+            } else {
+                advance_dynamic(tick, record, runtime.seed, world, id)
+            };
             if status != n(0) {
                 return status;
-            }
-            let mut external = at(raw, 26);
-            let mut i = 0u16;
-            while i < 18 {
-                external[i] = basis[i];
-                i += 1;
-            }
-            attitude::put(raw, 29, n(1));
-            if !scene_world::store_collider(world, object.lo_bits(), raw) {
-                return n(-1);
             }
         }
     }
     attitude::put(runtime.slot, 0, saved);
+    n(0)
+}
+
+#[inline(never)]
+fn advance_dynamic(
+    tick: &Tick,
+    record: &Record,
+    seed: Array<u16>,
+    world: &mut scene_world::World,
+    object: u16,
+) -> fix32 {
+    let collider: Buf<u16, 60> = Buf::new([0; 60]);
+    let raw = collider.as_array();
+    if !scene_world::load_collider(world, object, raw) {
+        return n(-1);
+    }
+    let status = advance(tick, record, seed, raw);
+    if status != n(0) {
+        return status;
+    }
+    if !scene_world::store_collider(world, object, raw) {
+        return n(-1);
+    }
+    n(0)
+}
+
+fn advance(tick: &Tick, record: &Record, seed: Array<u16>, raw: Array<u16>) -> fix32 {
+    // Train motion can fail after changing its local pose. Keep only the
+    // mutable transform private until it succeeds.
+    let pose: Buf<u16, 24> = Buf::new([0; 24]);
+    let position = pose.as_array();
+    let basis = at(position, 6);
+    let source = if g(raw, 29) != n(0) { 26 } else { 8 };
+    vec3::store_words(position, 0, vec3::load_words(raw, 2));
+    vec4::store_words(basis, 0, vec4::load_words(raw, source));
+    vec4::store_words(basis, 8, vec4::load_words(raw, source + 8));
+    fix32::store_words(basis, 16, fix32::load_words(raw, source + 16));
+    let status = train::tick(
+        &train::State {
+            travel: record.travel,
+            path: at(record.motion, 4),
+            position,
+            basis,
+            speed: g(record.motion, 0),
+            range: g(record.motion, 1),
+            sound: record.sound,
+            seed,
+            sine: tick.sine,
+        },
+        &train::Frame {
+            player: tick.player.position,
+            entity: tick.call.entity,
+            number: tick.number,
+            dt: tick.dt,
+        },
+    );
+    if status != n(0) {
+        return status;
+    }
+    vec3::store_words(raw, 2, vec3::load_words(position, 0));
+    let first = vec4::load_words(basis, 0);
+    let second = vec4::load_words(basis, 8);
+    let tail = fix32::load_words(basis, 16);
+    vec4::store_words(raw, 8, first);
+    vec4::store_words(raw, 16, second);
+    fix32::store_words(raw, 24, tail);
+    vec4::store_words(raw, 26, first);
+    vec4::store_words(raw, 34, second);
+    fix32::store_words(raw, 42, tail);
+    attitude::put(raw, 29, n(1));
     n(0)
 }

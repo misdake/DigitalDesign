@@ -41,9 +41,6 @@ fn g(values: Array<u16>, index: u16) -> fix32 {
 fn p(values: Array<u16>, index: u16, value: fix32) {
     attitude::put(values, index, value);
 }
-fn at(values: Array<u16>, word: u16) -> Array<u16> {
-    unsafe { values.as_ptr().add(word as i16).as_u16_array() }
-}
 fn touch(mut version: Array<u16>) {
     let mut i = 0u16;
     while i < 4 {
@@ -108,24 +105,14 @@ pub fn dispatch(
                 return n(-1);
             }
             let record = &tick.records[index];
-            let collider: Buf<u16, 60> = Buf::new([0; 60]);
-            let raw = collider.as_array();
-            if !scene_world::load_collider(world, object.lo_bits(), raw) {
+            let origin: Buf<u16, 6> = Buf::new([0; 6]);
+            if !scene_world::load_collider_position(world, object.lo_bits(), origin.as_array()) {
                 return n(-1);
-            }
-            let mut basis = at(raw, 8);
-            if g(raw, 29) != n(0) {
-                let external = at(raw, 26);
-                let mut i = 0u16;
-                while i < 18 {
-                    basis[i] = external[i];
-                    i += 1;
-                }
             }
             let status = flock::tick(
                 &record.state,
                 &flock::Frame {
-                    origin: at(raw, 2),
+                    origin: origin.as_array(),
                     player: tick.player,
                     entity,
                     number: tick.number,
@@ -170,14 +157,7 @@ pub fn dispatch(
                     i += 1;
                 }
             }
-            let mut external = at(raw, 26);
-            let mut i = 0u16;
-            while i < 18 {
-                external[i] = basis[i];
-                i += 1;
-            }
-            p(raw, 29, n(1));
-            if !scene_world::store_collider(world, object.lo_bits(), raw) {
+            if !scene_world::update_collider_basis(world, object.lo_bits()) {
                 return n(-1);
             }
             if status == n(1) {

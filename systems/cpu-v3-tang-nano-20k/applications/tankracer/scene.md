@@ -734,7 +734,8 @@ an endpoint is crossed. Matrix rotation uses the original sine table.
 `scene_train::dispatch` runs method 109 through the actual class table on these
 path records. It reads the primary player's current body position and requires
 the original vehicle and simulation context. The pose starts with the live
-external basis when present. A successful update publishes both collider pose
+external basis when present. Fixed collider rows stage only the position and
+effective basis before publication. A successful update publishes both collider pose
 and external basis, including a gated or waiting tick. A normalization failure
 retains changed endpoints, velocity and RNG but leaves the collider pose intact;
 the scene slot remains at the failed method. Successful calls restore it.
@@ -788,8 +789,9 @@ The alpha byte is sign-extended into the sprite flags. Activation precedes
 ordinary-list removal and special-list append. Later failures retain their
 committed fields and nested dispatch slot.
 
-Launch output and a compact immutable style prototype remain on the caller's
-stack while the factory borrows component banks. Persistent timers and shared
+The timer check precedes launch preparation. On emission, the launch output
+and immutable style prototype stay on the stack while the factory borrows
+component banks. Persistent timers and shared
 flight state retain their original owners. The factory initializes the complete
 Debris payload and uses the existing 25-projectile bank layout; it does not call
 the player launch or random sprite initializer. DSEG mappings are restored at
@@ -853,6 +855,11 @@ removal and the actual Stop interface. Flight or mesh errors retain earlier bird
 model and resource changes while withholding collider publication. Stop failures
 retain the published pose and current inner slot. Base lifecycle calls reuse the
 shared dispatcher; extra-map flight phases retain their feature boundary.
+
+Flock and Smoker ticks read only the collider's six position words. On successful
+publication, the scene world synchronizes the authored and external basis in the
+resident collider row and sets the external-basis flag. The existing flag selects
+which basis to copy. Dynamic rows borrow their bank only for each access.
 
 `scene-flock` compares all three flocks, every model/render vertex and revision,
 RNG, collider, ordered membership and scheduler after actual reference calls.

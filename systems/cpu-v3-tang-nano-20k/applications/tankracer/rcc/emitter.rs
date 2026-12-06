@@ -38,6 +38,15 @@ pub fn initialize_timer(data: Array<u16>, seed: Array<u16>) {
 // RGB3, alpha, glow3, asteroid, optional mesh flag/ID, optional material flag/ID.
 // Output: position3, basis9, velocity3, flags. It is private unless true returns.
 pub fn tick(data: Array<u16>, frame: &Frame, out: Array<u16>) -> bool {
+    if !advance_timer(data, frame) {
+        return false;
+    }
+    launch(data, frame, out);
+    true
+}
+
+// Advances the ordinary timer or reports that this tick must emit.
+pub fn advance_timer(data: Array<u16>, frame: &Frame) -> bool {
     let trigger = g(data, 7);
     let mut active = false;
     if trigger == n(0) {
@@ -72,6 +81,11 @@ pub fn tick(data: Array<u16>, frame: &Frame, out: Array<u16>) -> bool {
         p(data, 0, g(data, 0) - frame.dt);
         return false;
     }
+    true
+}
+
+// The caller has consumed this tick's timer test.
+pub fn launch(data: Array<u16>, frame: &Frame, out: Array<u16>) {
     let wait = projectile::random_word(frame.seed) & 2047;
     p(data, 0, g(data, 12) + fix32::from_words(wait, 0));
     let mut basis = at(out, 6);
@@ -103,5 +117,4 @@ pub fn tick(data: Array<u16>, frame: &Frame, out: Array<u16>) -> bool {
         flags = n(16);
     }
     p(out, 15, flags);
-    true
 }

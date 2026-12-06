@@ -500,8 +500,12 @@ pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
         } else {
             state.poses.body_position
         };
-        vehicle_pose::copy_basis(part, state.poses.body_basis);
-        vehicle_pose::translate(at(part, 18), part, at(pose, 6 + i * 6), origin);
+        vehicle_pose::copy_translated_basis(
+            part,
+            state.poses.body_basis,
+            at(pose, 6 + i * 6),
+            origin,
+        );
         i += 1;
     }
     vehicle_pose::translate(

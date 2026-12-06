@@ -37,6 +37,9 @@ Configuration slot layouts are documented beside the owning kernels in
 [`rcc/suspension.rs`](/systems/cpu-v3-tang-nano-20k/applications/tankracer/rcc/suspension.rs) and [`rcc/drive.rs`](/systems/cpu-v3-tang-nano-20k/applications/tankracer/rcc/drive.rs).
 [`rcc/integer.rs`](/systems/cpu-v3-tang-nano-20k/applications/tankracer/rcc/integer.rs) defines wrapped multiplication, masked shifts,
 arithmetic shifts and the legacy sign/magnitude truncation, including INT_MIN.
+Left shifts below 16 bits use the low 32 bits of an integer product with a
+power-of-two multiplier. Larger masked counts fill only the high word.
+Attitude rotation applies that truncation to all three lanes with a vector sign mask.
 The guarded FPU polar iteration retains the exact wide fallback and success-only
 matrix publication; its arithmetic policy is independent of table storage.
 

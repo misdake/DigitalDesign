@@ -110,6 +110,13 @@ fn terrain_queries_preserve_order_errors_and_mapping() {
     p[1024..1324].copy_from_slice(&original);
     p[1026] = 1;
     p[1024 + 192] = 32768;
+    let word_index = &mut p[1536..1903];
+    word_index[..300].copy_from_slice(&original);
+    word_index[3..9].copy_from_slice(&[367, 0xf801, 65535, 0xf001, 65535, 0x0e0e]);
+    word_index[13] = 300;
+    word_index[300..364].fill(364);
+    word_index[317] = 365;
+    word_index[364..367].copy_from_slice(&[0, 1, 32]);
     for _ in 0..2_000_000 {
         if let StepOutcome::Halted { signal } = cpu.step().unwrap() {
             assert_eq!(
@@ -349,6 +356,20 @@ fn main(){
  unsafe{write_dseg_page(3,137);}
  assert!(world.query(n(8),n(8),&mut hit)==1 && hit.height==n(4792));
  let height=world.height(x,n(8));assert!(height.height==n(4792) && read_dseg_page(3)==137 && world.seed==seed);
+ checkpoint[0u16]=13;
+ let word_index=AssetBytes{first_sector:16408,sector_count:232,byte_len_lo:29696,byte_len_hi:0};
+ let mut terrain=Terrain::begin(word_index);
+ let origin_x=n(-2047);
+ let origin_z=n(-4095);
+ assert!(terrain.cell_scaled(origin_x,origin_z)==0);
+ assert!(terrain.cell_scaled(origin_x-n(1),origin_z)==65535);
+ assert!(terrain.cell_scaled(origin_x+fix32::from_words(65535,1),
+                             origin_z+fix32::from_words(65535,1))==63);
+ assert!(terrain.cell_scaled(origin_x,origin_z+fix32::from_words(0,2))==65535);
+ assert!(terrain.query(n(8),n(8),&mut hit)==1 && hit.height==n(4792));
+ assert!(terrain.query(n(0),n(8),&mut hit)==0);
+ terrain.finish();
+ assert!(read_dseg_page(3)==137);
  halt(0x600d);
 }
 "#;

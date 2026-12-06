@@ -51,10 +51,12 @@ Flying, Trails, Retire, Expired or Impact. An impact carries the original origin
 optional ground mark and both local and world vehicle contact records.
 
 The vehicle table is borrowed for the duration of a call. Sweep and target
-selection visit racer slots in order. Sweeps account for target motion, preserve
-inside-start backtracking and require an incoming surface direction. Shared glow
-state changes once per source frame where required. Trail noise uses its own
-fixed sequence; it does not consume gameplay RNG.
+selection visit racer slots in order. The sweep checks the live position and
+profile radius before assembling the collider and borrowing the effects page.
+The collider query accounts for target motion, preserves inside-start
+backtracking and requires an incoming surface direction. Shared glow state
+changes once per source frame where required. Trail noise uses its own fixed
+sequence and leaves gameplay RNG untouched.
 
 `projectile_ricochet` retains shield deflection, the roll-zero peer-redirection
 branch and the concussion ownership exception. RNG consumption, signed distance
@@ -140,6 +142,14 @@ handles allocated earlier in that attempt, retaining the source's slot metadata.
 The existing pool implements handles -1 and 160 and the last-record aliases.
 Ring initialization and ticking keep their distinct RNG sequences. Expiration
 releases before consuming more random values.
+
+The live combined renderer projects a band from its owner state and the
+current camera. For twelve ordinary free quad slots, construction stores
+the original packed Y occupancy word and the eight appearance words.
+It retains the same ascending handles, counts, and active bound. The
+ordinary geometry path handles exhaustion, the split final slot, or a
+projected Y equal to the free marker.
+
 
 `project` writes up to 48 derived raw quads to caller scratch, with additive style
 and source UVs. It retains Q12 truncation before the camera transform. Projection

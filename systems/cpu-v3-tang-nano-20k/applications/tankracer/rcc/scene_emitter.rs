@@ -243,76 +243,130 @@ pub fn dispatch(
                 return n(-1);
             }
             let data = tick.records[index].data;
-            let collider: Buf<u16, 60> = Buf::new([0; 60]);
-            let mut raw = collider.as_array();
-            let object = object.lo_bits();
-            if object >= world.count {
+            let id = object.lo_bits();
+            if id >= world.count {
                 return n(-1);
             }
-            if object < world.fixed_count {
-                // Trigger and launch read the fixed collider before any
-                // factory runs. The fixed bank stays mapped through them.
-                raw = at(world.colliders, object * 60);
-            } else if !scene_world::load_collider(world, object, raw) {
-                return n(-1);
-            }
-            let mut basis = at(raw, 8);
-            if g(raw, 29) != n(0) {
-                basis = at(raw, 26);
-            }
-            let launch: Buf<u16, 32> = Buf::new([0; 32]);
-            if emitter::tick(
-                data,
-                &emitter::Frame {
-                    camera: tick.camera,
-                    player: tick.player,
-                    player_present: tick.player_present,
-                    position: at(raw, 2),
-                    basis,
-                    dt: tick.dt,
-                    seed: runtime.seed,
-                    sine: tick.sine,
-                },
-                launch.as_array(),
-            ) {
-                if !tick.resources_present {
-                    return n(-5);
+            let tick = unsafe { addr_of(&*tick).as_array::<Tick>() };
+            let status = if id < world.fixed_count {
+                advance(scene, store, runtime, world, weapons, &Advance {
+                    tick,
+                    data,
+                    collider: at(world.colliders, id * 60),
+                })
+            } else {
+                let collider: Buf<u16, 60> = Buf::new([0; 60]);
+                let raw = collider.as_array();
+                if !scene_world::load_collider(world, id, raw) {
+                    return n(-1);
                 }
-                let mut material = tick.material;
-                if g(data, 23) != n(0) {
-                    material = g(data, 24);
-                }
-                let alpha = g(data, 16).lo_bits() & 255;
-                let mut flags = fix32::from_words(alpha, 0);
-                if alpha >= 128 {
-                    flags = flags - n(256);
-                }
-                // Publish a compact immutable prototype before factories borrow DSEG3.
-                let mut emission = Emission {
-                    emitter: entity,
-                    mesh_present: g(data, 21) != n(0),
-                    mesh: g(data, 22),
-                    size: g(data, 2),
-                    flags,
-                    glow: Buf::new([0; 6]),
-                    color: Buf::new([0; 3]),
-                    launch: launch.as_array(),
-                    material,
-                    class: tick.class,
-                };
-                let mut i = 0u16;
-                while i < 3 {
-                    p(emission.glow.as_array(), i, g(data, 17 + i));
-                    emission.color[i] = g(data, 13 + i).lo_bits();
-                    i += 1;
-                }
-                let emitted = spawn(scene, store, runtime, world, weapons, &emission);
-                if emitted < n(0) {
-                    return emitted;
-                }
+                advance(scene, store, runtime, world, weapons, &Advance { tick, data, collider: raw })
+            };
+            if status != n(0) {
+                return status;
             }
         }
     }
     p(runtime.slot, 0, saved);
+    n(0)
+}
+
+struct Advance {
+    tick: Array<Tick>,
+    data: Array<u16>,
+    collider: Array<u16>,
+}
+
+fn advance(
+    scene: &scene_query::Scene,
+    store: &mut scene_lifecycle::Store,
+    runtime: &mut scene_world::Runtime,
+    world: &mut scene_world::World,
+    weapons: &mut scene_creation::Weapons,
+    request: &Advance,
+) -> fix32 {
+    let tick = &request.tick[0u16];
+    let data = request.data;
+    let raw = request.collider;
+    let mut basis = at(raw, 8);
+    if g(raw, 29) != n(0) {
+        basis = at(raw, 26);
+    }
+    let frame = emitter::Frame {
+        camera: tick.camera,
+        player: tick.player,
+        player_present: tick.player_present,
+        position: at(raw, 2),
+        basis,
+        dt: tick.dt,
+        seed: runtime.seed,
+        sine: tick.sine,
+    };
+    if !emitter::advance_timer(data, &frame) {
+        return n(0);
+    }
+    emit(scene, store, runtime, world, weapons, &Launch {
+        tick: request.tick,
+        data,
+        frame: unsafe { addr_of(&frame).as_array::<emitter::Frame>() },
+    })
+}
+
+struct Launch {
+    tick: Array<Tick>,
+    data: Array<u16>,
+    frame: Array<emitter::Frame>,
+}
+
+#[inline(never)]
+fn emit(
+    scene: &scene_query::Scene,
+    store: &mut scene_lifecycle::Store,
+    runtime: &mut scene_world::Runtime,
+    world: &mut scene_world::World,
+    weapons: &mut scene_creation::Weapons,
+    request: &Launch,
+) -> fix32 {
+    let tick = &request.tick[0u16];
+    let data = request.data;
+    let frame = &request.frame[0u16];
+    let entity = tick.call.entity;
+    let launch: Buf<u16, 32> = Buf::new([0; 32]);
+    emitter::launch(data, frame, launch.as_array());
+    if !tick.resources_present {
+        return n(-5);
+    }
+    let mut material = tick.material;
+    if g(data, 23) != n(0) {
+        material = g(data, 24);
+    }
+    let alpha = g(data, 16).lo_bits() & 255;
+    let mut flags = fix32::from_words(alpha, 0);
+    if alpha >= 128 {
+        flags = flags - n(256);
+    }
+    // Publish a compact immutable prototype before factories borrow DSEG3.
+    let mut emission = Emission {
+        emitter: entity,
+        mesh_present: g(data, 21) != n(0),
+        mesh: g(data, 22),
+        size: g(data, 2),
+        flags,
+        glow: Buf::new([0; 6]),
+        color: Buf::new([0; 3]),
+        launch: launch.as_array(),
+        material,
+        class: tick.class,
+    };
+    let mut i = 0u16;
+    while i < 3 {
+        p(emission.glow.as_array(), i, g(data, 17 + i));
+        emission.color[i] = g(data, 13 + i).lo_bits();
+        i += 1;
+    }
+    let emitted = spawn(scene, store, runtime, world, weapons, &emission);
+    if emitted < n(0) {
+        return emitted;
+    }
     n(0)
 }

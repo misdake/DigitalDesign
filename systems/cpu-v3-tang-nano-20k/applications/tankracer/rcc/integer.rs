@@ -38,19 +38,14 @@ pub fn decay(value: fix32, shift: u16, dt: fix32) -> fix32 {
     result
 }
 
+#[inline]
 pub fn shl(value: fix32, count: u16) -> fix32 {
     let shift = count & 31;
-    if shift == 0 {
-        return value;
-    }
-    let lo = value.lo_bits();
     if shift >= 16 {
-        return fix32::from_words(0, lo << (shift - 16));
+        return fix32::from_words(0, value.lo_bits() << (shift - 16));
     }
-    fix32::from_words(
-        lo << shift,
-        (value.hi_bits() << shift) | (lo >> (16 - shift)),
-    )
+    // The low 32 bits of the product are the wrapping left shift.
+    fmul_lo32(value, fix32::from_words(1u16 << shift, 0))
 }
 
 pub fn sar(value: fix32, count: u16) -> fix32 {
@@ -109,6 +104,39 @@ pub fn distance_xyz(x: fix32, y: fix32, z: fix32) -> fix32 {
     z + x * quarter + y * quarter - bias
 }
 
+#[inline]
+fn quotient_word(value: u16, divisor: u16, reciprocal: u16) -> u16 {
+    let estimate = mul16(value, reciprocal);
+    estimate + ((value - estimate * divisor >= divisor) as u16)
+}
+
+/// Divide a signed word pair by a known positive divisor in 2..=256.
+/// The reciprocal is floor(65536 / divisor).
+pub fn div_with_word_reciprocal(numerator: fix32, divisor: u16, reciprocal: u16) -> fix32 {
+    let negative = numerator < fix32::zero();
+    let magnitude = if negative { -numerator } else { numerator };
+    let hi = magnitude.hi_bits();
+    let lo = magnitude.lo_bits();
+    let high = quotient_word(hi, divisor, reciprocal);
+    let high_remainder = hi - high * divisor;
+    // 65536 = reciprocal * divisor + base_remainder. Split the low
+    // dividend at that word boundary if the remainder addition carries.
+    let base_remainder = 0u16 - reciprocal * divisor;
+    let adjusted = lo + high_remainder * base_remainder;
+    let tail = quotient_word(adjusted, divisor, reciprocal);
+    let mut low = high_remainder * reciprocal + tail;
+    if adjusted < lo {
+        let remainder = adjusted - tail * divisor;
+        low += reciprocal + ((remainder + base_remainder >= divisor) as u16);
+    }
+    let quotient = fix32::from_words(low, high);
+    if negative {
+        -quotient
+    } else {
+        quotient
+    }
+}
+
 /// Exact signed quotient. INT_MIN/-1 wraps; zero divisor halts with 0x7b01.
 pub fn div(numerator: fix32, denominator: fix32) -> fix32 {
     if denominator == fix32::zero() {
@@ -118,14 +146,8 @@ pub fn div(numerator: fix32, denominator: fix32) -> fix32 {
         return fix32::zero();
     }
     let negative = (numerator.hi_bits() ^ denominator.hi_bits()) & 0x8000 != 0;
-    let mut n = numerator;
-    let mut d = denominator;
-    if n < fix32::zero() {
-        n = -n;
-    }
-    if d < fix32::zero() {
-        d = -d;
-    }
+    let n = numerator.abs();
+    let d = denominator.abs();
     let mut qlo = n.lo_bits();
     let mut qhi = n.hi_bits();
     let dlo = d.lo_bits();
@@ -141,26 +163,26 @@ pub fn div(numerator: fix32, denominator: fix32) -> fix32 {
     if qhi < 32768 && dhi < 128 && (dhi != 0 || qhi < dlo) {
         let guess = fmul_shr24(n, frcp(d));
         if guess.hi_bits() < 256 {
-            let estimate = (guess.lo_bits() >> 8) | (guess.hi_bits() << 8);
-            let mut quotient = fix32::from_words(estimate, 0);
+            // A Q16 multiply by raw 256 shifts right eight bits without
+            // unpacking the estimate into general-purpose registers.
+            let quotient = guess * fix32::from_words(256, 0);
             // For a wider divisor, the product scaled by 1/256 fits
             // the signed result and certifies that the raw product is
             // below 2^31. Then the signed residual cannot overflow.
             if (dhi == 0 && dlo <= 32768) || fmul_shr8(quotient, d) < fix32::from_words(0, 128) {
-                let mut remainder = n - fmul_lo32(quotient, d);
+                let remainder = n - fmul_lo32(quotient, d);
                 let one = fix32::from_words(1, 0);
                 if remainder < fix32::zero() {
-                    quotient = quotient - one;
-                    remainder = remainder + d;
-                } else if remainder >= d {
-                    quotient = quotient + one;
-                    remainder = remainder - d;
-                }
-                if remainder >= fix32::zero() && remainder < d {
-                    if negative {
-                        return -quotient;
+                    // Adding d leaves the remainder strictly below d.
+                    if remainder >= -d {
+                        let adjusted = quotient - one;
+                        return if negative { -adjusted } else { adjusted };
                     }
-                    return quotient;
+                } else if remainder < d {
+                    return if negative { -quotient } else { quotient };
+                } else if remainder - d < d {
+                    let adjusted = quotient + one;
+                    return if negative { -adjusted } else { adjusted };
                 }
             }
         }

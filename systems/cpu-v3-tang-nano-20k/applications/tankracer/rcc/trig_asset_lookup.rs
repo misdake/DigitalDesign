@@ -132,6 +132,37 @@ pub fn pair(table: Array<i16>, first: u16, second: u16) -> fix32 {
     fix32::from_words(low, high)
 }
 
+// Two sine/cosine pairs share the same immutable packed table page.
+pub fn quarter_pairs(table: Array<i16>, a: u16, b: u16) -> vec2 {
+    let root = unsafe { table.as_ptr().as_u16_array() };
+    if !PACKED_SINE || root[2u16] != PACKED_SINE_BYTES || root[3u16] != 0 {
+        return vec2::new(pair(table, a, a + 4096), pair(table, b, b + 4096));
+    }
+    if a >= 16384 || b >= 16384 {
+        halt(0x7d01);
+    }
+    let start = root[0u16];
+    if start & 127 != 0 || gpu_memory_faulted() {
+        halt(0x7d02);
+    }
+    let page = start >> 8;
+    let saved = read_dseg_page(3);
+    if saved != page {
+        unsafe { write_dseg_page(3, page); }
+    }
+    let words = unsafe { Ptr::from_addr(0xc000 + ((start & 255) << 6)).as_u16_array() };
+    let a_next = a + 4096;
+    let b_next = b + 4096;
+    let lo_a = unpack_sine(words[a & 8191], a);
+    let hi_a = unpack_sine(words[a_next & 8191], a_next);
+    let lo_b = unpack_sine(words[b & 8191], b);
+    let hi_b = unpack_sine(words[b_next & 8191], b_next);
+    if saved != page {
+        unsafe { write_dseg_page(3, saved); }
+    }
+    vec2::new(fix32::from_words(lo_a, hi_a), fix32::from_words(lo_b, hi_b))
+}
+
 // Filled only by the driving packer after checking the canonical table.
 const STEEP_ANGLE_LIMIT: u16 = 0;
 pub fn steep_angle_limit(table: Array<i16>) -> u16 {

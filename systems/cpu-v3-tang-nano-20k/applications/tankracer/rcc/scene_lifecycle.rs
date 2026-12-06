@@ -139,19 +139,6 @@ pub fn object(store: &Store, entity: fix32) -> fix32 {
     }
     id
 }
-fn retain(list: &mut ordered::List, id: fix32) {
-    let mut from = 0u16;
-    let mut to = 0u16;
-    while from < list.count {
-        let value = ordered::get(list, from);
-        if value != id {
-            ordered::copy_id(list, to, from);
-            to += 1;
-        }
-        from += 1;
-    }
-    list.count = to;
-}
 fn base(
     method: u16,
     store: &mut Store,
@@ -254,18 +241,18 @@ fn base(
                     }
                 }
             }
-            retain(&mut runtime.ordinary, id);
-            retain(&mut runtime.special, id);
-            retain(&mut store.lap_objects, id);
-            retain(&mut store.signs, id);
+            ordered::retain_except(&mut runtime.ordinary, id);
+            ordered::retain_except(&mut runtime.special, id);
+            ordered::retain_except(&mut store.lap_objects, id);
+            ordered::retain_except(&mut store.signs, id);
             let saved = read_dseg_page(3);
             if store.queue_page != 65535 && store.queue_page != saved {
                 unsafe {
                     write_dseg_page(3, store.queue_page);
                 }
             }
-            retain(&mut store.enter, collider_entity);
-            retain(&mut store.leave, collider_entity);
+            ordered::retain_except(&mut store.enter, collider_entity);
+            ordered::retain_except(&mut store.leave, collider_entity);
             if read_dseg_page(3) != saved {
                 unsafe {
                     write_dseg_page(3, saved);

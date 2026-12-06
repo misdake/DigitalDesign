@@ -18,11 +18,11 @@ pub fn load_pickups(
         page: world.grid.page,
         motion_page: motion_page,
         effects_page: effects_page,
-        quads: quad_pool::Pool {
-            records: unsafe { Ptr::from_addr(0xc660).as_u16_array() },
-            exhausted: unsafe { Ptr::from_addr(0xda54).as_u16_array() },
-            count: fix32::zero(),
-        },
+        quads: quad_pool::Pool::new(
+            unsafe { Ptr::from_addr(0xc660).as_u16_array() },
+            unsafe { Ptr::from_addr(0xda54).as_u16_array() },
+            fix32::zero(),
+        ),
         lines: lines,
         sine: unsafe { Ptr::from_addr(0).as_i16_array() },
     };

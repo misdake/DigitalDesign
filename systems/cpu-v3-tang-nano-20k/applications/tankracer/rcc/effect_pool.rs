@@ -25,9 +25,11 @@ pub fn line_zero() -> Line {
         colors: Buf::new([0; 4]),
     }
 }
+#[inline]
 pub fn released() -> fix32 {
     fix32::from_words(48658, 65116)
 }
+#[inline]
 pub fn free() -> fix32 {
     fix32::from_words(0, 57344)
 }
@@ -194,11 +196,37 @@ pub fn release(pool: &mut Pool, handle: fix32) -> u16 {
         return 1;
     }
     let saved = select(pool);
-    let out = record(pool, handle);
-    if attitude::get(out, 1) != free() {
-        attitude::put(out, 1, free());
-        pool.count = pool.count - n(1);
-    }
+    release_mapped(pool, handle);
     restore(saved);
     0
+}
+
+#[inline]
+fn release_mapped(pool: &mut Pool, handle: fix32) {
+    let mut out = record(pool, handle);
+    let marker = free();
+    if fix32::load_words(out, 2) != marker {
+        fix32::store_words(out, 2, marker);
+        pool.count = pool.count - n(1);
+    }
+}
+
+/// Release handles in order and return the successful prefix.
+///
+/// # Safety
+/// The caller provides two readable words per handle outside the DSEG2 page
+/// that the pool replaces. The pool and the exhaustion aliases remain valid.
+pub unsafe fn release_many(pool: &mut Pool, handles: Array<u16>, count: u16) -> u16 {
+    let saved = select(pool);
+    let mut done = 0u16;
+    while done < count {
+        let handle = fix32::load_words(handles, done * 2);
+        if handle != released() {
+            if !valid(handle) { break; }
+            release_mapped(pool, handle);
+        }
+        done += 1;
+    }
+    restore(saved);
+    done
 }

@@ -241,8 +241,21 @@ impl Terrain {
     }
 
     pub fn cell_scaled(&self, sx: fix32, sz: fix32) -> u16 {
-        let gx = integer::sar(sx - self.origin_x, self.shift_x);
-        let gz = integer::sar(sz - self.origin_z, self.shift_z);
+        let x = sx - self.origin_x;
+        let z = sz - self.origin_z;
+        if self.shift_x == 14 && self.shift_z == 14 {
+            // Eight 2^14-wide cells occupy the low seventeen bits.
+            let x_hi = x.hi_bits();
+            let z_hi = z.hi_bits();
+            if x_hi > 1 || z_hi > 1 {
+                return 65535;
+            }
+            let gx = (x_hi << 2) | (x.lo_bits() >> 14);
+            let gz = (z_hi << 2) | (z.lo_bits() >> 14);
+            return gx + (gz << 3);
+        }
+        let gx = integer::sar(x, self.shift_x);
+        let gz = integer::sar(z, self.shift_z);
         if gx < fix32::zero()
             || gx >= fix32::from_words(8, 0)
             || gz < fix32::zero()
@@ -267,9 +280,17 @@ impl Terrain {
         let mut count = data[9u16];
         let mut list = data[10u16];
         if table != 0 {
-            let sub_x = integer::sar(sx - self.origin_x, self.shift_x - 3).lo_bits() & 7;
-            let sub_z = integer::sar(sz - self.origin_z, self.shift_z - 3).lo_bits() & 7;
-            let span = data[table + sub_x + sub_z * 8];
+            let sub = if self.shift_x == 14 && self.shift_z == 14 {
+                // The subdirectory reads bits 11..13 of each raw offset.
+                let x = sx.lo_bits() - self.origin_x.lo_bits();
+                let z = sz.lo_bits() - self.origin_z.lo_bits();
+                ((x >> 11) & 7) | ((z >> 8) & 56)
+            } else {
+                let x = integer::sar(sx - self.origin_x, self.shift_x - 3).lo_bits() & 7;
+                let z = integer::sar(sz - self.origin_z, self.shift_z - 3).lo_bits() & 7;
+                x | (z << 3)
+            };
+            let span = data[table + sub];
             count = data[span];
             list = span + 1;
         }
@@ -389,9 +410,20 @@ impl Terrain {
                     if table != 0 {
                         let neighbor = byte(data, table, index * 3 + edge - 1);
                         if neighbor != 255 {
+                            let previous = index;
                             index = neighbor;
                             face = faces + index * 6;
                             edge = outside_edge(x, z, data, mesh, face);
+                            // The same authored certificate covers every strict
+                            // neighbor interior. Stop on a back edge or a miss.
+                            if edge != 0 {
+                                let next = byte(data, table, index * 3 + edge - 1);
+                                if next != 255 && next != previous {
+                                    index = next;
+                                    face = faces + index * 6;
+                                    edge = outside_edge(x, z, data, mesh, face);
+                                }
+                            }
                             if edge == 0 {
                                 hint.key = (cell << 8) | index;
                             }
