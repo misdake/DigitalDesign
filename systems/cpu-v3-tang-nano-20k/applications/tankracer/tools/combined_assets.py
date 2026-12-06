@@ -10,6 +10,26 @@ import runtime_assets
 import static_assets
 
 
+def place_functions(source, module, segment, names):
+    matched = set()
+
+    def annotate(match):
+        indent, name = match.groups()
+        if name not in names:
+            return match[0]
+        if name in matched:
+            raise ValueError(f'{module}: CSEG {segment} matches more than one definition of {name}')
+        matched.add(name)
+        return indent + f'#[link_cseg = "{segment}"]\n' + match[0]
+
+    pattern = r'^([ \t]*)(?:pub(?:\([^\n)]*\))?[ \t]+)?(?:unsafe[ \t]+)?fn[ \t]+(\w+)[ \t]*\('
+    source = re.sub(pattern, annotate, source, flags=re.M)
+    missing = names - matched
+    if missing:
+        raise ValueError(f'{module}: CSEG {segment} has no definition for {", ".join(sorted(missing))}')
+    return source
+
+
 def main():
     runtime_assets.main()
     output = Path(sys.argv[sys.argv.index('--output') + 1]).resolve()
@@ -67,9 +87,9 @@ def main():
         recording = {
             'dynamic': {
                 'record_units', 'record_unit_alpha', 'record_depth_writers', 'record_shell_draws',
-                'record_packed_depth_writers', 'record_alpha', 'record_billboard_run', 'record_beams',
+                'record_alpha', 'record_billboard_run', 'record_beams',
                 'record_asset_draws', 'draw_single_pickup', 'draw_light_texture', 'expand_world',
-                'expand_wide_sprite_world', 'wide_sprite_column', 'copy_card_center',
+                'expand_wide_sprite_world', 'wide_sprite_column',
                 'expand_sprite_fractions', 'add_card_pose', 'add_smoke_bounds', 'same_single_alpha_row',
                 'is_smoke_card', 'is_tiled_smoke', 'billboard_page', 'sprite_draw_row',
             },
@@ -79,12 +99,7 @@ def main():
             'range_map': {'link_ranges'},
         }.get(name, set())
         if recording:
-            def annotate(match):
-                prefix, function = match.groups()
-                if function in recording:
-                    return prefix + '#[link_cseg = "record"]\n' + match[0]
-                return match[0]
-            source = re.sub(r'^([ \t]*)(?:pub )?fn (\w+)\(', annotate, source, flags=re.M)
+            source = place_functions(source, name, 'record', recording)
         (modules / (name + '.rs')).write_text('#![link_cseg = "render"]\n' + source)
     # Flight, trail updates and sprite records share the weapon dispatch bank.
     for name, segment in [('impact', 'frame'), ('tank_response', 'frame'), ('ground', 'frame'),
@@ -96,8 +111,7 @@ def main():
         manifest['sources'].append(dict(file=str(original), sha256=hashlib.sha256(original.read_bytes()).hexdigest()))
         source = original.read_text()
         if name == 'quad_pool':
-            source = source.replace('pub fn reserve_projected_band(',
-                                    '#[link_cseg = "world"]\npub fn reserve_projected_band(')
+            source = place_functions(source, name, 'world', {'reserve_projected_band'})
         (modules / (name + '.rs')).write_text(f'#![link_cseg = "{segment}"]\n' + source)
     source = (render / 'map_stage.rs').read_text().replace('boot_resources', 'static_resources')
     (modules / 'map_stage.rs').write_text('#![link_cseg = "render"]\n' + source)

@@ -107,6 +107,12 @@ python -X utf8 -B systems/cpu-v3-tang-nano-20k/tools/application_artifact.py che
 This verifies the receipt and its recorded files, including failed runs; it is
 not a signature or a claim that unrecorded files were produced by the simulator.
 
+The TankRacer release build supplies measured CPU V3 code padding for the
+frame and application banks. The build applies both offsets when the
+original function boundaries and source files match. Builds with different
+layouts use the ordinary linker placement. The GPU debug profile omits the
+padding.
+
 ## Build diagnostics
 
 Source/frontend failures retain their original filename, line and column through

@@ -124,12 +124,35 @@ pub(super) fn compile_program(
         })
         .map_err(source_failure)
     }?;
+    if let Some(placement) = policy.function_code_segment {
+        let segments: std::collections::HashMap<_, _> = program
+            .debug
+            .funcs
+            .iter()
+            .filter_map(|info| {
+                let source = &program.debug.files[usize::from(info.file)];
+                let name = program
+                    .debug
+                    .symbol_names
+                    .get(&info.name)
+                    .map_or(info.name.as_str(), String::as_str);
+                placement(source, name).map(|segment| (info.name.as_str(), segment))
+            })
+            .collect();
+        for function in &mut program.funcs {
+            if let Some(&segment) = segments.get(function.name) {
+                function.cseg = Some(segment);
+            }
+        }
+    }
     let static_words = program.debug.static_data_end;
     if options.heap_size != 0 && static_words > usize::from(options.heap_begin) {
         return Err(BuildDiagnostic::new(
             "target memory layout",
-            format!("static data ends at {static_words:#06x}, crossing heap start {:#06x}",
-                    options.heap_begin),
+            format!(
+                "static data ends at {static_words:#06x}, crossing heap start {:#06x}",
+                options.heap_begin
+            ),
         ));
     }
     let mut static_data = vec![0; static_words * 2];

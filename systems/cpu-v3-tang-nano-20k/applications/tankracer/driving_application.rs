@@ -229,6 +229,23 @@ pub const REPLAY_APPLICATION: Definition = Definition {
     ..APPLICATION
 };
 
+// Keep the sealed-list emitters and their SDK callees in the recording bank.
+// Publication still owns the asset window, and present stays with the frame handoff.
+fn combined_code_segment(source: &str, symbol: &str) -> Option<u16> {
+    match source {
+        "frame_output/live_renderer/live_hud.rs" => Some(1),
+        "gpu_window.rs" if symbol.ends_with("gpu_window_asset_read_row8") => Some(6),
+        "gpu_window.rs" | "gpu_layout.rs" | "gpu_present.rs" => None,
+        module if module.starts_with("gpu_") => Some(1),
+        "ordered.rs" | "level_io.rs" | "game_update.rs" | "lifecycle.rs" => Some(2),
+        "pickup_runtime.rs" | "weapon_emitters.rs" => Some(2),
+        "entities.rs" if symbol.ends_with("binding_for_tick") => Some(2),
+        "mine.rs" | "scene_mines.rs" | "weapon_mines.rs" => Some(4),
+        "terrain.rs" => Some(5),
+        _ => None,
+    }
+}
+
 /// Real ordered physics overlaps the previous static view's GPU submission.
 pub const COMBINED_APPLICATION: Definition = Definition {
     name: "bench-tankracer-combined",
@@ -325,7 +342,9 @@ pub const COMBINED_APPLICATION: Definition = Definition {
             );
         }
         (context.watch)(
-            &context.root.join("applications/tankracer/assets/hud/race-hud.png"),
+            &context
+                .root
+                .join("applications/tankracer/assets/hud/race-hud.png"),
         );
         if std::env::var_os("TANKRACER_CAMERA_INPUT").is_none() {
             std::env::set_var(
@@ -339,8 +358,10 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     },
     configure: |context, application, manifest| {
         (APPLICATION.configure)(context, application, manifest);
-        // The GPU uses the banked heap in DSEG2. Keep the remaining space for the race stack.
+        // DSEG2 holds the renderer heap. Keep the deformation heap below the
+        // deepest live physics call frames in the resident stack.
         application.source.heap_begin = Some(0x9e0);
+        application.source.function_code_segment = Some(combined_code_segment);
         // For ENGLAND the deformation tables use 924 words and two heap blocks.
         application.source.heap_words = Some(944);
         application

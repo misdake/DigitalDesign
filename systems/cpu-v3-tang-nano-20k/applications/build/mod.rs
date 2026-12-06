@@ -31,6 +31,8 @@ pub struct ApplicationSource {
     pub heap_words: Option<u16>,
     /// Optional initial stack pointer, in CPU word addresses.
     pub stack_top: Option<u16>,
+    /// Application-specific RCC placements applied before target register allocation.
+    pub function_code_segment: Option<fn(&str, &str) -> Option<u16>>,
     pub sector_relocations: Vec<asset_metadata::SectorRelocation>,
     pub entry: &'static str,
     pub ordinary_dirs: Vec<PathBuf>,
@@ -169,6 +171,7 @@ pub fn prepare(root: &Path, output: &Path, name: &str, watch: &mut dyn FnMut(&Pa
             heap_begin: None,
             heap_words: None,
             stack_top: None,
+            function_code_segment: None,
             sector_relocations: vec![],
             entry: definition.entry,
             ordinary_dirs: definition

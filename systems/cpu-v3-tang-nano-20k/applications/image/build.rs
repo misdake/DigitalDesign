@@ -1,5 +1,5 @@
 #![allow(dead_code, unused_imports)]
-use cpu_v3::rcc_backend::CompilerOptions;
+use cpu_v3::rcc_backend::{CodePadding, CodeReplica, CompilerOptions};
 use cpu_v3_boot_format as boot;
 use rcc_modules::layout as gpu_layout;
 use std::path::PathBuf;
@@ -38,6 +38,12 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
         .expect("boot resources");
     let mut options = CompilerOptions::for_separate_code_and_data_segments(0);
     options.stack_init = boot::SINGLE_BOOT_STACK;
+    let tankracer = application
+        .project
+        .application
+        .ends_with("applications/tankracer/driving/main.rs");
+    options.preserve_fpu_across_calls = tankracer;
+    options.use_direct_call_clobbers = tankracer;
     println!("cargo:rerun-if-env-changed=RCC_GPU_DEBUG");
     options.gpu_debug = match std::env::var("RCC_GPU_DEBUG") {
         Err(std::env::VarError::NotPresent) => false,
@@ -45,6 +51,114 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
         Ok(value) if value == "1" => true,
         _ => panic!("RCC_GPU_DEBUG must be 0 or 1"),
     };
+    if tankracer && !options.gpu_debug {
+        // The two release-bank boundaries were measured with live opponents
+        // and the segmented GPU workload. Layout drift drops both offsets.
+        options.code_padding = vec![
+            CodePadding {
+                segment: 5,
+                before: 0x3449,
+                source: "ground.rs",
+                words: 288,
+            },
+            CodePadding {
+                segment: 7,
+                before: 0x6617,
+                source: "frame_output/live_renderer/static_resources.rs",
+                words: 426,
+            },
+        ];
+        if std::env::var("CPU_V3_BOOT_EXAMPLE").as_deref() == Ok("tankracer_combined") {
+            // Keep the recorder, simulation and effect publication on their
+            // measured instruction-cache sets. Layout drift drops these pads.
+            options.code_padding = vec![
+                CodePadding {
+                    segment: 1,
+                    before: 0x3bf8,
+                    source: "gpu_api.rs",
+                    words: 640,
+                },
+                CodePadding {
+                    segment: 3,
+                    before: 0x3076,
+                    source: "vehicle_smoke.rs",
+                    words: 192,
+                },
+                CodePadding {
+                    segment: 4,
+                    before: 0x3fe0,
+                    source: "shatter.rs",
+                    words: 128,
+                },
+                CodePadding {
+                    segment: 5,
+                    before: 0x2691,
+                    source: "frame_check.rs",
+                    words: 64,
+                },
+                CodePadding {
+                    segment: 6,
+                    before: 0x4026,
+                    source: "frame_output/live_fx.rs",
+                    words: 832,
+                },
+                CodePadding {
+                    segment: 7,
+                    before: 0x1b1a,
+                    source: "trig_lookup.rs",
+                    words: 192,
+                },
+            ];
+            options.code_replicas = [
+                ("integer.rs", "sar", &[6][..]),
+                ("integer.rs", "integer::mul", &[2]),
+                ("integer.rs", "from_i16", &[2]),
+                ("integer.rs", "trunc_shift", &[5, 6]),
+                ("mem.rs", "mem_copy", &[1, 3, 4, 6]),
+                ("gpu_layout.rs", "gpu_asset_bank_end", &[1, 6]),
+                ("gpu_arena.rs", "gpu_arena_handle", &[6]),
+                ("scene_creation.rs", "component_kind", &[6]),
+                ("finish_driver.rs", "opponent", &[5]),
+                ("attitude.rs", "attitude::get", &[2, 3, 4, 6]),
+                ("attitude.rs", "attitude::put", &[2, 6]),
+                ("effect_pool.rs", "effect_pool::restore", &[2, 3]),
+                ("level_io.rs", "level_io::at", &[4]),
+                ("sampling.rs", "raw", &[5]),
+                ("gpu_window.rs", "gpu_window_low_valid", &[6]),
+                ("attitude.rs", "attitude::put", &[4]),
+                ("collision.rs", "collision::transform", &[2]),
+                ("effect_pool.rs", "effect_pool::released", &[5]),
+                ("entities.rs", "binding_for_tick", &[2]),
+                ("frame_output/live_fx/pickup_mesh.rs", "depth", &[1]),
+                (
+                    "frame_output/live_renderer/static_resources.rs",
+                    "live_blast_quad_base",
+                    &[6],
+                ),
+                ("integer.rs", "distance_xyz", &[2, 5]),
+                ("integer.rs", "from_i16", &[4, 6]),
+                ("integer.rs", "integer::mul", &[3, 4]),
+                ("integer.rs", "rate_step", &[2, 3]),
+                ("integer.rs", "sar", &[1, 2, 4, 5]),
+                ("integer.rs", "shl", &[5]),
+                ("integer.rs", "trunc_shift", &[4]),
+                ("level_io.rs", "level_io::copy", &[4, 5]),
+                ("random.rs", "random::next", &[5]),
+                ("rcc_std/heap.rs", "heap_allocated_size", &[1]),
+                ("rcc_std/heap.rs", "swap_heap", &[6]),
+                ("rcc_std/mem.rs", "mem_copy", &[2, 5]),
+                ("scene_creation.rs", "page", &[6]),
+                ("spatial.rs", "spatial::select", &[3, 4]),
+            ]
+            .into_iter()
+            .map(|(source, function, caller_segments)| CodeReplica {
+                source,
+                function,
+                caller_segments,
+            })
+            .collect();
+        }
+    }
     let compiled = application.compile(&root, &output, &options, &resources)?;
     let buffers: Vec<_> = compiled
         .buffers

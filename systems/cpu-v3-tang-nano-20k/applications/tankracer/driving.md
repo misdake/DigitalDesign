@@ -388,7 +388,9 @@ The frame dispatcher enters the vehicle, world, scene and render stages at
 their existing call boundaries. Route steering, checkpoints and route search
 share the world CSEG with weapon dispatch. Projectile flight, trails and sprite
 records stay together in that bank. Car motion and immediate effects use the
-vehicle CSEG. Render preparation and recording use the render CSEG.
+vehicle CSEG. Render preparation uses the render CSEG. The combined asset
+generator assigns selected functions to the recording CSEG and checks that each
+placement rule matches exactly one definition.
 
 The combined release build installs bank-local copies of selected small
 arithmetic, lookup and record helpers. Each copy serves all matching direct
