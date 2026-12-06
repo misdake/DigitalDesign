@@ -442,6 +442,12 @@ fn linked_unlit_draws_preserve_tint_across_asset_pages() {
     const SOURCE: &str = r#"mod gpu_api;use gpu_api::*;
 mod static_assets;use static_assets::AssetBytes;
 static MATERIALS:Buf<UnlitMaterial,1>=Buf::new([UnlitMaterial::colored()]);
+fn mapped_draw(linked:&mut UnlitAssetRecorder,materials:Array<UnlitMaterial>,batch:&UnlitAssetDraws,world:Array<u16>){
+    let mut position=unsafe{linked.position_words(world)};
+    let mut i=0u16;
+    while i<24 {position[i]=world[i];i+=1;}
+    unsafe{linked.draw(materials,batch,position);}
+}
 fn main(){
     let memory=CommandMemory{commands:unsafe{GpuMemory::from_sectors(0x9800,512)},push:unsafe{GpuMemory::from_sectors(0x9a00,512)}};
     let mut gpu=Gpu::init(GpuConfig{object_arena_bytes:8192,command_a:memory,command_b:None});
@@ -526,6 +532,27 @@ fn main(){
     }
     if dcache_clean_all()!=0{halt(0x600a);}
     signal(8,commands.command_words());
+    commands.reset();
+    {
+        let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
+        pass.set_camera(camera.ptr());
+        pass.set_state(state.ptr());
+        let mut linked=unsafe{pass.linked_unlit_assets(&mut model,&mesh)};
+        let edge=UnlitAssetDraws{asset,word:59,count:1,half_color:true};
+        moved_world[7u16]=33;
+        mapped_draw(&mut linked,materials,&edge,moved_world);
+        if read_dseg_page(3)!=0xb0{halt(0x600b);}
+        moved_world[7u16]=34;
+        mapped_draw(&mut linked,materials,&cross,moved_world);
+        if read_dseg_page(3)!=0xb0{halt(0x600c);}
+        let next=UnlitAssetDraws{asset:split,word:65,count:1,half_color:true};
+        moved_world[7u16]=35;
+        mapped_draw(&mut linked,materials,&next,moved_world);
+        if read_dseg_page(3)!=0xb2{halt(0x600e);}
+        unsafe{write_dseg_page(3,saved);}
+    }
+    if dcache_clean_all()!=0{halt(0x600f);}
+    signal(8,commands.command_words());
     halt(0x600d);
 }"#;
     let linked: [u16; 15] = [
@@ -574,7 +601,7 @@ fn main(){
             milestones[2] - milestones[1],
             program.total_code_words(),
         );
-        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots.len(), 3);
         let (uploads, first) = &snapshots[0];
         let tints: Vec<_> = first.iter().map(|row| [row[0], row[1]]).collect();
         let translations: Vec<_> = first.iter().map(|row| [row[2], row[3]]).collect();
@@ -622,6 +649,16 @@ fn main(){
                 [0x092b, 0xcc44, 0, 32, 0xa800]
             ]
         );
+        let (uploads, mapped) = &snapshots[2];
+        assert_eq!(*uploads, 3);
+        assert_eq!(
+            mapped,
+            &[
+                [0x0338, 0xa177, 0, 33, 0xa800],
+                [0x092b, 0xcc44, 0, 34, 0xa800],
+                [0x0338, 0xa177, 0, 35, 0xa800]
+            ]
+        );
         let memory = cpu.physical_memory_mut();
         let first = 0xb0ff * 64 + 49;
         assert_eq!(&memory[first..first + linked.len()], &linked);
@@ -657,6 +694,51 @@ fn compile_bank_fixture(source: &str, debug: bool, label: &str) -> rcc_backend::
     let mut options = rcc_backend::CompilerOptions::for_separate_code_and_data_segments(0);
     options.gpu_debug = debug;
     rcc_backend::try_compile(parsed, &options, "main").unwrap()
+}
+
+#[test]
+fn packed_meshlet_copies_must_fit_the_registered_storage() {
+    const SOURCE: &str = r#"
+mod gpu_api;use gpu_api::*;
+mod static_assets;use static_assets::AssetBytes;
+fn main() {
+    let cmd=unsafe{GpuMemory::from_sectors(0x9800,512)};
+    let push=unsafe{GpuMemory::from_sectors(0x9a00,512)};
+    let gpu=Gpu::init(GpuConfig::single(CommandMemory::new(cmd,push)));
+    let storage=unsafe{GpuMemory::from_sectors(0xa000,16)};
+    let mut mesh=Mesh::from_native(MeshDesc::from_memory(storage,0,1));
+    let asset=AssetBytes{first_sector:0xb000,sector_count:1,byte_len_lo:8,byte_len_hi:0};
+    let ranges:Buf<u16,2>=Buf::new([0,1]);
+    let runs=MeshSectorRuns{
+        memory:unsafe{GpuMemory::from_sectors(0xa010,1)},
+        ranges:ranges.as_array(),range_count:1,meshlet_count:1,
+    };
+    unsafe {
+        mesh.pack_meshlet_sectors(asset,&runs);
+        mesh.select_meshlet_sectors(&runs,true);
+        mesh.select_meshlet_sectors(&runs,false);
+    }
+    halt(0x600d);
+}"#;
+    let program = compile_bank_fixture(SOURCE, false, "packed-meshlet-storage");
+    for (primary, alternate, expected) in [
+        (1, 13, 0x600d),
+        (1, 14, 0xe001),
+        (16, 13, 0xe001),
+        (1, 0x6060, 0xe001),
+        (1, 0, 0xe001),
+    ] {
+        let mut cpu = CpuV3Sim::default();
+        cpu.set_boot_window(&program.words);
+        let memory = cpu.physical_memory_mut();
+        memory[0xa000 * 64..][..2].copy_from_slice(&[0xa001, 2]);
+        memory[0xb000 * 64..][..4].copy_from_slice(&[0, primary, alternate, 0]);
+        let halted = (0..100_000).find_map(|_| match cpu.step().unwrap() {
+            StepOutcome::Halted { signal } => Some(signal),
+            _ => None,
+        });
+        assert_eq!(halted, Some(expected), "sectors {primary} and {alternate}");
+    }
 }
 
 #[test]

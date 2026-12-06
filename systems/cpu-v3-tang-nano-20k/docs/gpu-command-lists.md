@@ -59,7 +59,10 @@ An unfinished linked CB cannot be submitted directly or pushed into another list
 The resulting list owns one configured CB slot. With two slots, prepare the
 entire next frame while the previous list is in flight, then retire/present
 the previous frame before submitting the next one. The application remains
-responsible for its surface and external-input lifetimes.
+responsible for its surface and external-input lifetimes. Use
+`CommandBuffer::slot_index()` to select per-slot external inputs as soon as
+the recorder is acquired. A framebuffer's display ownership is independent
+of the recording slot.
 
 ## Replay a prepared slice
 
@@ -91,6 +94,11 @@ the installed scene, requires a later segment, and protects the Prepared
 registration from changes while the list holds it. Retirement or dropping
 an unsubmitted list releases that protection. Keep backing storage and
 referenced external inputs valid and unchanged during that interval.
+
+`PreparedDrawsPtr::write_resident_world_position` updates an unlit World in
+the ready part's registered push extent before any list links the part. It
+checks that the part has no list references. The caller identifies the
+actual World packet and preserves the recording's response and raster state.
 
 Prepared owners and pools claim their physical SDRAM extents at creation.
 Overlapping claims or overlap with a configured frame CB are rejected.

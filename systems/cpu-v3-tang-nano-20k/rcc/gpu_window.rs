@@ -203,9 +203,40 @@ pub fn gpu_window_asset_read(low: Array<u16>, sector: u16, word: u16, count: u16
     gpu_window_cached_span(low.as_ptr(), first, word & 63, count, true)
 }
 
-// The caller bounds both spans and owns the external allocation. Normal cache
-// accesses latch their physical address before the DSEG3 register is restored.
-fn gpu_window_cached_span(low: Ptr, first: u16, bias: u16, count: u16, read: bool) -> bool {
+/// Read one eight-word row from a sector-aligned immutable asset.
+pub fn gpu_window_asset_read_row8(low: Array<u16>, sector: u16, row: u16) -> bool {
+    let end = gpu_asset_bank_end(sector);
+    let delta = row >> 3;
+    if gpu_memory_faulted() || end == 0 || delta >= end - sector || !gpu_window_low_valid(low, 8) {
+        return false;
+    }
+    let first = sector + delta;
+    let page = first >> 8;
+    let saved = read_dseg_page(3);
+    if page != saved {
+        unsafe { write_dseg_page(3, page); }
+        if read_dseg_page(3) != page {
+            unsafe { write_dseg_page(3, saved); }
+            gpu_window_fail();
+            return false;
+        }
+    }
+    let offset = ((first & 255) << 6) | ((row & 7) << 3);
+    let external = Ptr::from_addr(0xc000 | offset);
+    vec4::export(vec4::import(external), low.as_ptr());
+    if page != saved {
+        unsafe { write_dseg_page(3, saved); }
+        if read_dseg_page(3) != saved {
+            gpu_window_fail();
+            return false;
+        }
+    }
+    true
+}
+
+// SDK-internal copy after the caller bounds both spans and verifies ownership.
+// Cached accesses latch their physical address before DSEG3 is restored.
+pub(crate) fn gpu_window_cached_span(low: Ptr, first: u16, bias: u16, count: u16, read: bool) -> bool {
     let saved = read_dseg_page(3);
     let mut mapped = saved;
     let mut page = first >> 8;

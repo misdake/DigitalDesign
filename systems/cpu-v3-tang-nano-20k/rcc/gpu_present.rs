@@ -205,7 +205,12 @@ fn gpu_present_wait_vblank() -> bool {
         }
         return status == PresentPoll::Retired;
     }
-    let before = dev_recv(DISPLAY_DEVICE, DISPLAY_FRAME_INDEX);
+    gpu_present_wait_frame(dev_recv(DISPLAY_DEVICE, DISPLAY_FRAME_INDEX))
+}
+fn gpu_present_wait_frame(before: u16) -> bool {
+    if GPU_PRESENT.ready == 0 || GPU_PRESENT.error != PresentError::None {
+        return gpu_present_fail(PresentError::DisplayUnavailable);
+    }
     while true {
         let after = dev_recv(DISPLAY_DEVICE, DISPLAY_FRAME_INDEX);
         if after == before {

@@ -122,6 +122,16 @@ fn main() {
  check(gpu_window_asset_read(out.as_array(),GPU_ASSET_END_SECTOR-1,63,1));
  check(!gpu_window_asset_read(out.as_array(),GPU_ASSET_END_SECTOR-1,63,2));
  check(!gpu_window_asset_read(out.as_array(),GPU_ASSET_END_SECTOR,0,1));
+ check(gpu_window_asset_read_row8(out.as_array(),GPU_ASSET_LOW_FIRST_SECTOR,2047));
+ check(out[4u16]==0x1111 && out[7u16]==0x4444 && read_dseg_page(3)==17);
+ check(gpu_window_asset_read_row8(out.as_array(),GPU_ASSET_LOW_FIRST_SECTOR,2048));
+ check(out[0u16]==0x5555 && out[3u16]==0x8888 && read_dseg_page(3)==17);
+ check(gpu_window_asset_read_row8(out.as_array(),GPU_ASSET_LOW_END_SECTOR-1,7));
+ check(out[7u16]==0x6789 && read_dseg_page(3)==17);
+ check(!gpu_window_asset_read_row8(out.as_array(),GPU_ASSET_LOW_END_SECTOR-1,8));
+ check(!gpu_window_asset_read_row8(out.as_array(),GPU_ASSET_LOW_END_SECTOR,0));
+ check(!gpu_window_asset_read_row8(unsafe{Ptr::from_addr(0xbffc).as_u16_array()},GPU_ASSET_LOW_FIRST_SECTOR,0));
+ check(out[7u16]==0x6789 && read_dseg_page(3)==17);
  check(gpu_slot_upload(view_of(&mut a),true,32760,data.as_array(),8));
  check(!gpu_slot_upload(view_of(&mut a),true,32764,data.as_array(),8));
  check(gpu_slot_download(view_of(&mut a),true,32760,out.as_array(),8));check(out[7u16]==0x2345);

@@ -360,6 +360,133 @@ fn gpu_mesh_draw_template(
     true
 }
 
+// The first draw uses the entry raster and the directly staged position.
+// Every row uploads that same position with its own new tint.
+fn gpu_mesh_draw_linked_tints(
+    mut c: Array<u16>,
+    native: Array<u16>,
+    rows: Array<u16>,
+    count: u16,
+) -> bool {
+    let render = GPU_SCRATCH_RENDER;
+    let raster = c[GPU_CB_RENDER] != native[render]
+        || c[GPU_CB_RENDER + 1] != native[render + 1]
+        || c[GPU_CB_RENDER + 4] != native[render + 4];
+    let used = c[GPU_RECORD_COMMAND_USED];
+    let capacity = c[GPU_RECORD_COMMAND_CAPACITY];
+    let words = count * 8 + if raster { 6 } else { 0 };
+    let offset = (c[GPU_RECORD_PUSH_USED] + 63) & 65472;
+    let limit = c[GPU_RECORD_PUSH_CAPACITY];
+    if used > capacity || words + 6 > capacity - used
+        || offset > limit || count * 64 > limit - offset
+    {
+        return false;
+    }
+    let sector = c[GPU_RECORD_PUSH_BASE] + (offset >> 6);
+    if count > 256 - (sector & 255) {
+        return false;
+    }
+
+    let source = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
+    if !gpu_window_write_tint_worlds(sector, source, rows, count)
+        || !gpu_mesh_write_linked_tint_commands(c, native, rows, sector, count, raster)
+    {
+        c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
+        return false;
+    }
+    if raster {
+        c[GPU_CB_RENDER] = native[render];
+        c[GPU_CB_RENDER + 1] = native[render + 1];
+        c[GPU_CB_RENDER + 4] = native[render + 4];
+    }
+    GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_WORLD;
+    gpu_mesh_commit_positions(c, native, used + words, offset + count * 64, count);
+    true
+}
+
+fn gpu_mesh_write_linked_tint_commands(
+    c: Array<u16>,
+    native: Array<u16>,
+    rows: Array<u16>,
+    sector: u16,
+    count: u16,
+    raster: bool,
+) -> bool {
+    let base = c[GPU_RECORD_COMMAND_BASE];
+    let used = c[GPU_RECORD_COMMAND_USED];
+    let words = count * 8 + if raster { 6 } else { 0 };
+    let first = base + (used >> 6);
+    let offset = ((first & 255) << 6) | (used & 63);
+    if words > 16384 - offset {
+        let scratch = unsafe { native.as_ptr().add(GPU_SCRATCH_COMMAND as i16).as_u16_array() };
+        gpu_mesh_linked_tint_words(scratch, rows, sector, count, raster);
+        return gpu_window_write_commands(base, used, scratch, words);
+    }
+    let page = first >> 8;
+    let saved = read_dseg_page(3);
+    if saved != page {
+        unsafe { write_dseg_page(3, page) };
+        if read_dseg_page(3) != page {
+            unsafe { write_dseg_page(3, saved) };
+            return false;
+        }
+    }
+    // The source rows were resolved before borrowing the command aperture.
+    let code = unsafe { Ptr::from_addr(0xc000 | offset).as_u16_array() };
+    gpu_mesh_linked_tint_words(code, rows, sector, count, raster);
+    if saved != page {
+        unsafe { write_dseg_page(3, saved) };
+        return read_dseg_page(3) == saved;
+    }
+    true
+}
+
+fn gpu_mesh_linked_tint_words(
+    mut code: Array<u16>,
+    rows: Array<u16>,
+    mut sector: u16,
+    count: u16,
+    raster: bool,
+) {
+    let mut next = 0u16;
+    let mut row = 0u16;
+    if raster {
+        code[0u16] = 3;
+        code[1u16] = 0x4000;
+        code[2u16] =
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+        code[3u16] = 0x1000 | (sector >> 4);
+        code[4u16] = 1;
+        code[5u16] = 0x4000;
+        code[6u16] = 128 | 83;
+        code[7u16] = 0x6000;
+        code[8u16] = rows[0u16];
+        code[9u16] = rows[1u16];
+        code[10u16] = 1;
+        code[11u16] = 0x4000;
+        code[12u16] = 2;
+        code[13u16] = 0x3000;
+        next = 14;
+        row = 1;
+        sector += 1;
+    }
+    while row < count {
+        let first = row * 4;
+        code[next] =
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+        code[next + 1] = 0x1000 | (sector >> 4);
+        code[next + 2] = rows[first];
+        code[next + 3] = rows[first + 1];
+        code[next + 4] = 1;
+        code[next + 5] = 0x4000;
+        code[next + 6] = 2;
+        code[next + 7] = 0x3000;
+        row += 1;
+        sector += 1;
+        next += 8;
+    }
+}
+
 fn gpu_mesh_draw_position_one(
     mut c: Array<u16>,
     native: Array<u16>,

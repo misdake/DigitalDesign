@@ -257,6 +257,53 @@ fn gpu_window_write_world(first: u16, src: Ptr) -> bool {
     restored
 }
 
+// Same-position native World packets, each with a different tint. The
+// recorder has reserved every sector within the same CPU-owned push page.
+fn gpu_window_write_tint_worlds(first: u16, src: Ptr, rows: Array<u16>, count: u16) -> bool {
+    let page = first >> 8;
+    let saved = read_dseg_page(3);
+    dcache_wait();
+    if saved != page {
+        unsafe { write_dseg_page(3, page) };
+        if read_dseg_page(3) != page {
+            unsafe { write_dseg_page(3, saved) };
+            return false;
+        }
+    }
+    let mut dst = Ptr::from_addr(0xc000 | ((first & 255) << 6));
+    let mut row = 0u16;
+    while row < count {
+        let at = row * 4;
+        let rg = rows[at + 2];
+        let ba = rows[at + 3];
+        unsafe {
+            src.write(60, rg);
+            src.write(61, ba);
+            dcache_line_copy(src, dst);
+            let line_source = src.add(16);
+            let line_target = dst.add(16);
+            dcache_wait();
+            dcache_line_copy(line_source, line_target);
+            let line_source = src.add(32);
+            let line_target = dst.add(32);
+            dcache_wait();
+            dcache_line_copy(line_source, line_target);
+            let line_source = src.add(48);
+            let line_target = dst.add(48);
+            dcache_wait();
+            dcache_line_copy(line_source, line_target);
+        }
+        dst = dst.add(64);
+        row += 1;
+        dcache_wait();
+    }
+    if saved != page {
+        unsafe { write_dseg_page(3, saved) };
+        return read_dseg_page(3) == saved;
+    }
+    true
+}
+
 // Complete, disjoint lines within two physical pages. Neither pointer escapes.
 fn gpu_window_copy_lines(
     source: u16,

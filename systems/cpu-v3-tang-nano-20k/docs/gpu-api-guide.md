@@ -77,7 +77,11 @@ consumer ordering remain application obligations.
 `set_next_swap` does not wait for GPU completion. A frame-index change alone is
 not sufficient to reuse the old Front: a queued swap must finish old external
 reads. `wait_vblank` with a queued request waits for that retirement. Without a
-request it waits for a frame edge. `try_wait_swap` with no request reports idle
+request it waits for a frame edge. `queue_swap_vblank(color)` also returns the
+frame index targeted by the request during healthy scanout.
+`wait_vblank_after(frame)` waits for the
+counter to differ from a value the caller already observed. It returns if that
+edge has already passed. `try_wait_swap` with no request reports idle
 immediately. CPU recording may overlap one GPU submission by using the other CB;
 two configured slots do not create two hardware queues.
 
@@ -130,6 +134,23 @@ and prevents changes to the Prepared registration while the list holds it.
 The last segment supplies the terminal fence and END. Preserve the external
 command, push, and input storage through retirement. See the examples in
 [GPU command lists](/systems/cpu-v3-tang-nano-20k/docs/gpu-command-lists.md).
+
+### Record an unlit run with the same owners
+
+`Pass::draw_unlit_material_from_owners` borrows a live `Transform` and
+`Mesh` for a single draw. The `UnlitDraw` range is relative to that mesh
+and is checked before recording. Use `draw_unlit_material_at_world_from_owners`
+when the caller already has the 24 readable position words for this draw.
+
+For consecutive linked draws with the same transform and mesh owners,
+`Pass::linked_unlit_assets` resolves both owners once. Its recorder checks
+the active pass when preparing the first position. Call `position_words`
+with a writable 24-word fallback, fill the returned view, then record the
+draws for that position. Keep the view for the current position only.
+The unsafe contract requires an open pass, live owners, unchanged pass
+bindings and exclusive recording through that recorder for the duration
+of the run. Split larger batches into at most eight rows per call.
+Material and resource checks still apply to each draw.
 
 ## Sampling and lifetime
 
@@ -189,6 +210,12 @@ texture or UI grid while the GPU is reading its external bytes.
 These are work categories, not measured cycle estimates. A source-level draw
 may expand to multiple native meshlet DRAWs; geometry preparation runs per
 native DRAW even when World/View transfers are reused.
+
+For consecutive unlit asset draws, `Pass::linked_unlit_assets` resolves the
+mesh and transform once. Its recorder reads rows directly through DSEG3 when
+they fit within a page and keeps that page mapped between calls. A batch that
+crosses a page boundary uses the bounded row copy. The caller saves and
+restores its original DSEG3 mapping around the recording run.
 
 ## Choosing reuse
 
