@@ -183,7 +183,7 @@ pub(super) fn append(cases: &mut Vec<Value>, root: &std::path::Path) {
                                 .method(
                                     tankracer_game::scene_objects::BOUNCE_HIT,
                                     obstacle::Invocation {
-                                        dt: 33,
+                                        dt: 50,
                                         target: query::ObstacleId(id),
                                         vehicle: &mut vehicle,
                                         world: &mut world.objects.world,

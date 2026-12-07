@@ -85,7 +85,7 @@ pub fn step(
         v.collision.deformable,
     )
     .unwrap();
-    let dt = 33;
+    let dt = 50;
     let se = suspension::Environment {
         dt,
         is_player: v.player,

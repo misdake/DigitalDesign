@@ -8,7 +8,8 @@ from mesh_source import PositionEncoding, Vertex
 
 LIFE = 65536
 DECAY = 192
-TICK_MS = (33, 33, 34)
+# The live race advances one fixed 50 ms step per frame.
+TICK_MS = (50,)
 MAX_FACES = 40
 FACES_PER_MESHLET = 20
 # Camera-space Q10 coordinates from an ordinary ENGLAND pickup witness.

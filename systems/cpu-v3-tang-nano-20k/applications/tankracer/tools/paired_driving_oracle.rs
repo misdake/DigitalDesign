@@ -2228,7 +2228,7 @@ fn main() {
             } else {
                 0
             },
-            dt: 33,
+            dt: 50,
             start_stage: 0,
             terrain: &terrain,
             surfaces: &surfaces,
@@ -2322,7 +2322,7 @@ fn main() {
             let number = frame as u32 + 1;
             world.frame = number;
             let raw_dt = if world_pass {
-                if frame < 3 { 1000 } else { 33 }
+                if frame < 3 { 1000 } else { 50 }
             } else if ufo_sequence
                 || emitter_sequence
                 || train_sequence
@@ -2333,7 +2333,7 @@ fn main() {
             } else if clock_sequence {
                 [1000, 1000, 1000, 250, 5][frame]
             } else {
-                33
+                50
             };
             if clock_sequence {
                 let running = race_clock.countdown == 0;

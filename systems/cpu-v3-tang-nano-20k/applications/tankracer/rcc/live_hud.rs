@@ -186,7 +186,33 @@ impl Hud {
                 write_banner(&mut self.grid, START_X, START_WIDTH, first);
             }
         }
+        // Optional frame-timing readout (D-pad Up): the last present interval
+        // in VBlanks on the first line, the running missed-frame count on the
+        // second. Both are off by default and toggle together.
         let mut pass = commands.continue_list_pass();
+        if crate::vblank_stats::enabled() {
+            let count = crate::vblank_stats::last();
+            let shown = if count > 99 { 99 } else { count };
+            self.grid.write_glyph(22, 2, (HUD_DIGITS + shown / 10) as u8);
+            self.grid.write_glyph(23, 2, (HUD_DIGITS + shown % 10) as u8);
+            let missed = crate::vblank_stats::missed();
+            self.grid.write_glyph(22, 3, (HUD_DIGITS + missed / 100) as u8);
+            self.grid.write_glyph(23, 3, (HUD_DIGITS + missed / 10 % 10) as u8);
+            self.grid.write_glyph(24, 3, (HUD_DIGITS + missed % 10) as u8);
+            pass.draw_ui(self.grid.ptr(), CellRect::new(22, 2, 2, 1));
+            pass.draw_ui(self.grid.ptr(), CellRect::new(22, 3, 3, 1));
+        } else {
+            // 255 hides a cell, so turning the readout off leaves no black tile.
+            let mut row = 0u16;
+            while row < 2 {
+                let mut col = 0u16;
+                while col < 3 {
+                    self.grid.write_glyph(22 + col, 2 + row, 255);
+                    col += 1;
+                }
+                row += 1;
+            }
+        }
         pass.draw_ui(self.grid.ptr(), CellRect::new(1, 0, 48, 1));
         if special_weapon {
             pass.draw_ui(self.grid.ptr(), CellRect::new(1, 13, 3, 2));

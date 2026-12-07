@@ -1509,11 +1509,14 @@ boost is active and eases back to the authored near settings after it ends.
 The asphalt spray uses warm-gray FILTH particles. The surface style for water
 continues to use the SPLASH2 texture.
 Build the world runtime with `--live-input 1 --scope world
---case 4` to read a digital controller and pace updates at 30 Hz. The race
-clock and update consume 33, 33 and 34 integer milliseconds in sequence.
-Each update schedules its successor from its actual start. A missed display
-interval keeps the previous picture visible and slows race time in wall time.
-Host Replay supplies the original recording's intervals for comparison.
+--case 4 --steps 1` to read a digital controller and pace updates at 20 Hz.
+Every update advances exactly 50 integer milliseconds. The frame start records
+the current Display frame edge and the present may not stage before the second
+edge after it, so its swap collects the third vblank; work that runs longer
+stages late. Each update schedules its successor from its actual start.
+A missed display interval keeps the previous picture visible and slows race
+time in wall time. Host Replay supplies the original recording's intervals for
+comparison.
 R2 accelerates and L2 brakes or reverses. D-pad and the left stick steer.
 D-pad Up/Down also control throttle/brake. Square is the handbrake, the right
 stick rotates the turret, and L1, R1 and Cross fire. L3 sounds the horn and

@@ -108,14 +108,15 @@ def initial_band_source(source, sine):
 
 def projected_band_animation(out, sine):
     # The original band starts at 10 and grows by 45 units per elapsed ms.
-    # Birth can occur on any of the three phases of the fixed frame clock.
-    cadence = (33, 33, 34)
+    # The fixed 20 Hz clock advances 50 ms per frame, so births share one grid.
+    cadence = (50,)
     ages = {0}
-    for phase in range(3):
-        elapsed = 0
-        for tick in range(13):
-            elapsed += cadence[(phase + tick) % 3]
-            ages.add(elapsed)
+    elapsed = 0
+    while True:
+        elapsed += cadence[0]
+        if 10 + 45 * elapsed >= 20480:
+            break
+        ages.add(elapsed)
 
     empty = 65535
     limit = 20480

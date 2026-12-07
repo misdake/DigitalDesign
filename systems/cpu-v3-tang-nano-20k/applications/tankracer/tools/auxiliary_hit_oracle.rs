@@ -165,7 +165,7 @@ fn invoke(
         .method(
             scene_objects::AUXILIARY_HIT,
             obstacle::Invocation {
-                dt: 33,
+                dt: 50,
                 target: ObstacleId(id),
                 vehicle: &mut vehicle,
                 world: &mut world.objects.world,

@@ -462,7 +462,10 @@ ENGLAND TRR2 recording named in `replay.json`.
    interior before reuse, and the renderer clears the hints on race reset.
    The renderer batches the resulting untextured meshlets
    between the opaque ground and the vehicles with SrcOver and read-only depth.
-   Mipmapped scenery and vehicle materials share a half-level negative LOD bias.
+   Mipmapped scenery and vehicle materials share a −1.5-level LOD bias: the
+   analytic estimator's conservative half-level footprint plus one finer mip
+   level for oblique glancing surfaces such as terrain, wooden pickup
+   crates and bridge decks.
 3. Supply boost and shield state, then projectile, smoke, explosion and
    ring state. Reuse the reference geometry, texture preparation and draw
    rules for view-depth bias, clipping and transparent order.
@@ -683,9 +686,12 @@ zero. Use the same replay step and View when choosing the rectangle.
 
 ## Fixed-tick effect preparation
 
-The board path advances game time in a repeating 33, 33, 34 ms sequence.
-An overrun delays the next tick. Each tick advances one interval, and
-the next wait starts from the actual tick start. Each effect's authored
+The board path advances game time by a fixed 50 ms per tick. The present does
+not stage before the second Display frame edge after the frame start, so its
+swap collects the third VBlank. Counting edges rather than milliseconds keeps
+the frame at three VBlanks while the millisecond counter drifts against the
+pixel clock. An overrun delays the next tick and keeps the 50 ms step. Each
+effect's authored
 update owns its lifetime and RNG calls. Host Replay carries the original
 elapsed time.
 
@@ -733,8 +739,8 @@ VBlank can be at least two edges after the previous flip. If either condition
 is still pending, the CPU retires the previous list and queues the flip after
 sealing the next list. A late frame can use any subsequent edge, including
 the third edge. The CPU submits the sealed list after the display applies
-the flip and releases the old scanout reads. The game still advances in
-33, 33, 34 ms steps.
+the flip and releases the old scanout reads. The game still advances in fixed
+50 ms steps.
 
 ## Build and checks
 

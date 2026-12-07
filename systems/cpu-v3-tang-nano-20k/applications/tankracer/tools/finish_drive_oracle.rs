@@ -276,7 +276,7 @@ fn main() {
     ] {
         car.physics.powertrain.local_velocity[2] = speed;
         car.prefix.boost.timer = boost;
-        cases.push(case(&world, car.clone(), op, entity, &[33, 34], tag));
+        cases.push(case(&world, car.clone(), op, entity, &[50, 50], tag));
     }
     car.prefix.boost.timer = 0;
     let (other, other_entity) = checkpoints[1];

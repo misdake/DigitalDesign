@@ -242,7 +242,7 @@ fn main() {
     }
     let mut cells = std::collections::BTreeSet::new();
     for (name, position, velocity, force, boosted, effect, mut sample) in inputs {
-        let dt = sample.as_ref().map_or(33, |s| s.dt);
+        let dt = sample.as_ref().map_or(50, |s| s.dt);
         let mut live_pose = pose.clone();
         let mut gun = original_gun.clone();
         let mut contacts = driving_ground::State::new(original_body.clone(), selected);

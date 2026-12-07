@@ -32,10 +32,17 @@ XInput adds separate engagement and release thresholds for triggers and sticks.
 
 Pause and restart are available during the countdown, race and finish drive.
 Restart also works while paused. Escape or closing the window ends the host
-session. The game's 33/33/34 ms
-updates target 30 Hz. The simulator gives Display 60 Hz presentation
-opportunities, and a slow frame plays late without accelerating subsequent
-game updates to catch up. The window title shows the number of vblanks since
+session. The game's fixed 50 ms
+updates target 20 Hz. The frame start records the current Display frame edge
+and the present may not stage before the second edge after it, so its swap
+collects the third 60 Hz VBlank; a slow frame plays late without accelerating
+subsequent game updates to catch up. Counting edges instead of milliseconds
+keeps the frame at three VBlanks although the millisecond counter and the
+pixel clock drift. D-pad Up toggles a frame-timing readout: the last present
+interval in VBlanks and, on the next line, the number of missed frames so far
+(each over-budget interval counts its extra VBlanks, saturated at 100). The
+window title shows the
+number of vblanks since
 the preceding presentation. `--gpu-mode serial` selects synchronous GPU
 submission, and `--raster-threads N` sets the functional raster pool size in
 either mode. The default `parallel` mode lets the instruction CPU overlap
@@ -113,7 +120,11 @@ separate effect pass in `rcc/effects.rs`, with SrcOver, LessEqual and disabled
 depth writes. `rcc/render_settings.rs` records the selected settings.
 
 This scene uses a 512-square atlas with an 8×8 grid of 64-square sampling cells,
-trilinear filtering and a −1.5-level LOD bias for opaque map geometry. Cutout and blended map materials use −0.5. All 31 64-square
+trilinear filtering and a −1.5-level LOD bias for every mipmapped material:
+opaque map geometry, cutout and blended map materials, and the shared scene
+materials that draw the wooden pickup crates and bridge decks. The bias is the
+analytic estimator's conservative half-level footprint plus one finer mip
+level for oblique glancing surfaces. All 31 64-square
 sources and seven 128-square sources retain their original resolution. A large
 source occupies four cells and stops at its 2×2 mip; smaller sources stop at
 1×1. Every opaque draw shares the same view and command-ring state. IGATE and

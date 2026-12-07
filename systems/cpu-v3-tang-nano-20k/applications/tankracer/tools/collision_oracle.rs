@@ -805,7 +805,7 @@ fn impact_cases(cases: &mut Vec<Value>) {
                 if variant == 4 {
                     state.next = 4;
                 }
-                let dt = 33;
+                let dt = 50;
                 let mut input = vec![
                     kind,
                     if variant == 5 { 4 } else { 2 },

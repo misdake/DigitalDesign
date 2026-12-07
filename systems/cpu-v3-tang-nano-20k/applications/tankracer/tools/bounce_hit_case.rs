@@ -43,7 +43,7 @@ fn run_bounce_hit(input: Array<u16>, out: Array<u16>, sine: Array<i16>) {
     let frame = bounce::Frame {
         entity: attitude::get(input, 79),
         limit: attitude::get(input, 82),
-        dt: integer::from_i16(33),
+        dt: integer::from_i16(50),
         id: fix32::zero(),
         has_mesh: false,
     };

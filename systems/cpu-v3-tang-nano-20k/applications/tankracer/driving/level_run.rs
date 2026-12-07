@@ -805,7 +805,6 @@ pub fn run(
     let mut restart = false;
     if DRIVING_LIVE_INPUT {
         frames = 65535;
-        live_controls.begin();
     }
     if DRIVING_VERIFY != 0 {
         frames += driving_finish_frames();
@@ -863,6 +862,7 @@ pub fn run(
         } else if DRIVING_LIVE_INPUT {
             read(record, frame_asset, fix32::zero(), 60);
             let buttons = live_controls.sample(record, serial);
+            output.plan(live_controls.deadline());
             let pressed = live_controls.take_pressed();
             if play_input::restart(pressed) {
                 restart = true;
@@ -877,7 +877,6 @@ pub fn run(
             if paused {
                 continue;
             }
-            live_controls.advance();
             camera_rear = !finished && play_input::rear(buttons);
         } else if !finish_tick {
             read(

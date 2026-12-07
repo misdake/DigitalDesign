@@ -119,7 +119,7 @@ fn main() {
                 0
             };
             let mut input = vec![
-                33,
+                50,
                 mode,
                 i32::from(v.player),
                 v.powertrain.local_velocity[2],
@@ -172,7 +172,7 @@ fn main() {
             input.extend(vertices.iter().flatten().map(|v| i32::from(*v)));
             input.extend(flags.iter().map(|v| i32::from(*v)));
             world.vehicles.entries[0] = Some(p);
-            let status = rcc_probe::deformables(world, TankId(0), 33, mode)
+            let status = rcc_probe::deformables(world, TankId(0), 50, mode)
                 .err()
                 .unwrap_or(0);
             if variant == 7 || variant == 8 {

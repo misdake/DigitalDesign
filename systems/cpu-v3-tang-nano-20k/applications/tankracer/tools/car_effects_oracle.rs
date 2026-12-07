@@ -431,7 +431,7 @@ pub fn export(root: &Path, out: &Path) {
         let mut controls = Vec::new();
         let mut frames = Vec::new();
         for frame in 0..3 {
-            let dt = if frame == 1 { 33 } else { 40 };
+            let dt = if frame == 1 { 50 } else { 40 };
             let number = 17 + frame;
             controls.push(inputs(&world, dt, number));
             let status =

@@ -177,6 +177,11 @@ impl Renderer {
         }
     }
 
+    /// Carry the frame's Display frame-edge present target to the swap stage.
+    pub fn plan(&mut self, deadline: u16) {
+        self.present.plan(deadline);
+    }
+
     pub fn reset(&mut self) {
         let saved = enter_render_heap();
         self.present_pending();

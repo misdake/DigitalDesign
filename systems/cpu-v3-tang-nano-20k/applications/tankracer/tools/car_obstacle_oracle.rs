@@ -254,7 +254,7 @@ fn scheduled_contact(w: &mut SinglePlayer, mode: i32, limit: u32, frame: bool) -
 }
 fn advance(w: &mut SinglePlayer, id: usize, action: usize, limit: u32) -> i32 {
     let env = w.registry.environment(limit);
-    w.objects.components.dt = 33;
+    w.objects.components.dt = 50;
     let entity = w.objects.world.colliders[id].entity;
     let mut view = View {
         execution: Execution::Simulation {
@@ -343,7 +343,7 @@ fn main() {
                 w.identity.ticks.order.clear();
                 w.identity.ticks.enable(car).unwrap();
                 w.identity.ticks.next = None;
-                w.objects.components.dt = 33;
+                w.objects.components.dt = 50;
             }
             if variant == 4 {
                 w.identity

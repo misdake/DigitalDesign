@@ -278,7 +278,7 @@ pub(super) fn export(
     let mut stopped = false;
     for action in 0..55 {
         for &(id, a, b) in segments {
-            let dt = 33;
+            let dt = 50;
             let mut control = vec![if action == 0 { 1 } else { 2 }, indices[&id] as u16];
             append_i32(&mut control, dt);
             for v in a

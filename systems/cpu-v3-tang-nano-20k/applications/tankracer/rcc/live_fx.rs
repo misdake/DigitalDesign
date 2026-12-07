@@ -1257,11 +1257,11 @@ fn pickup_lights(models: &mut Models, sprites: &Sprites) {
     while index < 2 {
         let bank = words_at(banks, index * 816);
         if bank[0u16] != 0 {
-            // One nominal 30 Hz update spends 6400 of the 65536 life units.
-            // Round to the nearest baked age across the 33/33/34 ms cadence.
+            // One 20 Hz update spends 9600 of the 65536 life units.
+            // Round to the nearest baked age on the fixed 50 ms grid.
             let life = attitude::get(bank, 6);
             let age = if life.hi_bits() != 0 { 0 }
-                      else { (((0u16 - life.lo_bits()) >> 7) + 25) / 50 };
+                      else { (((0u16 - life.lo_bits()) >> 7) + 37) / 75 };
             row[0u16] = LIVE_PICKUP_PRESET + age;
             let origin = if bank[4u16] != 0 { 22 } else { 16 };
             vec3::store_words(row, 10, live_pose::part_position(bank, origin));

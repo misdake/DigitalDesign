@@ -136,9 +136,9 @@ fn main() {
                 1
             };
             let op = if variant == 23 && step == 6 { 6 } else { op };
-            let mut dt = 33;
+            let mut dt = 50;
             if variant == 17 {
-                dt = -33;
+                dt = -50;
             }
             if variant == 18 {
                 dt = 1000;
