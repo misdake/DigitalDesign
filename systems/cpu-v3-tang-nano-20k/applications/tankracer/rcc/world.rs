@@ -195,7 +195,9 @@ impl World {
             range_visibility: RangeVisibility::new(),
         };
         // The derivative estimator has a conservative half-level footprint.
-        // Opaque terrain uses a finer mip for detail across oblique surfaces.
+        // Every mipmapped material compensates it and keeps one finer mip
+        // level for detail across oblique surfaces, including the wooden
+        // pickup crates and bridge decks drawn by the shared scene states.
         world.opaque.set_lod_bias(render_settings::OPAQUE_MAP_LOD_BIAS);
         world.cutout.set_lod_bias(render_settings::SCENE_LOD_BIAS);
         world.blended.set_lod_bias(render_settings::SCENE_LOD_BIAS);
