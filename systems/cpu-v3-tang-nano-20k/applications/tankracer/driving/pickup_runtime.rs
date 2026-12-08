@@ -365,3 +365,34 @@ pub fn fade_pickups(store: &mut Pickups, car: &driving::Car, number: fix32, dt: 
     }
     status
 }
+
+// Vehicles skipped by the tick list or the rail path leave their existing
+// light in world space. Age only the banks their vehicle tick did not handle.
+pub fn fade_unupdated_pickups(
+    store: &mut Pickups, identities: &entities::State, updated: u16, input: Array<u16>,
+) -> fix32 {
+    if !store.enabled {
+        return fix32::zero();
+    }
+    let saved = read_dseg_page(3);
+    unsafe { write_dseg_page(3, store.effects_page); }
+    let banks = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
+    let mut index = 0u16;
+    let mut status = fix32::zero();
+    while index < 2 && status == fix32::zero() {
+        let bank = at(banks, (index * 816) as i16);
+        let entity = pickup_light::owner(bank);
+        if entity >= fix32::zero() {
+            let owner = entities::binding(identities, entity);
+            if owner.kind != 2 || updated & (1u16 << owner.index.lo_bits()) == 0 {
+                status = pickup_light::fade_without_vehicle(
+                    bank, fix32::load_words(input, 52), fix32::load_words(input, 0),
+                    at(store.meta, 4), &mut store.quads, &store.lines[0u16],
+                );
+            }
+        }
+        index += 1;
+    }
+    unsafe { write_dseg_page(3, saved); }
+    status
+}

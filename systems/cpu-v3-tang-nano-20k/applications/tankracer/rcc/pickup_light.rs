@@ -431,101 +431,130 @@ pub fn fade(
             if g(b, 7) == frame.number {
                 return n(0);
             }
-            if g(b, 2) != n(0) || g(b, 3) != n(0) {
-                let direction: Buf<u16, 6> = Buf::new([0; 6]);
-                let mut j = 0u16;
-                while j < 3 {
-                    p(direction.as_array(), j, g(position, j) - g(b, 11 + j));
-                    j += 1;
-                }
-                collision::normalize(direction.as_array());
-                j = 0;
-                while j < 3 {
-                    p(
-                        b,
-                        11 + j,
-                        g(b, 11 + j)
-                            + integer::sar(
-                                fmul_lo32(
-                                    integer::sar(
-                                        fmul_lo32(g(direction.as_array(), j), g(b, 14)),
-                                        12,
-                                    ),
-                                    dt,
-                                ),
-                                8,
-                            ),
-                    );
-                    j += 1;
-                }
-                let mut speed = g(b, 14) - fmul_lo32(dt, n(128));
-                if speed < n(0) {
-                    speed = n(0);
-                }
-                p(b, 14, speed);
-            }
-            p(
-                b,
-                16,
-                g(b, 16) + integer::sar(fmul_lo32(g(tuning, 0), dt), 8),
-            );
-            p(
-                b,
-                15,
-                g(b, 15) + integer::sar(fmul_lo32(g(tuning, 1), dt), 8),
-            );
-            p(
-                b,
-                17,
-                g(b, 17) + integer::sar(fmul_lo32(g(tuning, 2), dt), 8),
-            );
-            let mut j = 0u16;
-            while j < 10 {
-                let r = ray(b, j);
-                let mut k = 0u16;
-                while k < 2 {
-                    p(
-                        r,
-                        k,
-                        fix32::from_words(
-                            (g(r, k) + integer::sar(fmul_lo32(g(r, k + 2), dt), 8)).lo_bits(),
-                            0,
-                        ),
-                    );
-                    k += 1;
-                }
-                let index = g(r, 4);
-                if index.hi_bits() != 0 || index.lo_bits() >= 10 {
-                    return n(-1);
-                }
-                color(at(r, 12), tuning, index.lo_bits(), g(b, 6), true);
-                let mut next = index + n(1);
-                if next == n(10) {
-                    next = n(0);
-                }
-                p(r, 4, next);
-                j += 1;
-            }
-            if g(b, 16) > n(25600) && g(b, 15) > n(25600) {
-                let status = retire(ring(b, 0), 34, 0, quads, lines);
-                if status != n(0) {
-                    return status;
-                }
-            }
-            p(b, 6, g(b, 6) - fmul_lo32(dt, n(192)));
-            if g(b, 6) < n(1) {
-                let status = retire(ray(b, 0), 44, 5, quads, lines);
-                if status != n(0) {
-                    return status;
-                }
-                let status = retire(ring(b, 0), 34, 0, quads, lines);
-                if status != n(0) {
-                    return status;
-                }
-                p(b, 0, n(0));
+            let status = fade_bank(b, position.as_ptr(), dt, tuning, quads, lines);
+            if status != n(0) {
+                return status;
             }
         }
         i += 1;
+    }
+    n(0)
+}
+
+pub fn owner(b: Array<u16>) -> fix32 {
+    if g(b, 0) == n(0) || g(b, 4) == n(0) {
+        return n(-1);
+    }
+    g(b, 5)
+}
+
+pub fn fade_without_vehicle(
+    b: Array<u16>, number: fix32, dt: fix32, tuning: Array<u16>,
+    quads: &mut quad_pool::Pool, lines: &effect_pool::Pool,
+) -> fix32 {
+    if g(b, 7) == number {
+        return n(0);
+    }
+    fade_bank(b, Ptr::from_addr(0), dt, tuning, quads, lines)
+}
+
+fn fade_bank(
+    b: Array<u16>, position_ptr: Ptr, dt: fix32,
+    tuning: Array<u16>, quads: &mut quad_pool::Pool, lines: &effect_pool::Pool,
+) -> fix32 {
+    if position_ptr.addr() != 0 && (g(b, 2) != n(0) || g(b, 3) != n(0)) {
+        let position = unsafe { position_ptr.as_u16_array() };
+        let direction: Buf<u16, 6> = Buf::new([0; 6]);
+        let mut j = 0u16;
+        while j < 3 {
+            p(direction.as_array(), j, g(position, j) - g(b, 11 + j));
+            j += 1;
+        }
+        collision::normalize(direction.as_array());
+        j = 0;
+        while j < 3 {
+            p(
+                b,
+                11 + j,
+                g(b, 11 + j)
+                    + integer::sar(
+                        fmul_lo32(
+                            integer::sar(
+                                fmul_lo32(g(direction.as_array(), j), g(b, 14)),
+                                12,
+                            ),
+                            dt,
+                        ),
+                        8,
+                    ),
+            );
+            j += 1;
+        }
+        let mut speed = g(b, 14) - fmul_lo32(dt, n(128));
+        if speed < n(0) {
+            speed = n(0);
+        }
+        p(b, 14, speed);
+    }
+    p(
+        b,
+        16,
+        g(b, 16) + integer::sar(fmul_lo32(g(tuning, 0), dt), 8),
+    );
+    p(
+        b,
+        15,
+        g(b, 15) + integer::sar(fmul_lo32(g(tuning, 1), dt), 8),
+    );
+    p(
+        b,
+        17,
+        g(b, 17) + integer::sar(fmul_lo32(g(tuning, 2), dt), 8),
+    );
+    let mut j = 0u16;
+    while j < 10 {
+        let r = ray(b, j);
+        let mut k = 0u16;
+        while k < 2 {
+            p(
+                r,
+                k,
+                fix32::from_words(
+                    (g(r, k) + integer::sar(fmul_lo32(g(r, k + 2), dt), 8)).lo_bits(),
+                    0,
+                ),
+            );
+            k += 1;
+        }
+        let index = g(r, 4);
+        if index.hi_bits() != 0 || index.lo_bits() >= 10 {
+            return n(-1);
+        }
+        color(at(r, 12), tuning, index.lo_bits(), g(b, 6), true);
+        let mut next = index + n(1);
+        if next == n(10) {
+            next = n(0);
+        }
+        p(r, 4, next);
+        j += 1;
+    }
+    if g(b, 16) > n(25600) && g(b, 15) > n(25600) {
+        let status = retire(ring(b, 0), 34, 0, quads, lines);
+        if status != n(0) {
+            return status;
+        }
+    }
+    p(b, 6, g(b, 6) - fmul_lo32(dt, n(192)));
+    if g(b, 6) < n(1) {
+        let status = retire(ray(b, 0), 44, 5, quads, lines);
+        if status != n(0) {
+            return status;
+        }
+        let status = retire(ring(b, 0), 34, 0, quads, lines);
+        if status != n(0) {
+            return status;
+        }
+        p(b, 0, n(0));
     }
     n(0)
 }

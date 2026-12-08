@@ -264,6 +264,7 @@ pub fn tick(
     let mut geo = peers.geometry;
     let saved_slot = fix32::load_words(state.runtime.slot, 0);
     let mut pass = lifecycle::begin(&state.runtime.ticks, components.work_limit);
+    let mut updated_pickups = 0u16;
     loop {
         let mut data = record;
         let mut own = data[55u16];
@@ -543,6 +544,7 @@ pub fn tick(
             }
         }
         if !far_finish && !far_opponent {
+            updated_pickups |= 1u16 << own;
             if complete.enabled && !actors[own].visible {
                 let status = car_runtime::inactive(
                     complete,
@@ -958,6 +960,11 @@ pub fn tick(
         }
     }
     if frame.ordered {
+        if fade_unupdated_pickups(pickups, &state.lifetime.identities, updated_pickups, record)
+            != fix32::zero()
+        {
+            halt(0x7f50);
+        }
         if drain(scene, runtime, scenery) != fix32::zero() {
             halt(0x7f18);
         }
