@@ -1,0 +1,103 @@
+# Tank Racer tools
+
+Run the repository commands below from the DigitalDesign checkout root. Each
+run or build takes a fresh output directory. The examples write under the
+checkout's `target/` directory. Reference checkouts, recordings, snapshots,
+and tool directories are supplied by the caller and may live outside the
+checkout. The reference exporter reads the original checkout and writes its
+instrumented copy to the build output. Generated provenance can record the
+resolved paths of those inputs. Keep the exact snapshot with its recording
+when reproducing a result.
+
+## Build a live snapshot
+
+Set `$reference` to the reference Tank Racer checkout's `Cargo.toml`.
+
+```powershell
+$app = 'systems/cpu-v3-tang-nano-20k/applications/tankracer'
+$snapshot = 'target/tankracer-live'
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-combined --reference $reference --static-visibility pvs --out $snapshot
+```
+
+The catalog entry in [driving_application.rs](../driving_application.rs) runs
+[combined_assets.py](combined_assets.py). The script supplies the runtime data
+from [runtime_assets.py](runtime_assets.py) and [driving_assets.py](driving_assets.py),
+then packs the map, visibility tables, and render resources with
+[static_assets.py](static_assets.py). Use the complete snapshot directory for
+play and diagnostics. The current game's 20 Hz timing is in the image.
+
+## Play and record with the 20 Hz image
+
+[Run20.ps1](Run20.ps1) takes `-Snapshot` and `-Tooling`. Tooling contains
+`cpu-v3-display-sim.exe`, plus `artifact/application_artifact.py` and
+`artifact/gpu_fault.py` from the system's `tools` directory. The simulator can
+be built with `cargo build --release -p cpu-v3-tang-nano-20k --bin cpu-v3-display-sim`.
+Use Python on PATH or place a portable Python in `tooling/python`.
+`-Simulator` can point to the executable directly. Set `$tooling` to the tool
+directory before running the examples.
+
+```powershell
+& "$app/tools/Run20.ps1" -Snapshot $snapshot -Tooling $tooling -Output 'target/tankracer-play'
+```
+
+For a standalone package, copy the launcher, the complete snapshot into
+`snapshot/`, and the tooling into `tooling/` beside the launcher. These
+sibling directories are the defaults. The output defaults to a new
+`target/tankracer-runs/` entry relative to the current directory.
+
+F9 bookmarks a submission. Escape closes the session and flushes the
+recording. Keep `input.pad` and `input.axes` together. `events.csv` connects
+the input stream to GPU submissions and Display events. `frames.csv`
+records host time and emulated display intervals. Add `-Presents 4` for a
+bounded headless startup and recording check.
+
+## Replay and compare
+
+For a recorded playtest, use its matching image and controller tape. The
+optional freeze takes a one-based GPU START ordinal from the event log
+and writes `physical-pre-submit.bin` and `pre-submit.json`.
+
+```powershell
+& "$app/tools/Run20.ps1" -Mode Replay -Snapshot $snapshot -Tooling $tooling -Tape 'target/tankracer-play/input.pad' -FreezeSubmit 4 -Output 'target/tankracer-freeze'
+cargo run --release -p cpu-v3-tang-nano-20k --bin tankracer-game-flow -- --ordinary-gpu-ab $snapshot target/tankracer-play/input.pad 120 8 target/tankracer-ab
+```
+
+The A/B command compares serial and parallel GPU execution with the same
+controller inputs, including the RGB565 and D16 planes, physics banks,
+Display ownership, and submission counts. Use a tape with enough samples
+for the requested frame count.
+
+For comparison against the reference game, set `$recording` to an ENGLAND
+TRR2 recording. [check_game_flow.py](check_game_flow.py) builds and runs a
+short combined replay. [compare_frames.py](compare_frames.py) compares
+captured planes and can enforce a color and depth budget in a selected region.
+[check_runtime_state.py](check_runtime_state.py) compares captured game state.
+
+```powershell
+python -B "$app/tools/check_game_flow.py" --reference $reference --recording $recording --start 897 --count 4 --host-replay --capture --capture-planes --output target/tankracer-reference
+python -B "$app/tools/compare_frames.py" $before $after --live-frame 0 --reference-live-frame 0 --near 8 --out target/tankracer-frame-diff.json
+```
+
+For the image command, set `$before` and `$after` to the game-flow capture
+directories. Select equal updates and equal views. Inspect `--help` for
+regional gates and for comparisons against older workload captures.
+
+## Sample CPU and GPU performance
+
+Use `frames.csv` and the A/B report to measure host simulator throughput.
+For board-cycle estimates on the recorded renderer, build the map snapshot
+and sample it with the timing binaries.
+
+```powershell
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-static --recording prepared --out target/tankracer-map
+cargo run --release -p cpu-v3-tang-nano-20k --bin tankracer-cpu-timing -- target/tankracer-map/cpu-v3-boot.bin 12 35000000 600 target/tankracer-cpu-time
+python -B "$app/tools/profile_cpu.py" target/tankracer-map target/tankracer-cpu-time/frame-002.cpu-execute64 --output target/tankracer-cpu-profile.json
+cargo run --release -p cpu-v3-tang-nano-20k --bin tankracer-static-workload -- target/tankracer-map/cpu-v3-boot.bin 12 60000000 target/tankracer-captures
+cargo run --release -p cpu-v3-tang-nano-20k --bin tankracer-gpu-timing -- target/tankracer-captures/frame-003.json 4000000 180 idle target/tankracer-gpu-frame-003
+```
+
+CPU timing covers the core and memory system up to submission with a functional
+GPU peer. GPU timing replays a captured submission through the GPU and SDRAM
+models. These samples describe separate workloads. The
+[application guide](../README.md#camera-input-and-workload) describes the
+counters, bounds, and shared-bandwidth modes in detail.

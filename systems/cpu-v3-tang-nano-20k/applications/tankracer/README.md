@@ -1,5 +1,8 @@
 # Tank Racer renderer
 
+The [tool guide](tools/README.md) covers builds, portable 20 Hz playtest recording,
+replay comparisons, and CPU/GPU timing.
+
 ## Play the ENGLAND race on the host
 
 Reuse a live Tank Racer application snapshot, or build one from the Tank Racer
