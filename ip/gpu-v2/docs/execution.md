@@ -1046,6 +1046,23 @@ publication. The source pool/header/depth slot remains owned until D3. Closed
 Color still requires its parent to accept every completion; this policy adds
 no output queue or recovery for a refused result-bank write.
 
+## Command quad-pool metadata views
+
+The command composition specializes the physical metadata readers by their
+consumers. The issue reader stores the three mode bits and reads the four
+lane-mask bits from the separate mask view. The head and next readers retain
+the coordinate fields and read their lane masks separately. The unused low
+four header bits in those readers, and the unused upper issue bits, read as
+zero. Stored bits retain the normal uninitialized and reset semantics.
+
+The command backend consumes the publication slot and handshake. Its
+publication payload is tied to zero, so it has no publication header or mask
+reader. The standalone pixel composition keeps the full issue, head, next,
+and publication views because its postquad path consumes `published_begin`.
+The specialization leaves the credits, publication edges and retirement
+order intact. The command-pool qualification compares the consumed fields
+and the defined zeros against the production RTL.
+
 ## Pause, fault and reset
 
 The command profile has one live Lighting context. Its production closure omits

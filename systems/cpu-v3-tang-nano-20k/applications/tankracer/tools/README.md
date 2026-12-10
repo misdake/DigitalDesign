@@ -42,8 +42,18 @@ directory before running the examples.
 
 For a standalone package, copy the launcher, the complete snapshot into
 `snapshot/`, and the tooling into `tooling/` beside the launcher. These
-sibling directories are the defaults. The output defaults to a new
-`target/tankracer-runs/` entry relative to the current directory.
+sibling directories are the defaults. Export a portable snapshot before
+sharing it. The exporter rewrites provenance and debug source locations,
+validates the new file and manifest hashes, and preserves the boot image
+byte for byte. Source locations beginning with `repository/` or `reference/`
+name files relative to their respective source trees.
+
+```powershell
+python -B "$app/tools/portable_snapshot.py" $snapshot target/tankracer-portable
+```
+
+The launcher writes to a new `target/tankracer-runs/` entry relative to the
+current directory by default.
 
 F9 bookmarks a submission. Escape closes the session and flushes the
 recording. Keep `input.pad` and `input.axes` together. `events.csv` connects
@@ -101,3 +111,35 @@ GPU peer. GPU timing replays a captured submission through the GPU and SDRAM
 models. These samples describe separate workloads. The
 [application guide](../README.md#camera-input-and-workload) describes the
 counters, bounds, and shared-bandwidth modes in detail.
+
+## Auxiliary checks and fixture ownership
+
+| Work | Entry points | Inputs |
+| --- | --- | --- |
+| Pack assets or build the game | [Application catalog](../driving_application.rs) and [combined_assets.py](combined_assets.py) | The reference checkout and project assets |
+| Play, record, freeze and share | [Run20.ps1](Run20.ps1) and [portable_snapshot.py](portable_snapshot.py) | A built snapshot and, for replay, a controller tape |
+| Check a frame, state or measurement | [check_game_flow.py](check_game_flow.py), [compare_frames.py](compare_frames.py), [check_runtime_state.py](check_runtime_state.py), and [profile_cpu.py](profile_cpu.py) | A recording, capture or timing run |
+| Qualify one subsystem or its checker | The fixture builder and corresponding checker documented in the application guides | A fresh fixture or a matching simulator artifact |
+
+Run the lightweight regressions from this directory. They cover generated
+modules, billboard precision, cutouts, frame and state comparisons, rendering
+storage, route bounds and route hint encoding.
+
+```powershell
+python -B -m unittest check_billboard_precision check_cutouts check_driving_modules check_frame_comparison check_render_stage check_route_runtime check_runtime_state_tests check_static_assets route_hint_pack_check
+```
+
+The specialist `*_checker_check.py` tools deliberately change inputs or
+expected answers to check that the underlying comparison catches errors.
+Build the matching scope before running them. For cases and fixture commands,
+see [driving and vehicle updates](../driving.md), [scene construction and
+retirement](../scene.md), [terrain](../terrain.md), and [weapons](../weapons.md).
+[finish_drive_assets.py](finish_drive_assets.py) and
+[reference_finish.py](reference_finish.py) form one fixture generator.
+[prefix_assets.py](prefix_assets.py), [shatter_assets.py](shatter_assets.py), and
+[spin_assets.py](spin_assets.py) produce separate reference fixtures consumed by
+`tankracer-physics-check`.
+
+Keep build intermediates and qualification outputs under the selected build or
+test directory. Share the portable snapshot for replay and diagnostics. The
+launcher uses the provided simulator executable as-is.
