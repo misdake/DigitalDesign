@@ -238,17 +238,14 @@ fn gpu_mesh_draw_template(
         || c[GPU_CB_RENDER + 1] != native[render + 1]
         || c[GPU_CB_RENDER + 4] != native[render + 4];
     let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
-    let material = raster
-        || c[GPU_CB_RENDER + 8] != native[render + 8]
-        || c[GPU_CB_RENDER + 9] != native[render + 9];
     let revision = GPU_MODEL_REVISION;
     let current = GPU_CB_MODEL_REVISION;
     // A staged World belongs to an earlier draw in this same synchronous batch.
-    let direct = ready == GPU_NATIVE_TEMPLATE_POSITION;
-    let staged_world = ready == GPU_NATIVE_TEMPLATE_WORLD;
-    let world = material
-        || direct
-        || (!staged_world
+    let world = ready == GPU_NATIVE_TEMPLATE_POSITION
+        || raster
+        || c[GPU_CB_RENDER + 8] != native[render + 8]
+        || c[GPU_CB_RENDER + 9] != native[render + 9]
+        || (ready != GPU_NATIVE_TEMPLATE_WORLD
             && (c[current] != model[revision]
                 || c[current + 1] != model[revision + 1]
                 || c[current + 2] != model[revision + 2]
@@ -282,8 +279,8 @@ fn gpu_mesh_draw_template(
             .as_u16_array()
     };
     if world {
-        if !staged_world {
-            if !direct {
+        if ready != GPU_NATIVE_TEMPLATE_WORLD {
+            if ready != GPU_NATIVE_TEMPLATE_POSITION {
                 gpu_bind_world_prepare(model, native, true);
             }
             GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_WORLD;
@@ -328,25 +325,25 @@ fn gpu_mesh_draw_template(
             return false;
         }
     }
-    if raster {
+    // The prefix records exactly what reached the stream. A raster change
+    // always includes World, which carries both tint words.
+    if prefix == 8 {
         c[GPU_CB_RENDER] = native[render];
         c[GPU_CB_RENDER + 1] = native[render + 1];
         c[GPU_CB_RENDER + 4] = native[render + 4];
     }
-    if material {
+    if prefix != 0 {
         c[GPU_CB_RENDER + 8] = native[render + 8];
         c[GPU_CB_RENDER + 9] = native[render + 9];
-    }
-    if world {
-        c[GPU_RECORD_INSTANCE_WORD] = offset + 1;
+        c[GPU_RECORD_INSTANCE_WORD] = end - 63;
         c[GPU_RECORD_INSTANCE_BLOCKS] += 1;
-        if direct {
+        if ready == GPU_NATIVE_TEMPLATE_POSITION {
             // Borrowed position words have no canonical Transform revision.
             c[current] = 0;
             c[current + 1] = 0;
             c[current + 2] = 0;
             c[current + 3] = 0;
-        } else if !staged_world {
+        } else if ready != GPU_NATIVE_TEMPLATE_WORLD {
             c[current] = model[revision];
             c[current + 1] = model[revision + 1];
             c[current + 2] = model[revision + 2];
@@ -357,15 +354,13 @@ fn gpu_mesh_draw_template(
     true
 }
 
-// A single directory entry supplies two DMA words and uses the staged tint.
-// A linked run also supplies two tint words per entry. Both use a fresh World
-// per meshlet, with a raster prefix only when the binding changes.
-fn gpu_mesh_draw_staged(
+// Each linked row supplies two DMA words and two tint words. Reserve a
+// fresh World per row, with one raster prefix if the binding changes.
+fn gpu_mesh_draw_linked_tints(
     mut c: Array<u16>,
     native: Array<u16>,
     rows: Array<u16>,
     count: u16,
-    linked_tints: bool,
 ) -> bool {
     let render = GPU_SCRATCH_RENDER;
     let raster = c[GPU_CB_RENDER] != native[render]
@@ -387,12 +382,8 @@ fn gpu_mesh_draw_staged(
     }
 
     let source = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
-    let written = if linked_tints {
-        gpu_window_write_tint_worlds(sector, source, rows, count)
-    } else {
-        gpu_window_write_world(sector, source)
-    };
-    if !written || !gpu_mesh_write_linked_tint_commands(c, native, rows, sector, count, raster)
+    if !gpu_window_write_tint_worlds(sector, source, rows, count)
+        || !gpu_mesh_write_linked_tint_commands(c, native, rows, sector, count, raster)
     {
         c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
         return false;

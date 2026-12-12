@@ -3213,7 +3213,7 @@ fn gpu_api_record_linked_tints(
     native[render] = texture;
     native[render + 1] = material[2u16] | ((filter & 255) << 5);
     native[render + 4] = c[GPU_CB_STATE + GPU_STATE_CONTROL] | 32 | (filter & 65280);
-    if !gpu_mesh_draw_staged(c, native, rows, count, true) {
+    if !gpu_mesh_draw_linked_tints(c, native, rows, count) {
         // An actual output failure has already poisoned this recording.
         gpu_api_checked(c[GPU_RECORD_PHASE] != RecordPhase::Poisoned as u16, GpuCheck::Mesh);
         return false;
@@ -3580,11 +3580,7 @@ fn gpu_api_draw_unlit_material(
                 .add((draw.first * 2) as i16)
                 .as_u16_array()
         };
-        if direct && draw.length == 1 {
-            gpu_mesh_draw_staged(c, native, entries, 1, false)
-        } else {
-            gpu_mesh_draw_template(slot, c, native, model, entries, draw.length)
-        }
+        gpu_mesh_draw_template(slot, c, native, model, entries, draw.length)
     } else {
         gpu_mesh_draw_range(slot, mesh, model, native, draw.first, draw.length)
     };
