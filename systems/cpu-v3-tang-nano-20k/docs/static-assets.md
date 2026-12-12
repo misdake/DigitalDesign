@@ -60,10 +60,17 @@ is `align`; resource format is carried by its native description, not a kind tag
 Ordinary CPU data remains a normal const/static declaration.
 
 The system supplies banks after subtracting existing project COPY/ZERO resources.
-Allocation uses deterministic first fit in source-load/declaration order, preferring
-the high bank and then the low bank. Assets cannot cross banks or overwrite
+The default layout uses first fit in source-load/declaration order. Both layouts
+prefer the high bank and then the low bank. Assets cannot cross banks or overwrite
 framebuffers, command slots or previous allocations. Descriptions are recompiled
 when placement changes; RCC receives approved ranges, not board memory-map constants.
+
+The combined Tank Racer image plans live assets and working buffers together.
+It places requests with alignment above 256 bytes in decreasing alignment order,
+then fills gaps with the remaining requests in decreasing sector count. The
+compiler validates the final extent against
+the measured description before writing sector references. Explicit boot
+COPY and ZERO ranges are reserved before planning either layout.
 
 The configured ranges are left-closed/right-open physical byte addresses:
 
@@ -193,9 +200,9 @@ are independent allocations, not a contiguous physical struct.
 
 Immutable const/static declarations may be marked. References to a declaration
 reuse its allocation; separate calls to an allocating helper request separate
-storage. An allocating call outside a marked declaration is rejected. The same
-ordered first-fit allocator places assets first and buffers second, avoiding
-fixed resources and all previous allocations. Buffers are sector-rounded and
+storage. An allocating call outside a marked declaration is rejected. The default
+layout places assets before buffers. The combined Tank Racer image uses the joint
+layout described above. Buffers are sector-rounded and
 initialized by CB06 ZERO, without adding a Flash payload. The exported
 `application.buffers.json` lists each request's owning declaration, byte address,
 reserved byte count and effective alignment; a composite may own several rows.

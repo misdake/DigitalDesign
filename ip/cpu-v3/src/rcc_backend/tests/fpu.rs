@@ -1,6 +1,133 @@
 use super::*;
 use crate::rcc_backend::abi::REG_SP;
 
+#[test]
+fn leaf_consumes_abi_operands_and_produces_the_return_in_place() {
+    let source = r#"
+        #[inline(never)] fn diff(a: fix32, b: fix32) -> fix32 { a - b }
+        fn main() {
+            let a = fix32::from_int(7);
+            let b = fix32::from_int(2);
+            let d = diff(a, b);
+            let e = diff(b, a);
+            halt((d - e).to_int() as u16);
+        }
+    "#;
+    let program = compile(source, CompilerOptions::default());
+    let body = program.listing.split("diff @").nth(1).unwrap();
+    let sub = body.lines().find(|line| line.contains("sub f")).unwrap();
+    assert!(sub.contains("sub f0, f4, f5"), "{sub}");
+    assert_eq!(execute(program).0, 10);
+}
+
+#[test]
+fn fpu_arguments_do_not_force_integer_callee_saves() {
+    let source = r#"
+        #[inline(never)] fn difference(a: vec4, b: vec4) -> vec4 { a - b }
+        fn main() {
+            let a = fix32::from_int(3);
+            let v = vec4::new(a, a, a, a);
+            halt(difference(v, v).x().to_int() as u16);
+        }
+    "#;
+    let program = compile(source, CompilerOptions::default());
+    let body = program.listing.split("difference @").nth(1).unwrap();
+    assert!(
+        body.lines().nth(1).unwrap().starts_with("# frame 0 "),
+        "{body}"
+    );
+    assert_eq!(execute(program).0, 0);
+}
+
+#[test]
+fn fixed_min_max_emit_signed_scalar_and_vector_instructions() {
+    let source = r#"
+        const EXPECTED: fix32 = fix32::from_words(0, 0x8000).min(fix32::one());
+        #[inline(never)]
+        fn choose(a: vec3, b: vec3, c: fix32, d: fix32) -> bool {
+            let low = a.min(b);
+            let high = a.max(b);
+            c.min(d) == EXPECTED && d.max(c) == fix32::one()
+                && low.x() == fix32::from_int(-9) && high.x() == fix32::one()
+                && low.y() == high.y() && low.z() == fix32::from_int(-3)
+                && high.z() == fix32::from_int(-2)
+        }
+        fn main() {
+            let a = vec3::new(fix32::from_int(-9), fix32::zero(), fix32::from_int(-2));
+            let b = vec3::new(fix32::one(), fix32::zero(), fix32::from_int(-3));
+            halt(choose(a, b, fix32::from_words(0, 0x8000), fix32::one()) as u16);
+        }
+    "#;
+    let options = CompilerOptions::default();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/rcc-rustc-tests/fixed-min-max");
+    let ir = rcc::frontend::compile_program_named_checked(
+        "min-max.rs",
+        source,
+        &options,
+        &rcc::frontend::rustc_check::RustcCheck::new(directory),
+        &mut |name| Err(format!("unexpected module {name}")),
+    )
+    .unwrap();
+    let program = crate::rcc_backend::try_compile(ir, &options, "main").unwrap();
+    let mut forms = [false; 4];
+    for line in disasm(&program).into_iter().filter(|line| line.wide) {
+        let index = usize::from(line.address - program.code_base);
+        let [first, second] = [program.words[index], program.words[index + 1]];
+        let field = match cpu_v3::decode_fpu_pair(first, second) {
+            cpu_v3::Instruction::FpuScalar {
+                subop: cpu_v3::FpuScalarSubop::Min,
+                ..
+            } => (0, 0x30),
+            cpu_v3::Instruction::FpuScalar {
+                subop: cpu_v3::FpuScalarSubop::Max,
+                ..
+            } => (1, 0x40),
+            cpu_v3::Instruction::FpuVector {
+                subop: cpu_v3::FpuVectorSubop::VMin,
+                len: cpu_v3::FpuVectorLength::Vec3,
+                ..
+            } => (2, 0x120),
+            cpu_v3::Instruction::FpuVector {
+                subop: cpu_v3::FpuVectorSubop::VMax,
+                len: cpu_v3::FpuVectorLength::Vec3,
+                ..
+            } => (3, 0x128),
+            _ => continue,
+        };
+        assert_eq!(second & 0x3ff, field.1);
+        forms[field.0] = true;
+    }
+    assert_eq!(forms, [true; 4], "{}", program.listing);
+    assert_no_partial_overlap(&program);
+    assert_eq!(execute(program).0, 1);
+}
+
+#[test]
+fn integer_constants_select_single_words_without_prefixes() {
+    let source = r#"
+        #[inline(never)]
+        fn offset(p: u16, q: u16) -> u16 { (p + 24) ^ (q - 512) }
+        #[inline(never)]
+        fn seed() -> u16 { 256 }
+        fn main() { halt(offset(seed(), 4)); }
+    "#;
+    let program = compile(source, CompilerOptions::default());
+    for (mnemonic, expected) in [("ldc ", 0xa706), ("addc ", 0xab02), ("addc ", 0xab0f)] {
+        assert!(
+            disasm(&program).iter().any(|line| {
+                let index = usize::from(line.address - program.code_base);
+                !line.wide
+                    && line.text.starts_with(mnemonic)
+                    && (program.words[index] & 0xff0f) == expected
+            }),
+            "missing {expected:04x} in {}",
+            program.listing
+        );
+    }
+    assert_eq!(execute(program).0, 280 ^ 4u16.wrapping_sub(512));
+}
+
 /// Scalar `fix32` lowers end to end through the two-word v2 ISA:
 /// construction, arithmetic, unary operations, and numeric conversion.
 #[test]
@@ -34,6 +161,48 @@ fn scalar_fix32_raw_half_bridge_round_trips_words() {
             }
         "#;
     assert_eq!(run(source), 0x1234u16 ^ 0xabcdu16);
+}
+
+#[test]
+fn signed_word_products_preserve_low_bits_and_arithmetic_rounding() {
+    let mut source = String::from(
+        r#"
+        #[inline(never)]
+        fn low(x: i16, y: fix32) -> fix32 {
+            fmul_lo32(fix32::from_words(x as u16, (x >> 15) as u16), y)
+        }
+        #[inline(never)]
+        fn shifted(x: i16, y: fix32) -> fix32 {
+            fmul_shr8(y, fix32::from_words(x as u16, (x >> 15) as u16))
+        }
+        fn main() {
+            let y = fix32::from_words(1, 32768);
+        "#,
+    );
+    for x in [i16::MIN, -1, 0, i16::MAX] {
+        for (name, shift) in [("low", 0), ("shifted", 8)] {
+            let value = (i64::from(x) * i64::from(i32::MIN + 1)) >> shift;
+            source.push_str(&format!(
+                "if {name}({}u16 as i16, y) != fix32::from_words({}, {}) {{ halt(1); }}\n",
+                x as u16,
+                value as u16,
+                (value >> 16) as u16,
+            ));
+        }
+    }
+    source.push_str("halt(0x600d); }");
+    let program = compile(&source, CompilerOptions::default());
+    assert!(
+        program.listing.contains("mul.shr24 "),
+        "{}",
+        program.listing
+    );
+    assert!(
+        !program.listing.contains("mul.lo32 "),
+        "{}",
+        program.listing
+    );
+    assert_eq!(execute(program).0, 0x600d);
 }
 
 #[test]
@@ -410,10 +579,7 @@ fn scalar_fix32_add_emits_exact_two_word_words() {
         rcc::frontend::FrontendDebug::default(),
     )
     .unwrap();
-    // Pin the allocator/codegen contract, not merely decoder round-tripping:
-    // the two ABI inputs are moved to f29/f28, the destructive ADD reuses
-    // f28 as its destination, and the resulting pair is exactly these two
-    // architectural words.
+    // ADD reads the two ABI inputs and writes the return register directly.
     let mut found = Vec::new();
     let mut index = 0;
     while index + 1 < program.words.len() {
@@ -429,8 +595,8 @@ fn scalar_fix32_add_emits_exact_two_word_words() {
         }
         index += 1;
     }
-    assert_eq!(found, vec![(4, 29, 28, 28)], "{}", program.listing);
-    assert_eq!(&program.words[4..6], &[0xd75c, 0x7000]);
+    assert_eq!(found, vec![(0, 4, 5, 0)], "{}", program.listing);
+    assert_eq!(&program.words[..2], &[0xd105, 0x0000]);
 }
 
 /// C3 lowers the scalar special functions to the two-word SCALAR special
@@ -528,7 +694,7 @@ fn compiled_special_functions_match_the_reference_model() {
 /// The vector lowering emits the exact two-word VECTOR encoding. A vec3
 /// `VADD` packs `Fa`/`Fb` into word 0 and `Fd`/len/subop/mode into word 1;
 /// this hand-built IR pins the allocator/codegen contract, including the
-/// in-place destination reuse of the first source.
+/// direct use of the ABI argument and return ranges.
 #[test]
 fn vector_vadd_emits_exact_two_word_words() {
     use rcc::{FpuBinOp, FuncBuilder, RegClass};
@@ -566,13 +732,12 @@ fn vector_vadd_emits_exact_two_word_words() {
     }
     assert_eq!(
         found,
-        vec![(12, 31, 28, 28, cpu_v3::FpuVectorLength::Vec3)],
+        vec![(0, 4, 7, 0, cpu_v3::FpuVectorLength::Vec3)],
         "{}",
         program.listing
     );
-    // VADD.3 f28..f30, f31..f33, f28..f30 (in-place with Fb):
-    // word0 = 0xC000 | (Fa=31 << 6) | Fb=28; word1 = Fd=28 << 10 | len=01 << 8.
-    assert_eq!(&program.words[12..14], &[0xc7dc, 0x7100]);
+    // VADD.3 f0..f2 = f4..f6 + f7..f9.
+    assert_eq!(&program.words[..2], &[0xc107, 0x0100]);
 }
 
 /// `VMULS` pins the broadcast encoding: the scalar source shares word 0
@@ -613,13 +778,12 @@ fn vector_vmuls_emits_exact_two_word_words() {
     }
     assert_eq!(
         found,
-        vec![(8, 29, 28, 29, cpu_v3::FpuVectorLength::Vec3)],
+        vec![(0, 4, 7, 0, cpu_v3::FpuVectorLength::Vec3)],
         "{}",
         program.listing
     );
-    // VMULS.3 f29..f31 = f29..f31 * f28:
-    // word0 = 0xC000 | (Fa=29 << 6) | Fb=28; word1 = Fd=29 << 10 | len=01 | VMULS(3) << 3.
-    assert_eq!(&program.words[8..10], &[0xc75c, 0x7518]);
+    // VMULS.3 f0..f2 = f4..f6 * f7.
+    assert_eq!(&program.words[..2], &[0xc107, 0x0118]);
 }
 
 /// A vector live across a call spills through wide FLDV/FSTV traffic: the

@@ -62,7 +62,7 @@ pub(super) fn prepare(
     origins: &[Option<PathBuf>],
     banks: &[AssetBank],
 ) -> Result<Assets, (usize, syn::Error)> {
-    prepare_live(files, names, origins, banks, &Default::default())
+    prepare_live(files, names, origins, banks, &Default::default(), None)
 }
 
 pub(super) fn prepare_live(
@@ -71,6 +71,7 @@ pub(super) fn prepare_live(
     origins: &[Option<PathBuf>],
     banks: &[AssetBank],
     live: &super::liveness::Live,
+    locations: Option<&[super::storage::Placement]>,
 ) -> Result<Assets, (usize, syn::Error)> {
     let mut result = Assets::default();
     let mut allocator = super::storage::Allocator::new(banks)
@@ -244,7 +245,16 @@ pub(super) fn prepare_live(
                 .ok_or_else(|| fail("asset size overflow"))?;
             let used = live.contains(&ident.to_string());
             let address = if used {
-                allocator.allocate(data.len(), align).map_err(fail)?.start
+                if let Some(locations) = locations {
+                    locations
+                        .get(result.placed.len())
+                        .ok_or_else(|| fail("missing planned asset placement"))?
+                        .checked_range(data.len(), align)
+                        .map_err(fail)?
+                        .start
+                } else {
+                    allocator.allocate(data.len(), align).map_err(fail)?.start
+                }
             } else {
                 0
             };

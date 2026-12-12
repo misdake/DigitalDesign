@@ -332,6 +332,7 @@ fn compile_with_check(
         ParseChecks {
             asset_banks: opts.asset_banks(),
             asset_dependencies: opts.asset_dependencies(),
+            pack_storage: opts.pack_storage(),
             resources: Some(resource::Sources {
                 origins: &origins,
                 approved_roots,
@@ -462,6 +463,7 @@ fn prepend_init_block(main: &mut IrFunc, insts: Vec<Instr>, detail: String) {
 struct ParseChecks<'a> {
     asset_banks: &'a [static_assets::AssetBank],
     asset_dependencies: &'a [(String, String)],
+    pack_storage: bool,
     gpu_debug: bool,
     resources: Option<resource::Sources<'a>>,
     rustc: Option<&'a rustc_check::RustcCheck>,
@@ -498,12 +500,45 @@ fn parse_files(
         Default::default()
     };
     storage_live.follow(checks.asset_dependencies, &labels.storage);
+    let origins = checks.resources.map_or(&[][..], |sources| sources.origins);
+    let mut plan = None;
+    if checks.pack_storage {
+        // Measure descriptions before addresses compete for the fitted banks.
+        // The real pass below checks every extent against the plan again.
+        let mut measured_files = files.clone();
+        let measurement = [storage::MEASUREMENT_BANK];
+        let measured_assets = static_assets::prepare_live(
+            &mut measured_files,
+            file_names,
+            origins,
+            &measurement,
+            &storage_live,
+            None,
+        )?;
+        let measured_storage = static_buffers::prepare(
+            &mut measured_files,
+            &measurement,
+            &[],
+            &domains,
+            &storage_live,
+            None,
+        )?;
+        plan = Some(
+            storage::pack(
+                checks.asset_banks,
+                &measured_assets.placed,
+                &measured_storage.buffers,
+            )
+            .map_err(|error| (0, syn::Error::new(proc_macro2::Span::call_site(), error)))?,
+        );
+    }
     let mut assets = static_assets::prepare_live(
         &mut files,
         file_names,
-        checks.resources.map_or(&[][..], |sources| sources.origins),
+        origins,
         checks.asset_banks,
         &storage_live,
+        plan.as_ref().map(|plan| plan.assets.as_slice()),
     )?;
     for asset in assets.placed.iter_mut().chain(&mut assets.discarded) {
         if let Some(label) = labels.storage.get(&asset.name) {
@@ -516,6 +551,7 @@ fn parse_files(
         &assets.placed,
         &domains,
         &storage_live,
+        plan.map(|plan| plan.buffers),
     )?;
     assets.buffers = storage.buffers;
     for buffer in &mut assets.buffers {
@@ -6394,8 +6430,7 @@ fn fpu_associated_call(
     }
 }
 
-/// Methods on fix32/vec2/vec3/vec4 values. Vectors expose lane access and
-/// component-wise unary subops; `fix32` also exposes raw halves and conversions.
+/// Methods on fix32/vec2/vec3/vec4 values, including lane-wise min and max.
 fn fpu_method(
     l: &mut FnLower,
     base: VReg,
@@ -6403,6 +6438,26 @@ fn fpu_method(
     m: &syn::ExprMethodCall,
 ) -> Result<Val, syn::Error> {
     let method = m.method.to_string();
+    let extremum = match method.as_str() {
+        "min" => Some(FpuBinOp::Min),
+        "max" => Some(FpuBinOp::Max),
+        _ => None,
+    };
+    if let Some(op) = extremum {
+        if m.args.len() != 1 {
+            return Err(err(m, format!("{method}() takes one operand")));
+        }
+        let (rhs, ty) = expr(l, &m.args[0])?.reg(l, &m.args[0], "fixed operand")?;
+        if ty != *base_ty {
+            return Err(err(m, format!("{method}() requires matching FPU types")));
+        }
+        let value = if *base_ty == Ty::Fix32 {
+            l.b.fpu_bin(op, base, rhs)
+        } else {
+            l.b.fpu_vec_bin(op, base, rhs, base_ty.fpu_lanes())
+        };
+        return Ok(Val::V(value, ty));
+    }
     if *base_ty == Ty::Fix32
         && matches!(
             method.as_str(),

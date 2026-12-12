@@ -78,6 +78,8 @@ pub(super) fn method(
         "wrapping_add"
             | "wrapping_sub"
             | "wrapping_mul"
+            | "min"
+            | "max"
             | "less_than"
             | "less_or_equal"
             | "greater_than"
@@ -96,6 +98,8 @@ pub(super) fn method(
             "wrapping_add" => fixed(value.wrapping_add(rhs).0),
             "wrapping_sub" => fixed(value.wrapping_sub(rhs).0),
             "wrapping_mul" => fixed(value.wrapping_mul(rhs).0),
+            "min" => fixed(value.min(rhs).0),
+            "max" => fixed(value.max(rhs).0),
             "less_than" => Value::Bool(value.less_than(rhs)),
             "less_or_equal" => Value::Bool(value.less_or_equal(rhs)),
             "greater_than" => Value::Bool(value.greater_than(rhs)),

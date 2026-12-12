@@ -691,6 +691,20 @@ impl fix32 {
     pub const fn equals(self, rhs: Self) -> bool {
         self.0 == rhs.0
     }
+    pub const fn min(self, rhs: Self) -> Self {
+        if self.0 < rhs.0 {
+            self
+        } else {
+            rhs
+        }
+    }
+    pub const fn max(self, rhs: Self) -> Self {
+        if self.0 > rhs.0 {
+            self
+        } else {
+            rhs
+        }
+    }
     /// Const conversion is quantized once; runtime uses the Q16.16 coefficient.
     pub const fn to_radians(self) -> Self {
         Self(crate::fixed_math::radians(self.0))
@@ -804,6 +818,20 @@ macro_rules! fpu_vec {
             }
             pub fn abs(self) -> $name {
                 self.map(fix32_abs)
+            }
+            pub fn min(self, rhs: Self) -> Self {
+                let mut lanes = [fix32::zero(); 4];
+                for i in 0..$lanes {
+                    lanes[i] = self.0[i].min(rhs.0[i]);
+                }
+                Self(lanes)
+            }
+            pub fn max(self, rhs: Self) -> Self {
+                let mut lanes = [fix32::zero(); 4];
+                for i in 0..$lanes {
+                    lanes[i] = self.0[i].max(rhs.0[i]);
+                }
+                Self(lanes)
             }
             pub fn floor(self) -> $name {
                 self.map(fix32_floor)

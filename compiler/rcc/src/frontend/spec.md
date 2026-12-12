@@ -233,6 +233,7 @@ they are not part of this surface.
 | vector arithmetic | same-width `vecN + vecN`, `-`, `*`, unary `-` | component-wise `VADD`, `VSUB`, `VMUL`, `VNEG` |
 | scalar-vector multiply | `vecN * fix32`, `fix32 * vecN` | broadcast scalar multiply (`VMULS`) |
 | comparison | `fix32 == != < <= > >= fix32` | signed scalar `CMP`; vectors have no compare/mask operation |
+| minimum and maximum | `a.min(b)`, `a.max(b)` on matching `fix32` or `vecN` types | signed scalar `FMIN`/`FMAX` or component-wise `VMIN`/`VMAX` |
 | absolute value | `x.abs()` on `fix32` or `vecN` | scalar or component-wise absolute value |
 | rounding | `.floor()`, `.ceil()`, `.round()`, `.trunc()` on `fix32` | scalar-only; vector methods are rejected, so apply to individual lanes; `round` is round-half-up and `trunc` is toward zero |
 | vec4 memory load | `vec4::import(ptr: Ptr) -> vec4` | `FLDV4`: four adjacent Q16.16 values, each stored as low word then high word |
@@ -257,6 +258,12 @@ available in constant expressions. They multiply the signed bit patterns
 and copy the selected 32 bits to the result. Use `fix32::from_words` to
 construct raw inputs and `.lo_bits()` / `.hi_bits()` to extract the result.
 The caller tracks the binary point. Ordinary `fix32 * fix32` uses bits `[47:16]`.
+When a sign-extended 16-bit operand feeds only a raw low or shift-8 product,
+RCC can use the integer-to-Q16 conversion and read bits `[47:16]` or `[55:24]`
+respectively. The extra 16 fractional bits cancel exactly, including for negative inputs.
+
+RCC-generated functions enter and return with ACC zero. Today each `fdot` lowers
+to one `DOTSTORE`, which clears ACC as part of the instruction.
 
 ## 6. Design decisions
 
@@ -280,12 +287,16 @@ The caller tracks the binary point. Ordinary `fix32 * fix32` uses bits `[47:16]`
 - **Integer `*` is supported** (hardware MUL on CpuV3, `mul_16x16` library call on CpuV2), and so
   are `/` and `%` (the rcc_std `div` module, §1.2); a zero divisor is defined there — `x / 0` is
   `0` and `x % 0` is `x` on the target — while the bare host operator still panics.
+  For the low 16 bits, CpuV3 doubles with ADD and scales by larger constant powers of two
+  with a left shift. Shifted product windows retain their own multiply instructions.
 - **FPU values live in the F register file**: the FPU v2 file is `F0..F63`, one scalar Q16.16
   value per register. A `fix32` value occupies one register; `vec2`/`vec3`/`vec4` occupy a
   consecutive range of 2/3/4 scalar registers. The FPU ABI
   reserves `F0..F3` for returns, places arguments compactly from `F4` (up to `F27` for six `vec4`
-  values), allocates `F28..F62`, and keeps `F63` as the parallel-move scratch; all F registers are
-  caller-saved and ACC is caller-clobbered. Instruction selection must avoid the design's
+  values), allocates ordinary temporaries in `F28..F62`, and keeps `F63` as the parallel-move scratch.
+  A scalar or vector copy can stay in its matching ABI range when its live interval fits
+  between calls and respects all fixed ranges. The default ABI treats all F registers and
+  ACC as caller-clobbered. Instruction selection must avoid the design's
   partial-overlap case (destination range partially overlapping a source range); a shared base
   (in-place) is legal.
 
@@ -794,9 +805,10 @@ unclassified allocation nonconvergence remain errors. There is no panic catcher 
 iterative trial-compilation search.
 
 The default compilation limits are 32 reachable instruction/phi/terminator nodes,
-eight blocks and 48 source vregs per callee; two expansion levels; cumulative
-introduced clone/glue nodes at most `max(32, ceil(original caller nodes / 4))` per
-caller. Explicitly hinted leaf calls with an FPU argument or result may use
+eight blocks and 48 source vregs per callee, and two expansion levels.
+The caller growth budget is `max(32, ceil(original caller nodes / 4))`.
+A single-block leaf with one to four instructions before its return charges
+the body alone. Other expansions charge all introduced clone and glue nodes. Explicitly hinted leaf calls with an FPU argument or result may use
 up to 16 additional nodes within that caller. These calls can eliminate the
 need to spill live FPU values at the call boundary. Automatic and integer-only
 calls retain the regular allowance. There is no default program-wide node
@@ -887,18 +899,21 @@ return in block layout keeps the tail in place; earlier returns jump to it after
 their ABI return-value moves. This reduces code size at a possible extra branch
 on those paths, without changing cleanup or saved-register semantics.
 
-Register allocation reconstructs spilled single-definition GPR immediates at
-their uses instead of assigning stack homes. Phi/multiply-defined values and FPU
-spills retain ordinary homes; frame addresses are not reconstructed. Phi spill
-edges read every old input before any destination stack home
-is overwritten. Loop-carried chains and swaps retain simultaneous phi semantics
-even when both sides spill.
+Register allocation reconstructs single-definition GPR immediates and fixed
+frame addresses at their uses when they spill. Each address refers to its
+original local or FPU spill slot. Phi results, multiply-defined values and FPU
+data retain ordinary spill homes. Phi spill edges read every old input before
+any destination stack home is overwritten. Loop-carried chains and swaps retain
+simultaneous phi semantics even when both sides spill.
+
+CPU V3 prefers the caller-saved temporary `r15` before opening a new integer
+callee-save slot. GPR and FPU save sets are derived independently.
 After allocation, adjacent exact stack store/reloads become register copies, preserving
-the load's definition. Within a reachable block, repeated immediate definitions
-in an unchanged physical register also become copies (and emit no word when
-registers match). Calls, static-initialization scratch use and GPR definitions
-invalidate the relevant physical knowledge. These steps do not extend allocated
-live intervals or move memory operations across intervening instructions.
+the load's definition. Within a reachable block, repeated immediates and fixed
+frame addresses in an unchanged physical register also become copies (and emit
+no word when registers match). Calls, static-initialization scratch use and GPR
+definitions invalidate the relevant physical knowledge. These steps do not extend
+allocated live intervals or move memory operations across intervening instructions.
 
 Local scalar-word repeat initializers with more than 32 elements use an
 eight-word fill loop plus an exact tail; shorter repeats remain unrolled. The

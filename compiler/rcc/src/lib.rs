@@ -27,6 +27,10 @@ pub trait RccConfig {
     fn asset_banks(&self) -> &[frontend::static_assets::AssetBank] {
         &[]
     }
+    /// Plan live external assets and working buffers together.
+    fn pack_storage(&self) -> bool {
+        false
+    }
     /// External pointer edges supplied by the asset producer, before placement.
     fn asset_dependencies(&self) -> &[(String, String)] {
         &[]

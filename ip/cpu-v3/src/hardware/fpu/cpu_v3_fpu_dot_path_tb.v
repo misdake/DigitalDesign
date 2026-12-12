@@ -596,7 +596,7 @@ initial begin
     run_dot(6'd0, 6'd16, 6'd0, 2'b10, DOT, 3'b000);
     run_dot(6'd0, 6'd16, 6'd0, 2'b10, DOTADD, 3'b000);
     run_dot(6'd0, 6'd16, 6'd0, 2'b10, DOTADD, 3'b000);
-    run_dotstore(6'd0, 6'd16, 6'd39, 2'b10, 3'b000);
+    run_dotstore(6'd1, 6'd17, 6'd39, 2'b10, 3'b000);
 
     // Negative-heavy operands.
     set_reg(9'd4, 32'h80000000);  // large negative

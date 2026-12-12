@@ -687,3 +687,16 @@ fn multiply_lowers_to_hardware_windows_and_muli() {
     // 0xfe01 ^ 0x00fe ^ 0x0000 ^ 0x08f7 = 0xf608
     assert_eq!(run(source), 0xf608);
 }
+
+#[test]
+fn low_power_of_two_products_wrap_without_muli() {
+    let source = r#"
+        #[inline(never)] fn products(a: u16) -> u16 {
+            (a * 2) ^ (a * 16) ^ (a * 32768)
+        }
+        fn main() { halt(products(0x8003)); }
+    "#;
+    let program = compile(source, CompilerOptions::default());
+    assert!(!has_prefix(&program, "muli"), "{}", program.listing);
+    assert_eq!(run(source), 0x8036);
+}

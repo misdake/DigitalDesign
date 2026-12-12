@@ -1,5 +1,5 @@
 //! Placement shared by immutable assets and zero-initialized working storage.
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
 /// An available, non-overlapping byte range approved by the system/packer.
 #[derive(Clone, Debug)]
@@ -9,6 +9,90 @@ pub struct StorageBank {
 
 pub(super) const SECTOR_BYTES: usize = 128;
 const ADDRESS_BYTES: usize = 65536 * SECTOR_BYTES;
+
+pub(super) const MEASUREMENT_BANK: StorageBank = StorageBank {
+    bytes: 0..ADDRESS_BYTES,
+};
+
+#[derive(Clone, Default)]
+pub(super) struct Placement {
+    bytes: Range<usize>,
+    alignment: usize,
+}
+
+impl Placement {
+    pub(super) fn checked_range(
+        &self,
+        size: usize,
+        alignment: usize,
+    ) -> Result<Range<usize>, &'static str> {
+        if size.div_ceil(SECTOR_BYTES) != self.bytes.len() / SECTOR_BYTES
+            || self.alignment != alignment
+        {
+            return Err("storage size or alignment depends on its provisional address");
+        }
+        Ok(self.bytes.clone())
+    }
+}
+
+pub(super) struct Plan {
+    pub assets: Vec<Placement>,
+    pub buffers: Vec<Placement>,
+}
+
+pub(super) fn pack(
+    banks: &[StorageBank],
+    assets: &[super::static_assets::StaticAsset],
+    buffers: &[super::static_buffers::StaticBuffer],
+) -> Result<Plan, String> {
+    let mut allocator = Allocator::new(banks)?;
+    let mut requests = Vec::with_capacity(assets.len() + buffers.len());
+    requests.extend(
+        assets
+            .iter()
+            .enumerate()
+            .map(|(index, asset)| (false, index, &asset.name, asset.data.len(), asset.alignment)),
+    );
+    requests.extend(
+        buffers
+            .iter()
+            .enumerate()
+            .map(|(index, buffer)| (true, index, &buffer.name, buffer.bytes, buffer.alignment)),
+    );
+    // Reserve the entries with stronger placement constraints first. The
+    // remaining sectors and texture pairs can fill earlier alignment gaps.
+    requests.sort_by_key(|&(_, _, _, bytes, alignment)| {
+        if alignment > 2 * SECTOR_BYTES {
+            (
+                false,
+                Reverse(alignment),
+                Reverse(bytes.div_ceil(SECTOR_BYTES)),
+            )
+        } else {
+            (
+                true,
+                Reverse(bytes.div_ceil(SECTOR_BYTES)),
+                Reverse(alignment),
+            )
+        }
+    });
+    let mut plan = Plan {
+        assets: vec![Placement::default(); assets.len()],
+        buffers: vec![Placement::default(); buffers.len()],
+    };
+    for (buffer, index, name, size, alignment) in requests {
+        let bytes = allocator
+            .allocate(size, alignment)
+            .map_err(|error| format!("{name} ({size} bytes, alignment {alignment}): {error}"))?;
+        let locations = if buffer {
+            &mut plan.buffers
+        } else {
+            &mut plan.assets
+        };
+        locations[index] = Placement { bytes, alignment };
+    }
+    Ok(plan)
+}
 
 pub(super) struct Allocator {
     banks: Vec<Range<usize>>,
@@ -78,5 +162,36 @@ impl Allocator {
             }
         }
         Err("no approved storage bank can satisfy size and alignment")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::{static_assets::StaticAsset, static_buffers::StaticBuffer};
+
+    #[test]
+    fn leaves_aligned_working_space_before_placing_sector_assets() {
+        let banks = [StorageBank { bytes: 1024..2048 }];
+        let asset = StaticAsset {
+            name: "asset".into(),
+            address: 0,
+            alignment: 128,
+            data: vec![0; 448],
+        };
+        let buffer = StaticBuffer {
+            name: "buffer".into(),
+            address: 0,
+            bytes: 512,
+            alignment: 1024,
+        };
+        let mut old = Allocator::new(&banks).unwrap();
+        old.allocate(asset.data.len(), asset.alignment).unwrap();
+        assert!(old.allocate(buffer.bytes, buffer.alignment).is_err());
+
+        let plan = pack(&banks, &[asset], &[buffer]).unwrap();
+        assert_eq!(plan.assets[0].bytes, 1536..2048);
+        assert_eq!(plan.buffers[0].bytes, 1024..1536);
+        assert!(plan.assets[0].checked_range(640, 128).is_err());
     }
 }

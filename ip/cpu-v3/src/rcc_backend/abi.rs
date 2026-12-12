@@ -29,7 +29,8 @@ pub(super) const FPU_PRESERVED_REGISTERS: &[u8] = &[
 pub(super) const CPU_V3_REGISTER_CONVENTION: rcc::RegisterConvention = rcc::RegisterConvention {
     return_registers: &[0, 1],
     argument_registers: &[2, 3, 4, 5, 6, 7],
-    allocatable_registers: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15],
+    // Use the last caller-saved temporary before opening a callee-save slot.
+    allocatable_registers: &[0, 1, 2, 3, 4, 5, 6, 7, 15, 8, 9, 10, 11],
     caller_saved: &[0, 1, 2, 3, 4, 5, 6, 7, 15],
     callee_saved: &[8, 9, 10, 11],
     link_register: REG_LINK,
@@ -39,8 +40,9 @@ pub(super) const CPU_V3_REGISTER_CONVENTION: rcc::RegisterConvention = rcc::Regi
     // FPU v2 ABI (Q16.16, contiguous scalar ranges): F0..F3 returns, F4..F27
     // arguments placed compactly, F28..F62 ordinary allocation, F63 the
     // parallel-move scratch. All FPU registers are caller-saved and ACC is
-    // caller-clobbered. C0 freezes this layout; range-aware allocation for
-    // vec2/vec3/vec4 values lands with C2.
+    // caller-clobbered at the ISA level. RCC starts and ends each call with
+    // ACC zero. Any sequence that accumulates across instructions must
+    // consume and clear ACC within the same lowering.
     fpu: Some(rcc::FpuRegisterConvention {
         return_registers: &[0, 1, 2, 3],
         argument_registers: FPU_ARGUMENT_REGISTERS,

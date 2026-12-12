@@ -29,6 +29,7 @@ impl syn::parse::Parse for Alignment {
 }
 pub(super) struct Planner {
     pub(super) allocator: Allocator,
+    locations: Option<Vec<super::storage::Placement>>,
     pub(super) declarations: HashMap<String, usize>,
     pub(super) context: Option<(String, usize)>,
     pub(super) buffers: Vec<StaticBuffer>,
@@ -57,9 +58,17 @@ impl Planner {
         }
         let used = self.live.contains(name);
         let range = if used {
-            self.allocator
-                .allocate(bytes, alignment)
-                .map_err(|message| err(at, message))?
+            if let Some(locations) = &self.locations {
+                locations
+                    .get(self.buffers.len())
+                    .ok_or_else(|| err(at, "missing planned static buffer placement"))?
+                    .checked_range(bytes, alignment)
+                    .map_err(|message| err(at, message))?
+            } else {
+                self.allocator
+                    .allocate(bytes, alignment)
+                    .map_err(|message| err(at, message))?
+            }
         } else {
             0..bytes.div_ceil(128) * 128
         };
@@ -88,6 +97,7 @@ pub(super) fn prepare(
     assets: &[super::static_assets::StaticAsset],
     domains: &HashMap<usize, usize>,
     live: &super::liveness::Live,
+    locations: Option<Vec<super::storage::Placement>>,
 ) -> Result<Prepared, (usize, syn::Error)> {
     let mut declarations = HashMap::new();
     let mut statics = HashSet::new();
@@ -166,6 +176,7 @@ pub(super) fn prepare(
         &methods,
         Planner {
             allocator,
+            locations,
             declarations,
             context: None,
             buffers: vec![],
@@ -266,9 +277,16 @@ struct StaticBuffer {{ first_sector:u16,sector_count:u16 }}
 impl StaticBuffer {{ const fn new(bytes:usize,align:usize)->Self {{ Self{{first_sector:0,sector_count:1}} }} }}
 {source}
 "#)).unwrap()];
-        prepare(&mut files, banks, &[], &HashMap::new(), &Default::default())
-            .map(|p| p.buffers)
-            .map_err(|(_, e)| e.to_string())
+        prepare(
+            &mut files,
+            banks,
+            &[],
+            &HashMap::new(),
+            &Default::default(),
+            None,
+        )
+        .map(|p| p.buffers)
+        .map_err(|(_, e)| e.to_string())
     }
     #[test]
     fn nested_requests_share_dependency_placement_and_raise_alignment() {

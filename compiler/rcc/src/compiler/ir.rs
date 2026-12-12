@@ -102,6 +102,8 @@ pub enum FpuBinOp {
     Add,
     Sub,
     Mul,
+    Min,
+    Max,
 }
 
 /// Scalar F-register operations, including the selectable product window.
@@ -109,6 +111,8 @@ pub enum FpuBinOp {
 pub enum FpuScalarBinOp {
     Add,
     Sub,
+    Min,
+    Max,
     Mul(FpuMulWindow),
 }
 
@@ -118,6 +122,8 @@ impl From<FpuBinOp> for FpuScalarBinOp {
             FpuBinOp::Add => Self::Add,
             FpuBinOp::Sub => Self::Sub,
             FpuBinOp::Mul => Self::Mul(FpuMulWindow::Shift16),
+            FpuBinOp::Min => Self::Min,
+            FpuBinOp::Max => Self::Max,
         }
     }
 }
@@ -1121,6 +1127,8 @@ impl fmt::Display for Instr {
                 let op = match op {
                     FpuScalarBinOp::Add => "fadd",
                     FpuScalarBinOp::Sub => "fsub",
+                    FpuScalarBinOp::Min => "fmin",
+                    FpuScalarBinOp::Max => "fmax",
                     FpuScalarBinOp::Mul(FpuMulWindow::Shift16) => "fmul",
                     FpuScalarBinOp::Mul(FpuMulWindow::Low32) => "fmul.lo32",
                     FpuScalarBinOp::Mul(FpuMulWindow::Shift8) => "fmul.shr8",
@@ -1173,6 +1181,8 @@ impl fmt::Display for Instr {
                     FpuBinOp::Add => "vadd",
                     FpuBinOp::Sub => "vsub",
                     FpuBinOp::Mul => "vmul",
+                    FpuBinOp::Min => "vmin",
+                    FpuBinOp::Max => "vmax",
                 };
                 write!(f, "v{dst} = {op} v{lhs}, v{rhs}")
             }

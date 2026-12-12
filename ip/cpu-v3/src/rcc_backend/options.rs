@@ -22,6 +22,7 @@ pub struct CodeReplica {
 pub struct CompilerOptions {
     pub asset_banks: Vec<rcc::frontend::static_assets::AssetBank>,
     pub asset_dependencies: Vec<(String, String)>,
+    pub pack_storage: bool,
     pub gpu_debug: bool,
     /// Preserve F44..F62 across all calls in one consistently built RCC image.
     pub preserve_fpu_across_calls: bool,
@@ -49,6 +50,7 @@ impl Default for CompilerOptions {
         Self {
             asset_banks: Vec::new(),
             asset_dependencies: Vec::new(),
+            pack_storage: false,
             gpu_debug: false,
             preserve_fpu_across_calls: false,
             use_direct_call_clobbers: false,
@@ -92,6 +94,9 @@ impl RccConfig for CompilerOptions {
     }
     fn asset_banks(&self) -> &[rcc::frontend::static_assets::AssetBank] {
         &self.asset_banks
+    }
+    fn pack_storage(&self) -> bool {
+        self.pack_storage
     }
     fn gpu_debug(&self) -> bool {
         self.gpu_debug

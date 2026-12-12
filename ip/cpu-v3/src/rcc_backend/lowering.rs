@@ -519,11 +519,25 @@ fn lower_instruction(
                 }
                 IntOperand::Imm(value) => {
                     if matches!(window, cpu_v3::MultiplyWindow::Low) {
-                        // MULI: destructive multiply by the unsigned immediate
-                        if dst != lhs {
-                            lines.word(cpu_v3::move_register(dst, lhs));
+                        // Only the low product is equivalent to a wrapping shift.
+                        if *value == 2 {
+                            lines.word(cpu_v3::alu(AluOp::Add, dst, lhs, lhs));
+                        } else {
+                            if dst != lhs {
+                                lines.word(cpu_v3::move_register(dst, lhs));
+                            }
+                            if value.is_power_of_two() {
+                                if *value != 1 {
+                                    lines.word(cpu_v3::shift_immediate(
+                                        cpu_v3::ShiftOp::Left,
+                                        dst,
+                                        value.trailing_zeros() as u8,
+                                    ));
+                                }
+                            } else {
+                                emit_muli(lines, dst, *value);
+                            }
                         }
-                        emit_muli(lines, dst, *value);
                     } else {
                         // MUL8/MUL16 have no immediate form: materialize first
                         emit_load_immediate(lines, REG_TMP, *value);
@@ -703,6 +717,8 @@ fn lower_instruction(
             let (subop, mode) = match op {
                 FpuScalarBinOp::Add => (FpuScalarSubop::Add, 0),
                 FpuScalarBinOp::Sub => (FpuScalarSubop::Sub, 0),
+                FpuScalarBinOp::Min => (FpuScalarSubop::Min, 0),
+                FpuScalarBinOp::Max => (FpuScalarSubop::Max, 0),
                 FpuScalarBinOp::Mul(window) => {
                     let mode = match window {
                         FpuMulWindow::Shift16 => FpuMulMode::Shift16,
@@ -842,6 +858,8 @@ fn lower_instruction(
                 FpuBinOp::Add => FpuVectorSubop::VAdd,
                 FpuBinOp::Sub => FpuVectorSubop::VSub,
                 FpuBinOp::Mul => FpuVectorSubop::VMul,
+                FpuBinOp::Min => FpuVectorSubop::VMin,
+                FpuBinOp::Max => FpuVectorSubop::VMax,
             };
             emit_fpu_vector(
                 lines,
@@ -878,8 +896,6 @@ fn lower_instruction(
             );
         }
         Instr::FpuVecMove { dst, src } => {
-            // cycle-safe parallel move: any source/destination overlap is
-            // handled with the reserved F63 scratch
             let lanes = function.lanes(*dst);
             assert_eq!(
                 lanes,
@@ -888,10 +904,28 @@ fn lower_instruction(
             );
             let from_base = register(*src);
             let to_base = register(*dst);
-            let moves = (0..lanes)
-                .map(|lane| (from_base + lane, to_base + lane, RegClass::Fpu))
-                .collect::<Vec<_>>();
-            emit_parallel_moves(lines, &moves);
+            if from_base != to_base {
+                if from_base.abs_diff(to_base) >= lanes {
+                    emit_vector_move(lines, from_base, to_base, lanes);
+                } else {
+                    // Copy away from the overlapping portion before rewriting it.
+                    for index in 0..lanes {
+                        let lane = if from_base < to_base {
+                            lanes - 1 - index
+                        } else {
+                            index
+                        };
+                        emit_fpu_scalar(
+                            lines,
+                            from_base + lane,
+                            0,
+                            to_base + lane,
+                            FpuScalarSubop::Mov,
+                            0,
+                        );
+                    }
+                }
+            }
         }
         Instr::FpuVecConstruct { dst, lanes } => {
             let to_base = register(*dst);
@@ -1361,6 +1395,18 @@ fn emit_parallel_moves(lines: &mut Lines, moves: &[(u8, u8, RegClass)]) {
     }
 }
 
+fn emit_vector_move(lines: &mut Lines, from: u8, to: u8, lanes: u8) {
+    emit_fpu_vector(
+        lines,
+        from,
+        0,
+        to,
+        vector_length(lanes),
+        FpuVectorSubop::VMove,
+        0,
+    );
+}
+
 fn emit_parallel_moves_in_file(lines: &mut Lines, moves: &[(u8, u8)], class: RegClass) {
     let emit_move = |lines: &mut Lines, to: u8, from: u8| match class {
         RegClass::Gpr => lines.word(cpu_v3::move_register(to, from)),
@@ -1376,13 +1422,24 @@ fn emit_parallel_moves_in_file(lines: &mut Lines, moves: &[(u8, u8)], class: Reg
         .filter(|(from, to)| from != to)
         .collect::<Vec<_>>();
     while !pending.is_empty() {
-        if let Some(index) = pending.iter().enumerate().find_map(|(index, &(_, to))| {
-            (!pending
-                .iter()
-                .enumerate()
-                .any(|(other, &(from, _))| other != index && from == to))
-            .then_some(index)
-        }) {
+        let ready = |to| !pending.iter().any(|&(from, _)| from == to);
+        if let Some(index) = pending.iter().position(|&(_, to)| ready(to)) {
+            if class == RegClass::Fpu {
+                let (from, to) = pending[index];
+                // A VMOV may only replace lanes that are all ready and whose
+                // source and destination ranges are disjoint.
+                let width = (0..4.min(from.abs_diff(to)))
+                    .zip(&pending[index..])
+                    .take_while(|&(lane, &(src, dst))| {
+                        src == from + lane && dst == to + lane && ready(dst)
+                    })
+                    .count();
+                if width > 1 {
+                    emit_vector_move(lines, from, to, width as u8);
+                    pending.drain(index..index + width);
+                    continue;
+                }
+            }
             let (from, to) = pending.remove(index);
             emit_move(lines, to, from);
         } else {
@@ -1410,11 +1467,20 @@ fn emit_load_immediate(lines: &mut Lines, dst: u8, value: u16) {
             dst,
             value as i16,
         ));
+    } else if let Some(index) = constant_table_index(value) {
+        lines.word(cpu_v3::load_constant(dst, index));
     } else {
         for word in cpu_v3::load_immediate16(dst, value) {
             lines.word(word);
         }
     }
+}
+
+fn constant_table_index(value: u16) -> Option<u8> {
+    cpu_v3::CONSTANT_TABLE
+        .iter()
+        .position(|&entry| entry == value)
+        .map(|index| index as u8)
 }
 
 /// Emits a MULI (short u4, or PFX12 + full unsigned u16 bit pattern).
@@ -1439,6 +1505,11 @@ fn emit_immediate(
     // expressed with the opposite operation of its magnitude (equivalent
     // under wrapping arithmetic, also for the prefixed 16-bit form).
     if matches!(operation, ImmediateOp::Add | ImmediateOp::Sub) {
+        let adjustment = if operation == ImmediateOp::Sub {
+            value.wrapping_neg()
+        } else {
+            value
+        };
         let (operation, value) = if (value as i16) < 0 {
             let flipped = match operation {
                 ImmediateOp::Add => ImmediateOp::Sub,
@@ -1451,6 +1522,8 @@ fn emit_immediate(
         };
         if value <= 15 {
             lines.word(cpu_v3::immediate_unsigned(operation, dst, value as u8));
+        } else if let Some(index) = constant_table_index(adjustment) {
+            lines.word(cpu_v3::add_constant(dst, index));
         } else {
             let consumer = 0xa000 | ((operation as u16) << 8) | (u16::from(dst) << 4);
             for word in cpu_v3::prefixed(consumer, value) {

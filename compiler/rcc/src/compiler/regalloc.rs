@@ -245,13 +245,15 @@ fn allocate_with_spill_policy(
         if scan.spilled.is_empty() {
             let mut callee_saved: Vec<u8> = scan
                 .reg
-                .values()
-                .filter(|r| convention.callee_saved.contains(r))
-                .copied()
+                .iter()
+                .filter(|(v, r)| {
+                    f.class_of(**v) == RegClass::Gpr && convention.callee_saved.contains(r)
+                })
+                .map(|(_, &r)| r)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            // non-leaf functions must also preserve ra (calls clobber r13)
+            // Non-leaf functions also preserve the link register.
             if f.blocks.iter().any(|b| {
                 b.insts
                     .iter()
@@ -428,6 +430,17 @@ enum RematerializedValue {
     FpuSpillAddress(u16),
 }
 
+fn rematerialized_value(inst: &Instr) -> Option<(VReg, RematerializedValue)> {
+    match *inst {
+        Instr::LoadImm { dst, value } => Some((dst, RematerializedValue::Immediate(value))),
+        Instr::AddrOfLocal { dst, slot } => Some((dst, RematerializedValue::LocalAddress(slot))),
+        Instr::AddrOfFpuSpill { dst, slot } => {
+            Some((dst, RematerializedValue::FpuSpillAddress(slot)))
+        }
+        _ => None,
+    }
+}
+
 // Constants and frame addresses can already be present in the destination
 // register. Forget overwritten registers and stop tracking across calls.
 // No allocated live interval is extended.
@@ -444,16 +457,7 @@ fn reuse_allocated_gpr_values(f: &mut IrFunc, registers: &HashMap<VReg, u8>) {
             ) {
                 known.clear();
             }
-            let materialized = match *inst {
-                Instr::LoadImm { dst, value } => Some((dst, RematerializedValue::Immediate(value))),
-                Instr::AddrOfLocal { dst, slot } => {
-                    Some((dst, RematerializedValue::LocalAddress(slot)))
-                }
-                Instr::AddrOfFpuSpill { dst, slot } => {
-                    Some((dst, RematerializedValue::FpuSpillAddress(slot)))
-                }
-                _ => None,
-            };
+            let materialized = rematerialized_value(inst);
             if let Some((dst, value)) = materialized {
                 if let Some(&(src, old)) = known.get(&registers[&dst]) {
                     if old == value {
@@ -747,7 +751,7 @@ pub(crate) fn inst_defs(inst: &Instr) -> Vec<VReg> {
         Instr::Call { rets, .. } | Instr::CallPtr { rets, .. } => rets.clone(),
     }
 }
-fn term_uses(term: &Terminator) -> Vec<VReg> {
+pub(super) fn term_uses(term: &Terminator) -> Vec<VReg> {
     match term {
         Terminator::Jmp { .. } => vec![],
         Terminator::Br { cmp, .. } => match &cmp.rhs {
@@ -1534,7 +1538,10 @@ fn compute_affinity(f: &IrFunc) -> HashMap<VReg, Vec<VReg>> {
     for b in &f.blocks {
         for inst in &b.insts {
             match inst {
-                Instr::Mov { dst, src } | Instr::FpuMov { dst, src } => pair(*src, *dst),
+                Instr::Mov { dst, src }
+                | Instr::FpuMov { dst, src }
+                | Instr::FpuVecMove { dst, src }
+                | Instr::FpuFromHi { dst, src, .. } => pair(*src, *dst),
                 Instr::CMov { dst, fallback, .. } => pair(*fallback, *dst),
                 // Destructive two-address forms: the backend copies the first
                 // operand into the destination before the operation whenever
@@ -1780,6 +1787,21 @@ fn scan_class(
         } else {
             allocatable
         };
+        // Keep an ABI copy in place when its lifetime does not cross a
+        // call. Only borrow the exact pinned range of a matching copy.
+        let abi_copy = if class == RegClass::Fpu && !iv.crosses_call {
+            affinity.get(&v).and_then(|neighbors| {
+                neighbors.iter().find_map(|&other| {
+                    if f.class_of(other) == class && f.lanes(other) == lanes {
+                        abi.pinned.get(&other).copied()
+                    } else {
+                        None
+                    }
+                })
+            })
+        } else {
+            None
+        };
         // The destination of a hardware VECTOR op must keep its whole range
         // clear of F63 and satisfy the partial-overlap rule; a dot destination
         // additionally cannot sit too close to F63.
@@ -1800,7 +1822,7 @@ fn scan_class(
                 && !callee_saved.is_empty()
                 && group_clobbers.is_none();
             (lo..hi).all(|r| {
-                allocatable.contains(&(r as u8))
+                (abi_copy == Some(base) || allocatable.contains(&(r as u8)))
                     && group_clobbers.is_none_or(|mask| mask & (1 << r) == 0)
                     && (!preserve_fpu || callee_saved.contains(&(r as u8)))
             }) && !active.iter().any(|&(_, other, ab, al)| {
@@ -1846,20 +1868,17 @@ fn scan_class(
         let usable = |active: &[(u32, VReg, u8, u8)], reg: &HashMap<VReg, u8>, base: u8| {
             free(active, base, lanes) && constraint_ok(reg, base)
         };
-        // coalescing hint: prefer the affinity target's register
-        let preferred = affinity.get(&v).and_then(|neighbors| {
-            neighbors.iter().find_map(|a| {
-                if f.class_of(*a) != class {
+        // A live source or a call barrier may exclude the first choice.
+        // Keep looking for a legal coalescing partner before taking a free lane.
+        let mut chosen = abi_copy.filter(|&r| usable(&active, &reg, r)).or_else(|| {
+            affinity.get(&v)?.iter().find_map(|other| {
+                if f.class_of(*other) != class {
                     return None;
                 }
-                if let Some(&r) = abi.pinned.get(a) {
-                    Some(r)
-                } else {
-                    reg.get(a).copied()
-                }
+                let r = *abi.pinned.get(other).or_else(|| reg.get(other))?;
+                (prefs.contains(&r) && usable(&active, &reg, r)).then_some(r)
             })
         });
-        let mut chosen = preferred.filter(|&r| prefs.contains(&r) && usable(&active, &reg, r));
         if chosen.is_none() {
             for &r in prefs {
                 if usable(&active, &reg, r) {
@@ -1956,9 +1975,9 @@ impl SpillLocations {
                 }
             }
             for inst in &block.insts {
-                if let Instr::LoadImm { dst, .. } = inst {
-                    if spilled.contains(dst) {
-                        recipes.insert(*dst, inst.clone());
+                if let Some((dst, _)) = rematerialized_value(inst) {
+                    if spilled.contains(&dst) {
+                        recipes.insert(dst, inst.clone());
                     }
                 }
             }
@@ -1972,7 +1991,7 @@ impl SpillLocations {
     }
 }
 
-/// Rebuild single-definition GPR constants at their uses. Other GPR values get
+/// Rebuild constants and fixed frame addresses at their uses. Other GPR values get
 /// explicit stack homes; FPU values use aligned FLD/FST slots. Slot counters are
 /// monotonic across rewrite rounds so earlier homes cannot be clobbered.
 /// TODO(M5): pack slots of non-overlapping spills.
@@ -2073,7 +2092,8 @@ fn rewrite_spills(
         for mut inst in std::mem::take(&mut f.blocks[b].insts) {
             let line = old_lines.next().unwrap_or(None);
             // Cheap single-definition values are reconstructed at their uses.
-            if matches!(&inst, Instr::LoadImm { dst, .. } if locations.rematerialized.contains_key(dst))
+            if rematerialized_value(&inst)
+                .is_some_and(|(dst, _)| locations.rematerialized.contains_key(&dst))
             {
                 continue;
             }
@@ -2766,6 +2786,27 @@ mod spill_capacity_tests {
             .iter()
             .any(|i| matches!(i, Instr::LoadSp { .. } | Instr::StoreSp { .. })));
         assert!(f.blocks.iter().all(|b| b.insts.len() == b.lines.len()));
+    }
+
+    #[test]
+    fn spilled_frame_address_is_rebuilt_at_the_original_slot() {
+        let (mut b, _) = crate::FuncBuilder::new("address", 0, 1);
+        let slot = b.alloc_local_slots(4);
+        let address = b.addr_of_local(slot + 2);
+        b.call("opaque", &[address], 0);
+        b.ret(&[address]);
+        let mut f = b.finish();
+        let (mut gpr, mut fpu) = (0, 0);
+        rewrite_spills(&mut f, &[address], &mut gpr, &mut fpu).unwrap();
+        assert_eq!((gpr, fpu), (0, 0));
+        assert_eq!(
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter(|i| matches!(i, Instr::AddrOfLocal { slot: at, .. } if *at == slot + 2))
+                .count(),
+            2
+        );
     }
 
     #[test]

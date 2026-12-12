@@ -352,6 +352,13 @@ fn inline_calls_impl(
         }
         let count = nodes(callee);
         let cost = count + rets.len() + 1;
+        // A small straight-line body typically fits in the call and argument
+        // moves it replaces. Keep full clone accounting for the program limit.
+        let charge = if (2..=5).contains(&count) && blocks.len() == 1 && calls(callee).is_empty() {
+            count - 1
+        } else {
+            cost
+        };
         let exceeds_automatic_budget = automatic
             && (count > options.maximum_automatic_nodes
                 || blocks.len() > options.maximum_automatic_blocks);
@@ -429,7 +436,7 @@ fn inline_calls_impl(
             Some(InlineDecision::AutomaticBudget)
         } else if automatic && has_cycle(callee, &blocks) {
             Some(InlineDecision::AutomaticCycle)
-        } else if state.charged + cost > caller_budget {
+        } else if state.charged + charge > caller_budget {
             Some(InlineDecision::CallerBudget)
         } else if options
             .maximum_program_nodes
@@ -468,7 +475,7 @@ fn inline_calls_impl(
             }
             pending.insert(state.push(site, callee, queued.caller, &mut sequence));
         }
-        state.charged += cost;
+        state.charged += charge;
         report.introduced_nodes += cost;
         if try_wrapper {
             report.wrapper_callers.insert(name);

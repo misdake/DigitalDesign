@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn dotstore_uses_fresh_operands_and_discards_low_acc_bits() {
+    let mut program = Vec::new();
+    program.extend(load_immediate16(1, 0x0100));
+    program.extend(fpu_aux(
+        FpuAuxKind::IntegerRegister,
+        1,
+        0,
+        0,
+        FpuAuxSubop::Fld,
+        3,
+    ));
+    program.extend(fpu_vector(
+        0,
+        0,
+        0,
+        FpuVectorLength::Vec2,
+        FpuVectorSubop::Dot,
+        0,
+    ));
+    program.extend(fpu_vector(
+        0,
+        0,
+        0,
+        FpuVectorLength::Vec2,
+        FpuVectorSubop::DotAdd,
+        0,
+    ));
+    program.extend(fpu_vector(
+        2,
+        2,
+        4,
+        FpuVectorLength::Vec2,
+        FpuVectorSubop::DotStore,
+        0,
+    ));
+    program.extend(fpu_vector(
+        1,
+        2,
+        5,
+        FpuVectorLength::Vec2,
+        FpuVectorSubop::DotStore,
+        0,
+    ));
+    program.push(halt());
+
+    let mut machine = CpuV3Sim::default();
+    machine.load_program(0, &program).unwrap();
+    machine
+        .load_program(0x0100, &[0, 0x8000, 0, 0, 1, 0, 0xffff, 0xffff])
+        .unwrap();
+    let dot_pc = 4;
+    while machine.pc() != dot_pc {
+        machine.step().unwrap();
+    }
+    machine.step().unwrap();
+    assert_eq!(machine.fpu_accumulator(), 1i64 << 62);
+    machine.step().unwrap();
+    assert_eq!(machine.fpu_accumulator(), i64::MIN);
+    machine.step().unwrap();
+    assert_eq!(machine.fpu_register(4), Some(0));
+    assert_eq!(machine.fpu_accumulator(), 0);
+    machine.step().unwrap();
+    assert_eq!(machine.fpu_register(5), Some(-1));
+}
+
+#[test]
 fn fpu_scalar_two_word_instructions_retire_as_pairs() {
     let mut program = vec![];
     program.extend(load_immediate16(1, 3));

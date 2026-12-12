@@ -50,6 +50,7 @@ pub fn optimize(f: &mut IrFunc, opts: &Opts) {
         if opts.const_prop {
             changed |= const_prop(f);
             changed |= fold_memory_addresses(f);
+            changed |= fold_signed_products(f);
         }
         if opts.cse {
             changed |= cse(f);
@@ -538,6 +539,11 @@ enum Key {
     Shift(ShiftOp, VReg, IntOperand),
     Imm(u16),
     FpuFromInt(VReg),
+    FpuBin(FpuScalarBinOp, VReg, VReg),
+    FpuUn(FpuUnOp, VReg),
+    FpuToInt(VReg),
+    FpuToLo(VReg),
+    FpuToHi(VReg),
 }
 
 fn canon_operand(replace: &HashMap<VReg, VReg>, operand: IntOperand) -> IntOperand {
@@ -574,17 +580,7 @@ fn cse(f: &mut IrFunc) -> bool {
     }
 
     // Copy/CSE aliasing is only sound for a vreg with a single definition.
-    let mut seen_defs: HashSet<VReg> = HashSet::new();
-    let mut multi_def: HashSet<VReg> = HashSet::new();
-    for b in &f.blocks {
-        for inst in &b.insts {
-            for def in crate::compiler::regalloc::inst_defs(inst) {
-                if !seen_defs.insert(def) {
-                    multi_def.insert(def);
-                }
-            }
-        }
-    }
+    let multi_def = mutable_values(f);
 
     fn canon(replace: &HashMap<VReg, VReg>, mut v: VReg) -> VReg {
         while let Some(&r) = replace.get(&v) {
@@ -636,6 +632,16 @@ fn cse(f: &mut IrFunc) -> bool {
             Instr::FpuFromInt { dst, src_gpr } => {
                 Some((Key::FpuFromInt(canon(replace, *src_gpr)), *dst))
             }
+            Instr::FpuBin { dst, op, lhs, rhs } => Some((
+                Key::FpuBin(*op, canon(replace, *lhs), canon(replace, *rhs)),
+                *dst,
+            )),
+            Instr::FpuUn { dst, op, src } => Some((Key::FpuUn(*op, canon(replace, *src)), *dst)),
+            Instr::FpuToInt { dst_gpr, src } => {
+                Some((Key::FpuToInt(canon(replace, *src)), *dst_gpr))
+            }
+            Instr::FpuToLo { dst_gpr, src } => Some((Key::FpuToLo(canon(replace, *src)), *dst_gpr)),
+            Instr::FpuToHi { dst_gpr, src } => Some((Key::FpuToHi(canon(replace, *src)), *dst_gpr)),
             _ => None,
         }
     }
@@ -653,6 +659,13 @@ fn cse(f: &mut IrFunc) -> bool {
     ) {
         let mut added = vec![];
         for inst in &f.blocks[b].insts {
+            if !multi_def.is_empty() {
+                let mut unstable = false;
+                inst.for_each_use(&mut |v| unstable |= multi_def.contains(&v));
+                if unstable {
+                    continue;
+                }
+            }
             match inst {
                 Instr::Mov { dst, src } | Instr::FpuMov { dst, src } => {
                     if !multi_def.contains(dst) {
@@ -661,16 +674,13 @@ fn cse(f: &mut IrFunc) -> bool {
                     }
                 }
                 _ => {
-                    if matches!(inst, Instr::FpuFromInt { src_gpr, .. } if multi_def.contains(src_gpr))
-                    {
-                        continue;
-                    }
                     if let Some((key, dst)) = pure_key(inst, replace) {
+                        if multi_def.contains(&dst) {
+                            continue;
+                        }
                         if let Some(&found) = scope.get(&key) {
-                            if !multi_def.contains(&dst) {
-                                replace.insert(dst, found);
-                                *changed = true;
-                            }
+                            replace.insert(dst, found);
+                            *changed = true;
                         } else {
                             scope.insert(key.clone(), dst);
                             added.push(key);
@@ -721,6 +731,110 @@ fn mutable_values(f: &IrFunc) -> HashSet<VReg> {
         }
     }
     mutable
+}
+
+// An exact signed word shifted left by 16 can use the hardware Q16
+// conversion. Move the matching right shift into its only product.
+fn fold_signed_products(f: &mut IrFunc) -> bool {
+    use crate::compiler::regalloc::{inst_defs, term_uses};
+    if !f.blocks.iter().any(|b| {
+        b.insts.iter().any(|i| {
+            matches!(
+                i,
+                Instr::FpuBin {
+                    op: FpuScalarBinOp::Mul(FpuMulWindow::Low32 | FpuMulWindow::Shift8),
+                    ..
+                }
+            )
+        })
+    }) {
+        return false;
+    }
+    let mutable = mutable_values(f);
+    let mut defs = vec![None; f.vreg_count as usize];
+    let mut uses = vec![0u32; f.vreg_count as usize];
+    let mut note = |v: VReg| uses[v as usize] += 1;
+    for (bid, b) in f.blocks.iter().enumerate() {
+        for phi in &b.phis {
+            for &(_, v) in &phi.args {
+                note(v);
+            }
+        }
+        for (i, inst) in b.insts.iter().enumerate() {
+            inst.for_each_use(&mut note);
+            for v in inst_defs(inst) {
+                if !mutable.contains(&v) {
+                    defs[v as usize] = Some((bid, i));
+                }
+            }
+        }
+        if let Some(t) = &b.term {
+            for v in term_uses(t) {
+                note(v);
+            }
+        }
+    }
+    let mut changed = false;
+    for bid in 0..f.blocks.len() {
+        for i in 0..f.blocks[bid].insts.len() {
+            let Instr::FpuBin {
+                op: FpuScalarBinOp::Mul(window),
+                lhs,
+                rhs,
+                ..
+            } = f.blocks[bid].insts[i]
+            else {
+                continue;
+            };
+            let target = match window {
+                FpuMulWindow::Low32 => FpuMulWindow::Shift16,
+                FpuMulWindow::Shift8 => FpuMulWindow::Shift24,
+                _ => continue,
+            };
+            let def = |v: VReg| defs[v as usize].map(|(b, j)| &f.blocks[b].insts[j]);
+            let source = [lhs, rhs].into_iter().find_map(|v| {
+                if uses[v as usize] != 1 {
+                    return None;
+                }
+                let Instr::FpuFromHi {
+                    src, src_gpr: hi, ..
+                } = *def(v)?
+                else {
+                    return None;
+                };
+                let Instr::FpuFromLo { src_gpr: lo, .. } = *def(src)? else {
+                    return None;
+                };
+                if mutable.contains(&lo) {
+                    return None;
+                }
+                let signed = match *def(hi)? {
+                    Instr::Shift {
+                        op: ShiftOp::Asr,
+                        src,
+                        amount: IntOperand::Imm(15),
+                        ..
+                    } => src == lo,
+                    Instr::LoadImm { value: high, .. } => {
+                        let Instr::LoadImm { value: low, .. } = *def(lo)? else {
+                            return None;
+                        };
+                        ((low as i16) >> 15) as u16 == high
+                    }
+                    _ => false,
+                };
+                signed.then_some((defs[v as usize]?, v, lo))
+            });
+            if let Some(((b, j), dst, src_gpr)) = source {
+                f.blocks[b].insts[j] = Instr::FpuFromInt { dst, src_gpr };
+                if let Instr::FpuBin { op, .. } = &mut f.blocks[bid].insts[i] {
+                    *op = FpuScalarBinOp::Mul(target);
+                }
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 // Address arithmetic and memory displacements both wrap at sixteen bits before
@@ -975,6 +1089,23 @@ fn forward_memory_values(f: &mut IrFunc) -> bool {
                         changed = true;
                     } else if !mutable.contains(&dst) {
                         memory.insert(address, dst);
+                    }
+                }
+                Instr::FpuStore {
+                    base_gpr,
+                    offset,
+                    src,
+                }
+                | Instr::FpuVecStore {
+                    base_gpr,
+                    offset,
+                    src,
+                } => {
+                    locals.clear();
+                    memory.clear();
+                    if !mutable.contains(&base_gpr) && !mutable.contains(&src) {
+                        let width = ReadWidth::FpuLanes(lanes[src as usize]);
+                        memory.insert((base_gpr, offset, width), src);
                     }
                 }
                 Instr::StoreLocal { slot, src } => {
@@ -1697,6 +1828,32 @@ mod tests {
     }
 
     #[test]
+    fn fpu_store_forwards_only_the_exact_width_and_address() {
+        let (mut b, args) = FuncBuilder::new("roundtrip", 2, 1);
+        let base = b.get(args[0]);
+        let n = b.get(args[1]);
+        let src = b.fpu_from_int(n);
+        b.fpu_store(base, 2, src);
+        let dst = b.fpu_load(base, 2);
+        let other = b.fpu_load(base, 4);
+        let vec = b.fpu_vec_load(base, 2, 2);
+        let result = b.fpu_to_int(dst);
+        b.ret(&[result]);
+        let mut f = b.finish();
+        assert!(forward_memory_values(&mut f));
+        let insts = &f.blocks[0].insts;
+        assert!(insts
+            .iter()
+            .any(|i| matches!(i, Instr::FpuMov { dst: d, src: s } if (*d, *s) == (dst, src))));
+        assert!(insts
+            .iter()
+            .any(|i| matches!(i, Instr::FpuLoad { dst, .. } if *dst == other)));
+        assert!(insts
+            .iter()
+            .any(|i| matches!(i, Instr::FpuVecLoad { dst, .. } if *dst == vec)));
+    }
+
+    #[test]
     fn fpu_memory_forwarding_keeps_widths_distinct_and_obeys_join_barriers() {
         for write in [false, true] {
             let (mut b, args) = FuncBuilder::new("float_join", 2, 2);
@@ -1871,6 +2028,71 @@ mod tests {
                 "{barrier:?}"
             );
         }
+    }
+
+    #[test]
+    fn signed_word_product_changes_one_window_only_for_private_operands() {
+        use FpuMulWindow::*;
+        for (window, expected, shared, shift) in [
+            (Low32, Shift16, false, 15),
+            (Shift8, Shift24, false, 15),
+            (Low32, Low32, true, 15),
+            (Low32, Low32, false, 14),
+            (Shift16, Shift16, false, 15),
+        ] {
+            let (mut b, args) = FuncBuilder::new("product", 2, 2);
+            let lo = b.get(args[0]);
+            let other = b.get(args[1]);
+            let hi = b.shift(ShiftOp::Asr, lo, shift);
+            let low = b.fpu_from_lo(lo);
+            let word = b.fpu_from_hi(low, hi);
+            let rhs = b.fpu_from_int(other);
+            let product = b.fpu_bin(FpuScalarBinOp::Mul(window), rhs, word);
+            let a = b.fpu_to_lo(product);
+            let z = b.fpu_to_hi(if shared { word } else { product });
+            b.ret(&[a, z]);
+            let mut f = b.finish();
+            opt(&mut f);
+            let expected_op = FpuScalarBinOp::Mul(expected);
+            assert!(f.blocks[0]
+                .insts
+                .iter()
+                .any(|i| { matches!(i, Instr::FpuBin { op, .. } if *op == expected_op) }));
+        }
+    }
+
+    #[test]
+    fn repeated_scalar_math_shares_only_identical_expressions() {
+        let (mut b, args) = FuncBuilder::new("f", 2, 2);
+        let lhs = b.get(args[0]);
+        let rhs = b.get(args[1]);
+        let a = b.fpu_from_int(lhs);
+        let c = b.fpu_from_int(rhs);
+        let x = b.fpu_bin(FpuBinOp::Sub, a, c);
+        let y = b.fpu_bin(FpuBinOp::Sub, a, c);
+        let z = b.fpu_bin(FpuBinOp::Sub, c, a);
+        let first = b.fpu_to_int(x);
+        let second = b.fpu_to_int(y);
+        let third = b.fpu_to_int(z);
+        let sum = b.bin(BinOp::Add, first, second);
+        b.ret(&[sum, third]);
+        let mut f = b.finish();
+        opt(&mut f);
+        let insts = &f.blocks[0].insts;
+        assert_eq!(
+            insts
+                .iter()
+                .filter(|i| matches!(i, Instr::FpuBin { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            insts
+                .iter()
+                .filter(|i| matches!(i, Instr::FpuToInt { .. }))
+                .count(),
+            2
+        );
     }
 
     #[test]

@@ -59,8 +59,16 @@ fn compile(math: &str, enabled: bool) -> (CpuV3Program, String) {
             }
             Ok(selected)
         } else if name == "gpu_schema" {
+            // Only the camera and model offsets enter the isolated matrix workload.
             let schema = std::fs::read_to_string(root.join("gpu_schema.rs")).unwrap();
-            Ok(schema[..schema.find("#[derive").unwrap()].to_string())
+            Ok(schema
+                .lines()
+                .filter(|line| {
+                    line.starts_with("pub const GPU_CAMERA_")
+                        || line.starts_with("pub const GPU_MODEL_")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
         } else {
             std::fs::read_to_string(root.join(format!("{name}.rs"))).map_err(|e| e.to_string())
         }

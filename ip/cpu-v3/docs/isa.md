@@ -32,9 +32,10 @@ under `ip/cpu-v3/docs` and `systems/cpu-v3-tang-nano-20k/docs`.
   is no `F0 = 0` and no vec2/vec3/vec4 architectural register type: a vector
   instruction views a consecutive register range. The compiler ABI reserves
   `F0..F3` for returns, places arguments compactly from `F4` (up to `F27`),
-  allocates `F28..F62`, and keeps `F63` as the parallel-move scratch. Every F
-  register is caller-saved and the 64-bit Q32.32 accumulator is
-  caller-clobbered.
+  allocates ordinary temporaries in `F28..F62`, and keeps `F63` as the parallel-move
+  scratch. The compiler can use an argument or return range directly for a
+  matching value whose lifetime fits between calls. The default ABI treats all F
+  registers and the 64-bit Q32.32 accumulator as caller-clobbered.
 - `CSEG` supplies the high physical bits for instruction fetch. `DSEG0..3`
   translate every ordinary data access, including stack and FPU accesses.
   The legacy `DSEG` view is `DSEG0 >> 2`; writing it atomically establishes
