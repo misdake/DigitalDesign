@@ -76,7 +76,7 @@ const EFFECT_FLAGS: u16 = LIGHT_PART | LIVE_TINT | LIGHT_TEXTURE_TILE
     | TILED_SPRITE | SPRITE_PART | CLIPPED_SPRITE;
 pub const NO_SPRITE_TILE: u16 = 65535;
 pub const BOOST_GLOW_FIRST_TILE_PAIR: u16 = 256;
-// Logical shield faces share the alpha order. Only visible faces have a draw row.
+// Each owner has a fixed slice. Its visible faces retain authored order for depth ties.
 const SHIELD_FACE_FIRST: u16 = 0x3e00;
 pub const SHIELD_FACE_WORDS: u16 = 3; // Q16 depth and meshlet index.
 const SHIELD_FACE_COUNT: u16 = LIVE_SHIELD_OWNERS * LIVE_SHIELD_SOURCE_FACES;
@@ -623,7 +623,7 @@ impl Models {
         self.shell_count += 1;
     }
 
-    pub fn publish_shield(&mut self, owner: u16, rows: Array<u16>, faces: Array<u16>, rg: u16, ba: u16) {
+    pub fn publish_shield(&mut self, owner: u16, rows: Array<u16>, faces: Array<u16>, count: u16, tint: fix32) {
         let saved = pickup_mesh::bind_order();
         let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
         let mut shield = pickup_mesh::shield_order();
@@ -631,14 +631,13 @@ impl Models {
         vec3::store_words(shield, pose + 6, vec3::load_words(rows, 7));
         fix32::store_words(shield, pose + 12, fix32::load_words(rows, 13));
         shield[pose + 14] = rows[15u16];
-        shield[pose + 15] = rg;
-        shield[pose + 16] = ba;
+        fix32::store_words(shield, pose + 15, tint);
 
         let mut visible = self.alpha_parts();
         let next = visible[0u16] + 1;
         let first = owner * LIVE_SHIELD_SOURCE_FACES;
         let mut face = 0u16;
-        while face < LIVE_SHIELD_SOURCE_FACES {
+        while face < count {
             let from = face * SHIELD_FACE_WORDS;
             let to = (first + face) * SHIELD_FACE_WORDS;
             fix32::store_words(shield, to, fix32::load_words(faces, from));
@@ -738,11 +737,10 @@ impl Models {
 
     // The linked tiled sprite has one alpha row and fixed view bounds.
     // The caller finishes the returned pose before reserving another draw.
-    pub fn reserve_smoke_sprite(&mut self, center: vec3, view: &Mat3x4, deferred: bool) -> u16 {
+    pub fn reserve_smoke_sprite(&mut self, center: vec3, z: fix32, view: &Mat3x4, deferred: bool) -> u16 {
         let word = LIVE_TILED_SPRITE_DRAW_WORD;
         if word == 65535 { return 65535; }
         let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
-        let z = -fdot(vec3::load_words(axes, 16), center) - view.row2.w;
         let radius = fix!(1.75);
         if !(z > -radius && z < fix!(65.75)
             && (fdot(vec3::load_words(axes, 0), center) + view.row0.w).abs() < z * fix!(0.8) + radius
@@ -757,9 +755,8 @@ impl Models {
         let mut records = unsafe { self.parts.as_u16_array() };
         let at = self.next_live * PART_WORDS;
         records[at] = word;
-        records[at + 1] = word;
+        // finish_sprite_pose supplies the flags and packed fraction.
         records[at + 2] = word;
-        records[at + 3] = 0;
         records[at + 4] = 0;
         records[at + 5] = LIGHT_PART | 1;
         if !deferred {
@@ -1135,9 +1132,11 @@ impl Models {
             let at = (filter - 1) * SHELL_WORDS;
             alpha_min = fix32::load_words(shell, at);
         }
+        let mut shield_owner = 65535u16;
         let mut instance = self.next_alpha;
         while instance <= count_visible {
             let mut part = visible[instance];
+            if part & 0x3fff < SHIELD_FACE_FIRST { shield_owner = 65535; }
             if pickup_face(part) {
                 let z = pickup_mesh::depth(part);
                 if z < alpha_min {
@@ -1182,21 +1181,21 @@ impl Models {
                 if z < alpha_min {
                     break;
                 }
-                if meshlet != 65535 {
-                    if (FX_ENABLED != 0 && self.effects.record_until(pass, z, effects))
-                        || !light_state
-                    {
-                        pass.set_state(self.light.ptr());
-                        light_state = true;
-                    }
-                    let owner = logical_face / SHIELD_FACES_PER_OWNER;
-                    let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
+                if (FX_ENABLED != 0 && self.effects.record_until(pass, z, effects)) || !light_state {
+                    pass.set_state(self.light.ptr());
+                    light_state = true;
+                }
+                let owner = logical_face / SHIELD_FACES_PER_OWNER;
+                let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
+                // Only adjacent faces can share the current unlit World binding.
+                if shield_owner != owner || FX_ENABLED != 0 {
                     expand_world(position, shield, pose);
                     unsafe { self.transform.set_unlit_world(position) };
-                    let sector = live_shield_texture_sector();
-                    let draw = UnlitDraw { first: meshlet, length: 1, rg: shield[pose + 15], ba: shield[pose + 16] };
-                    draw_light_texture(pass, &self.transform, &self.mesh, &draw, sector, 6);
+                    shield_owner = owner;
                 }
+                let sector = live_shield_texture_sector();
+                let draw = UnlitDraw { first: meshlet, length: 1, rg: shield[pose + 15], ba: shield[pose + 16] };
+                draw_light_texture(pass, &self.transform, &self.mesh, &draw, sector, 6);
                 instance += 1;
                 continue;
             }
@@ -1235,7 +1234,7 @@ impl Models {
                 if smoke || blast {
                     let pose = at + PART_POSE;
                     if options & SPRITE_WIDE_POSE != 0 {
-                        expand_wide_sprite_world(position, records, pose, true);
+                        expand_wide_sprite_world(position, records, pose);
                     } else {
                         expand_world(position, records, pose);
                         expand_sprite_fractions(position, records, pose);
@@ -1260,7 +1259,7 @@ impl Models {
                                 { break; }
                                 let pose_at = part_at + PART_POSE;
                                 let dest = unsafe { scratch.add((more * 24) as i16).as_u16_array() };
-                                expand_wide_sprite_world(dest, records, pose_at, true);
+                                expand_wide_sprite_world(dest, records, pose_at);
                                 list[more + 1] = LIVE_SMOKE_MESHLET_FIRST + (records[part_at] & 127);
                                 more += 1;
                             }
@@ -1292,7 +1291,7 @@ impl Models {
                     continue;
                 }
                 if LIVE_PICKUP_STYLE_COUNT != 0 && FX_ENABLED == 0
-                    && self.pickup.smoke_room() && billboard_page(records, at) != 0
+                    && records[at + 5] & SPRITE_PART != 0 && self.pickup.smoke_room() && billboard_page(records, at) != 0
                 {
                     let end = self.record_billboard_run(pass, instance, alpha_min);
                     if end > instance {
@@ -1301,52 +1300,27 @@ impl Models {
                     }
                 }
             }
-            let transform = &mut self.transform;
-            expand_world(position, records, at + PART_POSE);
-            let sprite_options = if records[at + 5] & SPRITE_PART != 0 { records[at + 1] } else { 0 };
-            if sprite_options & SPRITE_VIEW_EDGE != 0 {
-                expand_sprite_fractions(position, records, at + PART_POSE);
-                if self.pickup.room() {
-                    let view = camera.view();
-                    let saved = read_dseg_page(3);
-                    self.pickup.begin(&view);
-                    pickup_mesh::restore(saved);
-                    let atlas = live_pickup_light_base();
-                    let tile = blast_atlas_tile(records[at + PART_POSE + 8]);
-                    let sector = atlas + (((tile & 15) << 4) | (tile >> 4)) * 4;
-                    let first = self.pickup.next;
-                    add_card_pose(&mut self.pickup, position, sector);
-                    // The smoke shares this card's position grid. Its own
-                    // texture draws stay in their original transparent order.
-                    let mut neighbor = instance;
-                    while neighbor > 1 && !self.pickup.full_group() {
-                        neighbor -= 1;
-                        if !add_smoke_bounds(&mut self.pickup, records, visible[neighbor], position) {
-                            break;
-                        }
-                    }
-                    neighbor = instance + 1;
-                    while neighbor <= count_visible && !self.pickup.full_group() {
-                        if !add_smoke_bounds(&mut self.pickup, records, visible[neighbor], position) {
-                            break;
-                        }
-                        neighbor += 1;
-                    }
-                    self.pickup.finish_group(atlas);
-                    self.pickup.record(pass, first, atlas);
-                    instance += 1;
-                    continue;
-                }
-            }
-            let style = records[at + 5] & (LIVE_TINT | LIGHT_TEXTURE_TILE | TILED_SPRITE);
+            let flags = records[at + 5];
+            let sprite_options = if flags & SPRITE_PART != 0 { records[at + 1] } else { 0 };
+            let style = flags & (LIVE_TINT | LIGHT_TEXTURE_TILE | TILED_SPRITE);
             let sprite_face = sprite_options & 3;
-            if (style != 0 || sprite_face != 0) {
-                let draw = sprite_draw_row(self.sprite_draw_rows, word);
-                if sprite_options & SPRITE_WIDE_POSE != 0 {
-                    expand_wide_sprite_world(position, records, at + PART_POSE, false);
-                } else if sprite_face != 0 {
+            let styled = style != 0 || sprite_face != 0;
+            if styled && sprite_options & SPRITE_WIDE_POSE != 0 {
+                expand_wide_sprite_world(position, records, at + PART_POSE);
+            } else {
+                expand_world(position, records, at + PART_POSE);
+                if sprite_face != 0 || sprite_options & SPRITE_VIEW_EDGE != 0 {
                     expand_sprite_fractions(position, records, at + PART_POSE);
                 }
+            }
+            if sprite_options & SPRITE_VIEW_EDGE != 0 && self.pickup.room() {
+                self.record_edge_blast(pass, camera, instance, position);
+                instance += 1;
+                continue;
+            }
+            let transform = &mut self.transform;
+            if styled {
+                let draw = sprite_draw_row(self.sprite_draw_rows, word);
                 let first = draw[0u16];
                 let mut start = first;
                 let mut length = draw[1u16];
@@ -1430,6 +1404,43 @@ impl Models {
         }
         self.next_alpha = instance;
         pickup_mesh::restore(saved);
+    }
+
+    // Keep the camera copy and clipped grid construction off the common card path.
+    #[inline(never)]
+    fn record_edge_blast(&mut self, pass: &mut Pass, camera: CameraPtr, instance: u16,
+                         position: Array<u16>) {
+        let records = unsafe { self.parts.as_u16_array() };
+        let visible = self.alpha_parts();
+        let count_visible = visible[0u16];
+        let at = visible[instance] & 0x3fff;
+        let view = camera.view();
+        let saved = read_dseg_page(3);
+        self.pickup.begin(&view);
+        pickup_mesh::restore(saved);
+        let atlas = live_pickup_light_base();
+        let tile = blast_atlas_tile(records[at + PART_POSE + 8]);
+        let sector = atlas + (((tile & 15) << 4) | (tile >> 4)) * 4;
+        let first = self.pickup.next;
+        add_card_pose(&mut self.pickup, position, sector);
+        // The smoke shares this card's position grid. Its own
+        // texture draws stay in their original transparent order.
+        let mut neighbor = instance;
+        while neighbor > 1 && !self.pickup.full_group() {
+            neighbor -= 1;
+            if !add_smoke_bounds(&mut self.pickup, records, visible[neighbor], position) {
+                break;
+            }
+        }
+        neighbor = instance + 1;
+        while neighbor <= count_visible && !self.pickup.full_group() {
+            if !add_smoke_bounds(&mut self.pickup, records, visible[neighbor], position) {
+                break;
+            }
+            neighbor += 1;
+        }
+        self.pickup.finish_group(atlas);
+        self.pickup.record(pass, first, atlas);
     }
 
     fn record_billboard_run(&mut self, pass: &mut Pass, first: u16, alpha_min: fix32) -> u16 {
@@ -1618,7 +1629,7 @@ fn expand_sprite_fractions(mut output: Array<u16>, records: Array<u16>, pose: u1
 }
 
 fn expand_wide_sprite_world(
-    output: Array<u16>, records: Array<u16>, pose: u16, with_center: bool,
+    output: Array<u16>, records: Array<u16>, pose: u16,
 ) {
     // The packed axes are divided by sixteen when the World consumes them.
     // Split the shifted value directly into its low and signed high words.
@@ -1637,10 +1648,8 @@ fn expand_wide_sprite_world(
             dest.write(3, ((y as i16) >> 12) as u16);
             dest.write(4, 0);
             dest.write(5, 0);
-            if with_center {
-                dest.write(6, center.read(0));
-                dest.write(7, center.read(1));
-            };
+            dest.write(6, center.read(0));
+            dest.write(7, center.read(1));
         }
         dest = dest.add(8);
         axis = axis.add(1);

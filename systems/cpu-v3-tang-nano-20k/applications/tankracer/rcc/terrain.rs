@@ -302,9 +302,16 @@ impl Terrain {
             let dz = sz - i32_at(data, mesh + 4);
             if dx.abs() <= signed(data[node + 5]) && dz.abs() <= signed(data[node + 6]) {
                 let shifts = data[node + 4];
-                let bucket = integer::sar(dx, 13 - (shifts & 255))
-                    - integer::shl(integer::sar(dz, 13 - (shifts >> 8)), 3)
-                    + fix32::from_words(28, 0);
+                // For s in 0..7 the Q16 coefficient 8 << s gives ASR(13-s).
+                let bucket = if shifts & 0xf8f8 == 0 {
+                    let x = dx * fix32::from_words(8u16 << (shifts & 7), 0);
+                    let z = dz * fix32::from_words(8u16 << (shifts >> 8), 0);
+                    x - z * fix!(8) + fix32::from_words(28, 0)
+                } else {
+                    integer::sar(dx, 13 - (shifts & 255))
+                        - integer::shl(integer::sar(dz, 13 - (shifts >> 8)), 3)
+                        + fix32::from_words(28, 0)
+                };
                 if bucket < fix32::zero() || bucket >= fix32::from_words(64, 0) {
                     selected.status = 3;
                     return;
@@ -723,7 +730,7 @@ fn plane(selection: &Selection, data: Array<u16>, vertical: bool) -> Plane {
                     height: fix32::zero(),
                 };
             }
-            correction = integer::div(numerator, fix32::from_words(ny, ((ny as i16) >> 15) as u16));
+            correction = slope_quotient(numerator, ny);
         }
     }
     let height = if packed {
@@ -737,6 +744,22 @@ fn plane(selection: &Selection, data: Array<u16>, vertical: bool) -> Plane {
         )
     };
     Plane { status: 1, height: correction + height }
+}
+
+fn slope_quotient(numerator: fix32, ny: u16) -> fix32 {
+    let divisor = signed(ny);
+    if ny >= 256 && ny <= 4096 && numerator.hi_bits() != 32768 {
+        let magnitude = numerator.abs();
+        let q = fmul_shr24(magnitude, frcp(divisor)) * fix32::from_words(256, 0);
+        if q.hi_bits() == 0 {
+            // 65535*4096 fits i32. Check the exact remainder before accepting.
+            let r = magnitude - fmul_lo32(q, divisor);
+            if r >= fix32::zero() && r < divisor {
+                return if numerator < fix32::zero() { -q } else { q };
+            }
+        }
+    }
+    integer::div(numerator, divisor)
 }
 
 fn approximate_distance(x: fix32, y: fix32, z: fix32) -> fix32 {

@@ -608,14 +608,19 @@ fn clip_planes(words: Array<u16>, at: u16) -> u16 {
     let top = vertical - y;
     // Allow Q20 roundoff from earlier intersection planes before skipping one.
     let guard = fix32::from_words(8, 0);
-    let active = ((w - fix!(0.5) <= guard) as u16)
-        | (((fix!(1744) - w <= guard) as u16) << 1)
+    let near = w - fix!(0.5);
+    let far = fix!(1744) - w;
+    let active = ((near <= guard) as u16)
+        | (((far <= guard) as u16) << 1)
         | (((left <= guard) as u16) << 2)
         | (((right <= guard) as u16) << 3)
         | (((bottom <= guard) as u16) << 4)
         | (((top <= guard) as u16) << 5);
-    // The high byte flags only strictly negative distances on the side planes.
+    // The high byte flags strict exclusion on each plane. Points exactly
+    // on the near plane survive, even when all three are inside the guard.
     active
+        | ((near.hi_bits() >> 15) << 8)
+        | ((far.hi_bits() >> 15) << 9)
         | ((left.hi_bits() >> 15) << 10)
         | ((right.hi_bits() >> 15) << 11)
         | ((bottom.hi_bits() >> 15) << 12)

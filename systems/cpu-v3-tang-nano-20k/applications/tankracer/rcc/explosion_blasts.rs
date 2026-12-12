@@ -363,21 +363,31 @@ fn ring_quad(mut out: Array<u16>, row: Array<u16>, ray: Array<u16>, project: boo
         }
         blue = red;
     }
-    let angle: Buf<u16, 4> = Buf::new([0; 4]);
-    rotation(angle.as_array(), g(ray, 4).lo_bits(), ctx);
-    let mut i = 0u16;
-    while i < 4 {
-        let mut x = n(0);
-        if i < 2 {
-            x = g(ray, 1);
-        }
-        let mut y = g(ray, 2);
-        if i == 1 || i == 2 {
-            y = -y;
-        }
-        point(at(out, i * 6), at(row, 2), x, y, angle.as_array(), ctx);
-        i += 1;
-    }
+    // Rotate the two axes once. Form each corner in wrapping Q12 before
+    // truncating, including the negative edge at the signed minimum.
+    let index = g(ray, 4).lo_bits() >> 2;
+    let pair = trig_lookup::pair(ctx.sine, index, 4096 + index);
+    let sine = n(pair.lo_bits() as i16);
+    let cosine = n(pair.hi_bits() as i16);
+    let x = g(ray, 1);
+    let y = g(ray, 2);
+    let xc = fmul_lo32(x, cosine);
+    let xs = fmul_lo32(x, sine);
+    let ys = fmul_lo32(y, sine);
+    let yc = fmul_lo32(y, cosine);
+    let origin = at(row, 2);
+    view_point(out, origin,
+               integer::trunc_shift(xc - ys, 12),
+               integer::trunc_shift(xs + yc, 12), ctx);
+    view_point(at(out, 6), origin,
+               integer::trunc_shift(xc + ys, 12),
+               integer::trunc_shift(xs - yc, 12), ctx);
+    view_point(at(out, 12), origin,
+               integer::trunc_shift(ys, 12),
+               integer::trunc_shift(-yc, 12), ctx);
+    view_point(at(out, 18), origin,
+               integer::trunc_shift(-ys, 12),
+               integer::trunc_shift(yc, 12), ctx);
     p(out, 12, g(ctx.resources, 1 + kind));
     out[26u16] = 1 | ((red.lo_bits() & 255) << 8);
     out[27u16] = (green.lo_bits() & 255) | ((blue.lo_bits() & 255) << 8);

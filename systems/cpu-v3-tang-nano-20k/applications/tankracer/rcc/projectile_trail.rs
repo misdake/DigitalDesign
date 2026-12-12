@@ -10,15 +10,19 @@ static EMISSION_SPREAD_MASK: Buf<u16, 6> = Buf::new([3, 7, 0, 0, 1, 0]);
 static EMISSION_LIFT: Buf<u16, 6> = Buf::new([262, 786, 262, 262, 393, 262]);
 static EMISSION_SIZE: Buf<u16, 6> = Buf::new([250, 400, 300, 100, 1000, 560]);
 static FADE: Buf<u16, 6> = Buf::new([10, 5, 1, 10, 5, 8]);
+#[inline]
 fn n(v: i16) -> fix32 {
     integer::from_i16(v)
 }
+#[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
     attitude::get(v, i)
 }
+#[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
 }
+#[inline]
 fn at(v: Array<u16>, words: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(words as i16).as_u16_array() }
 }

@@ -57,6 +57,22 @@ fn publish_faces(
     let a = view.row0;
     let b = view.row1;
     let c = view.row2;
+    let depth = vec3::new(-c.x, -c.y, -c.z);
+    let right = vec3::new(a.x, a.y, a.z);
+    let up = vec3::new(b.x, b.y, b.z);
+    let view_x = fdot(right, center) + a.w;
+    let view_y = fdot(up, center) + b.w;
+    let view_z = fdot(depth, center) - c.w;
+    let radius = fix!(2);
+    let visible = view_z > -radius && view_z < fix!(32) + radius
+        && view_x.abs() < view_z * fix!(0.8) + radius
+        && view_y.abs() < view_z * fix!(0.5) + radius;
+    if !visible { return; }
+    let at = tint_word(packed);
+    let rg = bank[at];
+    let ba = if packed & 65534 != 0 { bank[at + 1] } else { 0 };
+    let tiles = if ba >> 8 != 0 { bank[at + 2] } else { 0 };
+    if tiles == 0 { return; }
     let t = vec3::new(a.w, b.w, c.w);
     let eye = vec3::new(
         -fdot(vec3::new(a.x, b.x, c.x), t),
@@ -67,43 +83,29 @@ fn publish_faces(
     let y = basis(row, 4);
     let z = basis(row, 7);
     let local_eye = vec3::new(fdot(x, eye), fdot(y, eye), fdot(z, eye));
-    let depth = vec3::new(-c.x, -c.y, -c.z);
     let local_depth = vec3::new(fdot(x, depth), fdot(y, depth), fdot(z, depth));
-    let right = vec3::new(a.x, a.y, a.z);
-    let up = vec3::new(b.x, b.y, b.z);
-    let view_x = fdot(right, center) + a.w;
-    let view_y = fdot(up, center) + b.w;
-    let view_z = fdot(depth, center) - c.w;
-    // Keep logical faces in the transparent order, including hidden faces.
-    let radius = fix!(2);
-    let visible = view_z > -radius && view_z < fix!(32) + radius
-        && view_x.abs() < view_z * fix!(0.8) + radius
-        && view_y.abs() < view_z * fix!(0.5) + radius;
-    if owner != 0 && !visible { return; }
-    let at = tint_word(packed);
-    let rg = bank[at];
-    let ba = if packed & 65534 != 0 { bank[at + 1] } else { 0 };
-    let tiles = if ba >> 8 != 0 { bank[at + 2] } else { 0 };
     // Admit edge-on faces within the quantized plane's error. The rasterizer
     // still uses the authored winding to decide their final visibility.
     let error = fix!(0.000244140625);
     let tolerance = fdot(local_eye.abs(), vec3::new(error, error, error)) + fix!(0.000030517578125);
     let source: Buf<u16, 120> = Buf::new([0; 120]);
     let mut faces = source.as_array();
+    let mut count = 0u16;
     let mut face = 0u16;
     while face < LIVE_SHIELD_SOURCE_FACES {
         let data = LIVE_SHIELD_FACES + face * 9;
-        let mut meshlet = 65535u16;
-        if visible && bank[data] & tiles != 0
+        if bank[data] & tiles != 0
             && fdot(basis(bank, data + 1), local_eye) - fixed(bank[data + 4]) <= tolerance
         {
-            meshlet = LIVE_SHIELD_FIRST_MESHLET + bank[data + 8];
+            let origin = vec3::new(fixed(bank[data + 5]), fixed(bank[data + 6]), fixed(bank[data + 7]));
+            let at = count * dynamic::SHIELD_FACE_WORDS;
+            fix32::store_words(faces, at, fdot(local_depth, origin) + view_z);
+            faces[at + 2] = LIVE_SHIELD_FIRST_MESHLET + bank[data + 8];
+            count += 1;
         }
-        let origin = vec3::new(fixed(bank[data + 5]), fixed(bank[data + 6]), fixed(bank[data + 7]));
-        let at = face * dynamic::SHIELD_FACE_WORDS;
-        fix32::store_words(faces, at, fdot(local_depth, origin) + view_z);
-        faces[at + 2] = meshlet;
         face += 1;
     }
-    models.publish_shield(owner, row, faces, rg, ba);
+    if count != 0 {
+        models.publish_shield(owner, row, faces, count, fix32::from_words(rg, ba));
+    }
 }

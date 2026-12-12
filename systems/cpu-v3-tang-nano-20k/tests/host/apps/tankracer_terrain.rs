@@ -6,7 +6,7 @@ use std::path::Path;
 #[test]
 fn terrain_queries_preserve_order_errors_and_mapping() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = root.join("../../../target/terrain-unit");
+    let output = root.join("../../target/terrain-unit");
     let options = rcc_backend::CompilerOptions::for_separate_code_and_data_segments(0);
     let ir = compile_program_named_checked(
         "terrain-branches",

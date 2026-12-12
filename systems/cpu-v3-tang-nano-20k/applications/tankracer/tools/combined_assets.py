@@ -87,7 +87,7 @@ def main():
         recording = {
             'dynamic': {
                 'record_units', 'record_unit_alpha', 'record_depth_writers', 'record_shell_draws',
-                'record_alpha', 'record_billboard_run', 'record_beams',
+                'record_alpha', 'record_edge_blast', 'record_billboard_run', 'record_beams',
                 'record_asset_draws', 'draw_single_pickup', 'draw_light_texture', 'expand_world',
                 'expand_wide_sprite_world', 'wide_sprite_column',
                 'expand_sprite_fractions', 'add_card_pose', 'add_smoke_bounds', 'same_single_alpha_row',

@@ -470,35 +470,28 @@ fn smoke_sprite(
     let depth = -fdot(vec3::new(r.x, r.y, r.z), center) - r.w;
     let biased = bias != fix32::zero() && depth > fix32::zero();
     let mut shifted = depth;
-    let mut factor = fix32::one();
+    let mut wide_scale = fix!(16);
+    let mut draw_center = center;
+    let mut draw_depth = depth;
+    let mut tail = 0u16;
     if biased {
-        shifted = depth + bias;
-        let minimum = EFFECT_NEAR_DEPTH * scale;
-        if shifted < minimum {
-            shifted = minimum;
-        }
-        factor = shifted * frcp(depth);
+        shifted = (depth + bias).max(EFFECT_NEAR_DEPTH * scale);
+        let factor = if shifted >= depth { shifted * frcp(depth) } else { fix32::one() };
+        wide_scale = wide_card_scale(r, center, depth, shifted, bias, factor);
+        let wide_center = wide_card_center(sprites, center, wide_scale, true);
+        draw_center = wide_center * fix!(0.0625);
+        draw_depth = -fdot(vec3::new(r.x, r.y, r.z), draw_center) - r.w;
+        tail = wide_card_tail(wide_center, 0);
     }
-    let wide_scale = if biased {
-        wide_card_scale(r, center, depth, shifted, bias, factor)
-    } else {
-        fix!(16)
-    };
-    let wide_center = if biased {
-        wide_card_center(sprites, center, wide_scale, true)
-    } else {
-        center * fix!(16)
-    };
-    let draw_center = wide_center * fix!(0.0625);
-    let pose = models.reserve_smoke_sprite(draw_center, &sprites.view, deferred);
+    // Unbiased smoke is already Q16. Only moving along the view ray needs
+    // a second depth projection and the four fractional bits per axis.
+    let pose = models.reserve_smoke_sprite(draw_center, draw_depth, &sprites.view, deferred);
     if pose == 65535 {
         return;
     }
-
     let output = models.sprite_pose_ptr(pose);
     let row = unsafe { output.as_u16_array() };
     vec3::store_words(row, 9, draw_center);
-    let tail = wide_card_tail(wide_center, 0);
 
     let angle = source[20u16] >> 2;
     let trig = sprite_rotation(sprites, angle);

@@ -53,11 +53,11 @@ pub fn sar(value: fix32, count: u16) -> fix32 {
     if shift == 0 {
         return value;
     }
-    if shift >= 16 {
+    if shift > 16 {
         let hi = value.hi_bits() as i16;
         return fix32::from_words((hi >> (shift - 16)) as u16, (hi >> 15) as u16);
     }
-    // MUL keeps bits 47:16 of the signed product. For 1..15 the positive
+    // MUL keeps bits 47:16 of the signed product. For 1..=16 the positive
     // coefficient is 2^(16-shift), so this is exactly floor(value/2^shift).
     // The product magnitude is at most 2^46, within the signed 64-bit path.
     value * fix32::from_words(1u16 << (16 - shift), 0)
@@ -72,7 +72,7 @@ pub fn trunc_shift(value: fix32, count: u16) -> fix32 {
     let negative = value < fix32::zero();
     let magnitude = value.abs();
     let mut shifted = fix32::zero();
-    if shift < 16 {
+    if shift <= 16 {
         shifted = magnitude * fix32::from_words(1u16 << (16 - shift), 0);
     } else {
         let hi = magnitude.hi_bits() as i16;
@@ -95,13 +95,9 @@ pub fn distance_xyz(x: fix32, y: fix32, z: fix32) -> fix32 {
     let z = z.abs() + sign;
     let quarter = fix32::from_words(16384, 0);
     let bias = fix32::from_words(0, 16384);
-    if x >= y && x >= z {
-        return x + y * quarter + z * quarter - bias;
-    }
-    if y >= z {
-        return y + x * quarter + z * quarter - bias;
-    }
-    z + x * quarter + y * quarter - bias
+    let hi = x.max(y);
+    let lo = x.min(y);
+    hi.max(z) + lo * quarter + hi.min(z) * quarter - bias
 }
 
 #[inline]

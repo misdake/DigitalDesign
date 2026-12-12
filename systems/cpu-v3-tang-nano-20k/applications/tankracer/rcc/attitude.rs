@@ -16,19 +16,10 @@ pub fn put(a: Array<u16>, i: u16, v: fix32) {
 fn n(v: i16) -> fix32 {
     integer::from_i16(v)
 }
-fn abs(v: fix32) -> fix32 {
-    if v < n(0) {
-        return -v;
-    }
-    v
-}
 pub fn length2(x: fix32, y: fix32) -> fix32 {
-    let a = abs(x);
-    let b = abs(y);
-    if b <= a {
-        return a + b - integer::sar(b, 1);
-    }
-    a + b - integer::sar(a, 1)
+    let a = x.abs();
+    let b = y.abs();
+    a + b - a.min(b) * fix32::from_words(32768, 0)
 }
 // Returns -1 on an arithmetic failure. Callers inspect it before comparison.
 pub fn angle(table: Array<i16>, num: fix32, den: fix32) -> fix32 {

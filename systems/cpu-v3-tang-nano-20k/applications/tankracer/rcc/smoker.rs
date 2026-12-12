@@ -11,15 +11,19 @@ pub struct State {
     pub sequence: Array<u16>,
 }
 static VALUES: Buf<u16, 10> = Buf::new([6, 8, 3, 5, 9, 1, 4, 2, 0, 7]);
+#[inline]
 fn n(value: i16) -> fix32 {
     integer::from_i16(value)
 }
+#[inline]
 fn g(values: Array<u16>, index: u16) -> fix32 {
     attitude::get(values, index)
 }
+#[inline]
 fn p(values: Array<u16>, index: u16, value: fix32) {
     attitude::put(values, index, value);
 }
+#[inline]
 fn at(values: Array<u16>, word: u16) -> Array<u16> {
     unsafe { values.as_ptr().add(word as i16).as_u16_array() }
 }

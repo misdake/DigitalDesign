@@ -58,12 +58,15 @@ pub struct Frame {
     pub dt: fix32,
     pub seed: Array<u16>,
 }
+#[inline]
 fn n(v: i16) -> fix32 {
     integer::from_i16(v)
 }
+#[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
     attitude::get(v, i)
 }
+#[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
 }
@@ -80,12 +83,6 @@ pub fn advance_rail(position: Array<u16>, velocity: Array<u16>, dt: fix32) {
 }
 fn at(v: Array<u16>, w: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(w as i16).as_u16_array() }
-}
-fn abs(v: fix32) -> fix32 {
-    if v < n(0) {
-        return -v;
-    }
-    v
 }
 // ID has already been validated by point/next; retain global IDs in identities.
 pub fn row(r: &Routes, id: u16) -> Array<u16> {
@@ -303,7 +300,7 @@ pub fn throttle(
     );
     p(car.state, 16, g(car.state, 16) + frame.dt);
     if g(car.state, 16) > n(1500) {
-        if abs(g(car.state, 17)) < n(3072) {
+        if g(car.state, 17).abs() < n(3072) {
             let flags = g(car.state, 2);
             p(
                 car.state,
@@ -338,7 +335,7 @@ pub fn angle(out: Array<u16>, table: Array<i16>, x: fix32, z: fix32) -> fix32 {
     let mut a = x;
     let mut b = z;
     let mut steps = 0u16;
-    while abs(a) >= fix32::from_words(32768, 0) || abs(b) >= fix32::from_words(32768, 0) {
+    while a.abs() >= fix32::from_words(32768, 0) || b.abs() >= fix32::from_words(32768, 0) {
         if steps >= 32 {
             return n(-3);
         }
@@ -358,7 +355,7 @@ fn rule(value: fix32, distance: fix32, rules: Array<u16>, count: u16, controls: 
     while index != 0 {
         index -= 1;
         let row = at(rules, index * 6);
-        if g(row, 0) < abs(distance) {
+        if g(row, 0) < distance.abs() {
             p(
                 controls,
                 2,
@@ -420,12 +417,9 @@ pub fn steer(
     );
     let x = g(v, 0);
     let z = g(v, 1);
-    let a = abs(x);
-    let b = abs(z);
-    let mut distance = a + b - a * SHIFT_1;
-    if b <= a {
-        distance = a + b - b * SHIFT_1;
-    }
+    let a = x.abs();
+    let b = z.abs();
+    let distance = a + b - a.min(b) * SHIFT_1;
     p(car.state, 13, distance);
     xz(
         v,
@@ -445,7 +439,7 @@ pub fn steer(
         cross = x - integer::div(numerator, vz);
     }
     let row = row(r, id.lo_bits());
-    let inner = car.visible && abs(cross) <= g(row, 7);
+    let inner = car.visible && cross.abs() <= g(row, 7);
     let mut aim_x = n(0);
     let mut aim_z = n(0);
     if inner {
@@ -611,7 +605,7 @@ pub fn steer_and_recover(
             if status != n(0) {
                 return status;
             }
-            if abs(g(car.controls, 2)) < fix32::from_words(48929, 2)
+            if g(car.controls, 2).abs() < fix32::from_words(48929, 2)
                 || g(car.state, 2).lo_bits() & 4 != 0
             {
                 p(car.state, 14, n(0));

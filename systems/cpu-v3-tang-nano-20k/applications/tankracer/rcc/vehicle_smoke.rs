@@ -23,15 +23,19 @@ pub struct Input {
     pub turret: Array<u16>,
     pub body: Array<u16>,
 }
+#[inline]
 fn n(x: i16) -> fix32 {
     integer::from_i16(x)
 }
+#[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
     attitude::get(v, i)
 }
+#[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
 }
+#[inline]
 fn at(v: Array<u16>, i: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(i as i16).as_u16_array() }
 }

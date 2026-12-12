@@ -40,12 +40,15 @@ pub struct Query {
 static IDENTITY: Buf<u16, 18> = Buf::new([
     4096, 0, 0, 0, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 0, 0, 0, 4096, 0,
 ]);
+#[inline]
 fn n(v: i16) -> fix32 {
     integer::from_i16(v)
 }
+#[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
     attitude::get(v, i)
 }
+#[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
 }
