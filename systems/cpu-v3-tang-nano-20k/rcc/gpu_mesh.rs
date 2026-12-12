@@ -238,9 +238,6 @@ fn gpu_mesh_draw_template(
         || c[GPU_CB_RENDER + 1] != native[render + 1]
         || c[GPU_CB_RENDER + 4] != native[render + 4];
     let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
-    if ready == GPU_NATIVE_TEMPLATE_POSITION && total == 1 && !raster {
-        return gpu_mesh_draw_position_one(c, native, entries);
-    }
     let material = raster
         || c[GPU_CB_RENDER + 8] != native[render + 8]
         || c[GPU_CB_RENDER + 9] != native[render + 9];
@@ -360,13 +357,15 @@ fn gpu_mesh_draw_template(
     true
 }
 
-// The first draw uses the entry raster and the directly staged position.
-// Every row uploads that same position with its own new tint.
-fn gpu_mesh_draw_linked_tints(
+// A single directory entry supplies two DMA words and uses the staged tint.
+// A linked run also supplies two tint words per entry. Both use a fresh World
+// per meshlet, with a raster prefix only when the binding changes.
+fn gpu_mesh_draw_staged(
     mut c: Array<u16>,
     native: Array<u16>,
     rows: Array<u16>,
     count: u16,
+    linked_tints: bool,
 ) -> bool {
     let render = GPU_SCRATCH_RENDER;
     let raster = c[GPU_CB_RENDER] != native[render]
@@ -388,8 +387,12 @@ fn gpu_mesh_draw_linked_tints(
     }
 
     let source = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
-    if !gpu_window_write_tint_worlds(sector, source, rows, count)
-        || !gpu_mesh_write_linked_tint_commands(c, native, rows, sector, count, raster)
+    let written = if linked_tints {
+        gpu_window_write_tint_worlds(sector, source, rows, count)
+    } else {
+        gpu_window_write_world(sector, source)
+    };
+    if !written || !gpu_mesh_write_linked_tint_commands(c, native, rows, sector, count, raster)
     {
         c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
         return false;
@@ -485,30 +488,6 @@ fn gpu_mesh_linked_tint_words(
         sector += 1;
         next += 8;
     }
-}
-
-fn gpu_mesh_draw_position_one(
-    mut c: Array<u16>,
-    native: Array<u16>,
-    entry: Array<u16>,
-) -> bool {
-    let capacity = c[GPU_RECORD_PUSH_CAPACITY];
-    let offset = (c[GPU_RECORD_PUSH_USED] + 63) & 65472;
-    if offset > capacity || 64 > capacity - offset {
-        return false;
-    }
-    let used = c[GPU_RECORD_COMMAND_USED];
-    let limit = c[GPU_RECORD_COMMAND_CAPACITY];
-    // World DMA, meshlet, and six-word seal.
-    if used > limit || 14 > limit - used {
-        return false;
-    }
-    GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_WORLD;
-    if !gpu_mesh_write_position(c, native, entry, used, offset) {
-        return false;
-    }
-    gpu_mesh_commit_positions(c, native, used + 8, offset + 64, 1);
-    true
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

@@ -3213,7 +3213,7 @@ fn gpu_api_record_linked_tints(
     native[render] = texture;
     native[render + 1] = material[2u16] | ((filter & 255) << 5);
     native[render + 4] = c[GPU_CB_STATE + GPU_STATE_CONTROL] | 32 | (filter & 65280);
-    if !gpu_mesh_draw_linked_tints(c, native, rows, count) {
+    if !gpu_mesh_draw_staged(c, native, rows, count, true) {
         // An actual output failure has already poisoned this recording.
         gpu_api_checked(c[GPU_RECORD_PHASE] != RecordPhase::Poisoned as u16, GpuCheck::Mesh);
         return false;
@@ -3359,7 +3359,7 @@ fn gpu_api_reserve_unlit_reads(
 }
 
 // Keep startup staging out of the ordinary dynamic draw hot path.
-fn gpu_unlit_palette_staging() -> Array<u16> {
+fn gpu_unlit_staging() -> Array<u16> {
     if GPU_NATIVE_TEMPLATE_READY[0u16] == 0 {
         let mut scratch = gpu_native_scratch();
         let at = GPU_SCRATCH_RENDER;
@@ -3425,7 +3425,7 @@ pub unsafe fn prepare_unlit_worlds(
     );
     let model = gpu_arena_data(transform.slot);
     let state = state.data();
-    let mut native = gpu_unlit_palette_staging();
+    let mut native = gpu_unlit_staging();
     gpu_bind_world_prepare(model, native, true);
     let at = GPU_SCRATCH_RENDER;
     native[at + 8] = 65535;
@@ -3551,34 +3551,7 @@ fn gpu_api_draw_unlit_material(
     }
     let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
     let mut native = if ready == 0 {
-        let mut scratch = gpu_native_scratch();
-        let at = GPU_SCRATCH_RENDER;
-        scratch[at + 2] = 0;
-        scratch[at + 3] = 0;
-        scratch[at + 5] = 0;
-        scratch[at + 6] = 0;
-        scratch[at + 7] = 0;
-        scratch[at + 10] = 3 | ((Shininess::S4 as u16) << 2);
-        scratch[at + 11] = 0;
-        let world = GPU_SCRATCH_INSTANCE;
-        scratch[world + 26] = 0;
-        scratch[world + 27] = 1;
-        scratch[world + 28] = 0;
-        scratch[world + 29] = 1;
-        scratch[world + 30] = 0;
-        scratch[world + 31] = 0;
-        let normal = scratch.as_ptr().add((world + 32) as i16);
-        let diagonal = vec4::new(fix32::one(), fix32::zero(), fix32::zero(), fix32::zero());
-        vec4::export(diagonal, normal);
-        vec4::export(diagonal, normal.add(8));
-        scratch[world + 48] = 0;
-        scratch[world + 49] = 1;
-        scratch[world + 50] = 0;
-        scratch[world + 51] = 0;
-        scratch[GPU_SCRATCH_BILLBOARD] = 0;
-        scratch[GPU_SCRATCH_WORLD_MODE] = 1 | GPU_BIND_TEMPLATE_MODE;
-        GPU_NATIVE_TEMPLATE_READY[0u16] = 1;
-        scratch
+        gpu_unlit_staging()
     } else {
         unsafe { Ptr::from_addr((GPU_NATIVE_SCRATCH.as_ptr().addr() + 15) & 65520).as_u16_array() }
     };
@@ -3607,7 +3580,11 @@ fn gpu_api_draw_unlit_material(
                 .add((draw.first * 2) as i16)
                 .as_u16_array()
         };
-        gpu_mesh_draw_template(slot, c, native, model, entries, draw.length)
+        if direct && draw.length == 1 {
+            gpu_mesh_draw_staged(c, native, entries, 1, false)
+        } else {
+            gpu_mesh_draw_template(slot, c, native, model, entries, draw.length)
+        }
     } else {
         gpu_mesh_draw_range(slot, mesh, model, native, draw.first, draw.length)
     };
@@ -3618,13 +3595,15 @@ fn gpu_api_draw_unlit_material(
         gpu_record_resource_commit(slot, facts, count, fact_plan);
         gpu_record_note_draw_read(slot, facts, fact_plan, count);
     }
+    // Reload only on a changed owner. Keeping four range words live across
+    // the draw would spill them even when both ranges are already cached.
     if !same_mesh {
-        GPU_DRAW_READ_PAIR[pair] = mesh_first;
-        GPU_DRAW_READ_PAIR[pair + 1] = mesh_count;
+        GPU_DRAW_READ_PAIR[pair] = mesh[GPU_MESH_STORAGE];
+        GPU_DRAW_READ_PAIR[pair + 1] = mesh[GPU_MESH_STORAGE_COUNT];
     }
     if !same_texture {
-        GPU_DRAW_READ_PAIR[pair + 2] = texture_first;
-        GPU_DRAW_READ_PAIR[pair + 3] = texture_count;
+        GPU_DRAW_READ_PAIR[pair + 2] = material[0u16];
+        GPU_DRAW_READ_PAIR[pair + 3] = material[1u16];
     }
 }
 
