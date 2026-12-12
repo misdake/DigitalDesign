@@ -152,12 +152,13 @@ clips to the selected native view before quantization.
 Sprite depth bias changes depth along the view ray, retaining projected XY.
 Sorting keys use source depth before clipping and bias.
 
-Live light runs select an intensity profile using the union of their projected
-card bounds. Long runs without a shield coverage budget visit the nearest
-cards first, so they can stop as soon as the union exceeds the large-light
-threshold. This traversal only evaluates the profile. Blending still uses the
-original back-to-front order, and coverage-budgeted runs keep their original
-traversal.
+Each light uses one baked texture per source frame or color. The packer
+interpolates opacity and premultiplied RGB, then stores straight RGBA4444.
+The bright exposure contributes 5/8 for smoke, 3/8 for A_EXP02 and 1/4 for
+the blue boost glow. FIREBALL uses the original orange close-up tiles
+at every distance. Fully transparent texels retain
+edge colors for bilinear filtering. Runtime material lookup depends on
+the effect state alone. Blending follows back-to-front depth order.
 
 The live smoke publisher uses the tiled-sprite draw word emitted by the linker.
 The linker checks that this model has a single alpha draw with its expected
@@ -493,8 +494,7 @@ ENGLAND TRR2 recording named in `replay.json`.
    card at its source depth in one position grid, using the first logical
    page to select its run. The shared diagonal therefore keeps identical
    endpoints. Consecutive draws in the run can bind different resident
-   textures. Cards rejected before recording still contribute to area
-   profiles and leave the visible run continuous.
+   textures. Clipped-out cards leave the visible run continuous.
    Match the archived `vehicle-focus` material profile by applying each
    effect's tint and light gain before quantizing its straight-alpha texels.
    For pickup rays and waves, the source RGB and corner-clip branch select
@@ -525,11 +525,9 @@ ENGLAND TRR2 recording named in `replay.json`.
    The bake checks both the atlas and style directory against the inputs
    used by `live-sprites.zip`.
    The native packer keeps the pickup tiles at their authored addresses and
-   places both 32-face A_EXP02 area profiles in unused macros of the same
-   256×256 RGBA4444 atlas. Blast meshes use exact Q16 texel centers at that
-   extent. Small cards use the reference's brighter profile. The optional
-   second pass uses the projected coverage budget and keeps both passes
-   adjacent in the light stream.
+   places the 32 A_EXP02 faces in unused macros of the same 256×256
+   RGBA4444 atlas. Blast meshes use exact Q16 texel centers. Each visible
+   triangle contributes once to the light stream.
    A blast card that crosses the viewport retains both in-plane columns at
    Q16 precision and uses the same-source chase basis when it agrees with
    the active View. The projected mesh builder clips it in source vertex
@@ -539,17 +537,12 @@ ENGLAND TRR2 recording named in `replay.json`.
    The two boost cross cards share a resident atlas containing four pairs of
    native triangle tiles. The frame-local light variation selects a pair,
    and the source sprite size, rotation and depth offset shape both cards.
-   The round boost glow shares the smoke sprite templates and area profiles.
+   The round boost glow shares the smoke sprite templates.
    `tools/bake_boost_glow.mjs` uses the original `GLOW` surface and live color
    combinations, with red and green set by the animation phase and blue set
    by the read-only presenter random stream.
-   The ordinary FIREBALL card uses two pairs of authored 16×16 light tiles.
-   These are copied from the renderer's native FX atlas at macros 0 and 16.
-   The standard and small-area pairs use the same source card and camera.
-   The shared sprite path selects the area profile using the extent of each
-   run. Small isolated projectile and smoke cards share the shield intensity
-   budget. The coverage estimate sums the two view-clipped triangle rectangles
-   with their two-pixel pads.
+   The ordinary FIREBALL card uses a single pair of 16×16 light tiles with
+   complementary UVs for its two triangles.
    The boost core uses the 18 authored double-sided `FLAME4` faces.
    `tools/bake_flame4.mjs` uses the reference light encoder, render settings,
    authored UVs and `FLAME2B` RGBA surface to produce the face tiles. The two
@@ -558,32 +551,27 @@ ENGLAND TRR2 recording named in `replay.json`.
    order. The face meshlets use the same straight-alpha tile binding as the
    pickup rays.
    The shield uses the source spin pose and authored single-sided faces.
-   Two shared 64×64 RGBA4444 atlases retain the neutral source tint and its
-   edge-fill maps. The folded atlas rounds `a * (2 - a)` to RGBA4444.
-   Small isolated faces that fit the existing coverage budget select the
-   folded atlas. The asset builder fits an 8-bit RGBA tint for each packed
-   spin color using reference alpha and premultiplied RGB. Each drawn face
-   uses its owner's tint and samples one atlas. Fully faded spin colors use
-   zero tint alpha. The per-color fit allows local differences from the
-   reference palette response while retaining the existing draw order and
-   depth rules.
+   One 64×64 RGBA4444 atlas retains the neutral source colors and edge fill.
+   Alpha levels 4 through 11 gain one step during baking. The source palette
+   determines the per-owner RGBA tint, including zero alpha for faded colors.
+   Each face contributes a Q16 depth and a meshlet index to the sorted queue.
+   Hidden faces retain their sort keys and skip submission.
    Use `tools/bake_shield_light.mjs` with the reference `effect_texture.mjs`,
    `render-settings.json`, `live-ability-meshes.json`, and source `HELIX` RGBA
    to regenerate `shield-light.json` in `assets/england/live-sprites.zip`.
-   The two atlases occupy 16 KiB. The geometry and tint lookup share one
-   CPU-read page, and the ROLLS vertex cache stays in the separate folded bank.
+   The atlas occupies 8 KiB. Face and tint tables share one CPU-read page.
    The main explosion uses the reference `A_EXP02` triangle tiles. Bake all
    16 animation cells with `tools/bake_blast_sprite.mjs` and the reference
-   encoder and settings. The packer builds two resident 64×64 RGBA4444
-   atlas pages. The live explosion sprite supplies its UV cell, size,
+   encoder and settings. The live explosion sprite supplies its UV cell, size,
    rotation, location and depth offset to the shared billboard path.
    The smoke publishers follow the reference scene's chimney, projectile
    trail and explosion owners.
    The chimney reads the ambient actor page and uses `smoker::sprites` to
    build the visible cards. Its ordinary alpha draw reuses the archived
    SMOKE2 mesh, UVs, life-dependent RGB tint and 128/255 opacity.
-   `tools/bake_smoke_sprites.mjs` prepares `SMKE2` and `SMOKE2` for both
-   projected-area profiles at each live grayscale value. The bake caps excess
+   `tools/bake_smoke_sprites.mjs` prepares the source exposures. The packer
+   stores one 256×256 page each for `SMKE2` and `SMOKE2`. Each page
+   contains 128 grayscale values. The bake caps excess
    green on A4 levels 1–3 and extends the corrected color into fully transparent
    texels for bilinear sampling. The projected smoke and blast paths keep
    Q20 billboard poses through corner assembly and clipping in source
@@ -615,15 +603,8 @@ ENGLAND TRR2 recording named in `replay.json`.
    samples the edge-corrected tiles. Twelve mesh slots serve billboard
    groups in the projected geometry buffer. The original per-card
    templates cover the remaining draws.
-   The original map's alpha triangle bounds delimit effect runs in the
-   sorted queue. The geometric radius and the billboard's world-XZ
-   expansion contribute separately to the side-plane tests. The landed
-   parachute contributes its native face depths because its canopy can
-   interleave with the boost cards and flame. Each run's clipped billboard
-   rectangle selects the profile. An isolated `SMOKE2` card within the
-   900-pixel area threshold repeats its two triangles in place when the
-   shared 3,600-pixel budget covers both rectangles. The repeated draw uses
-   the same SrcOver, depth test and disabled depth write as the first draw.
+   SMOKE2 uses SrcOver with depth testing
+   and read-only depth.
    Expand camera-facing sprites with the source horizontal basis and matching
    triangle winding. Apply signed depth offsets along the eye ray, with
    sorting based on each triangle's depth before that offset. The native

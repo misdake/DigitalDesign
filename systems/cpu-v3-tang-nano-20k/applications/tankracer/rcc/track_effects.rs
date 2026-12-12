@@ -101,6 +101,20 @@ pub fn trunc_scale(value: fix32, coefficient: fix32) -> fix32 {
     }
     shifted
 }
+
+// Operate on the low 32 product bits, including the legacy INT_MIN result.
+#[inline]
+pub fn trunc_scale3(value: vec3, coefficient: fix32) -> vec3 {
+    let zero = fix32::zero();
+    let zeros = vec3::new(zero, zero, zero);
+    value.max(zeros) * coefficient - value.min(zeros).abs() * coefficient
+}
+
+#[inline]
+pub fn displacement50(velocity: vec3) -> vec3 {
+    trunc_scale3(velocity * fix32::from_words(0, 50), fix32::from_words(256, 0))
+}
+
 pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
     let mut count = 0u16;
     let life_step = fmul_lo32(input.dt, fix32::from_words(6, 0)).lo_bits();
@@ -129,13 +143,18 @@ pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
         let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), damping), shift10);
         vec3::store_words(row, 6, vec3::new(vx, vy, vz));
         let old = vec3::load_words(row, 0);
-        let y = old.y() + trunc_scale(fmul_lo32(input.dt, vy), shift8);
+        let delta = if input.dt == fix32::from_words(50, 0) {
+            displacement50(vec3::new(vx, vy, vz))
+        } else {
+            vec3::new(
+                trunc_scale(fmul_lo32(input.dt, vx), shift8),
+                trunc_scale(fmul_lo32(input.dt, vy), shift8),
+                trunc_scale(fmul_lo32(input.dt, vz), shift8),
+            )
+        };
+        let next = old + delta;
         let floor = fix32::load_words(row, 16);
-        let next = vec3::new(
-            old.x() + trunc_scale(fmul_lo32(input.dt, vx), shift8),
-            if y < floor { floor } else { y },
-            old.z() + trunc_scale(fmul_lo32(input.dt, vz), shift8),
-        );
+        let next = vec3::new(next.x(), next.y().max(floor), next.z());
         vec3::store_words(row, 0, next);
         let life = (fix32::load_words(row, 12).lo_bits() - life_step) as i16;
         fix32::store_words(row, 12, fix32::from_words(life as u16, (life >> 15) as u16));

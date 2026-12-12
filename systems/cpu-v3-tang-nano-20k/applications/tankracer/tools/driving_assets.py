@@ -322,16 +322,19 @@ def main():
         pickup_words += [row['active'] & 65535, row['motion_count']]
         pickup_words += words([row['gravity']]) + row['gains']
         pickup_words += [row['visibility'], row['attached_count']]
-    binary(out/'pickup-bindings.bin',pickup_words)
     player_pickup_words = list(pickup_words)
     for i, row in enumerate(pickups):
         name = row['name'].lower()
         player_pickup_words[i*26+2] = player_catalog['auxiliary_sources'].get(name, 65535)
         player_pickup_words[i*26+3] = player_catalog['names'].index(name) if name else 65535
-    binary(out/'player-pickup-bindings.bin', player_pickup_words)
     pickup_config=json.loads((out/'pickup-config.json').read_text())
     assert len(pickup_config)==46
-    binary(out/'pickup-config.bin',words(pickup_config[:5])+pickup_config[5:]+words([5,6])+words([0,0,0,4096,0,0,0,4096,0,0,0,4096]))
+    pickup_tuning = words(pickup_config[:5]) + pickup_config[5:] + words([5,6])
+    assert len(pickup_words) == len(player_pickup_words) == 780 and len(pickup_tuning) >= 51
+    # Tuning fits inside the last allocated sector of either binding table.
+    binary(out/'pickup-bindings.bin', pickup_words + pickup_tuning[:51])
+    binary(out/'player-pickup-bindings.bin', player_pickup_words + pickup_tuning[:51])
+    binary(out/'pickup-config.bin', pickup_tuning + words([0,0,0,4096,0,0,0,4096,0,0,0,4096]))
     binary(out / 'parent-bindings.bin', parent_words)
     player_parents = list(parent_words)
     for i, row in enumerate(parents):
@@ -854,7 +857,8 @@ pub fn scene_changed(object: u16) {}
         resource_specs += [(f'PREFIX_{i}',f'prefix-{i}.bin',128) for i in prefix_cases]
         resource_specs += [(f'PREFIX_INITIAL_{i}',f'prefix-initial-{i}.bin',128) for i in prefix_cases]
     pickup_cases=[i for i,c in enumerate(data['cases']) if c['name'].startswith('pickup-')]
-    resource_specs += [('PICKUP_BINDINGS','pickup-bindings.bin',128),('PLAYER_PICKUP_BINDINGS','player-pickup-bindings.bin',128),('PICKUP_CONFIG','pickup-config.bin',128)]
+    resource_specs += [('PICKUP_BINDINGS','pickup-bindings.bin',128),('PLAYER_PICKUP_BINDINGS','player-pickup-bindings.bin',128)]
+    resource_specs.append(('PICKUP_AIRBORNE', 'pickup-airborne.bin', 128))
     resource_specs += [(f'PICKUP_{i}',f'pickup-{i}.bin',128) for i in pickup_cases]
     resource_specs += [(f'PICKUP_INITIAL_{i}',f'pickup-initial-{i}.bin',128) for i in pickup_cases]
     complete_cases=[i for i,c in enumerate(data['cases']) if c['name'].startswith('complete-')]

@@ -16,7 +16,7 @@ Set `$reference` to the reference Tank Racer checkout's `Cargo.toml`.
 ```powershell
 $app = 'systems/cpu-v3-tang-nano-20k/applications/tankracer'
 $snapshot = 'target/tankracer-live'
-cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-combined --reference $reference --static-visibility pvs --out $snapshot
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-combined --live-input 1 --scope world --case 4 --steps 1 --reference $reference --static-visibility pvs --out $snapshot
 ```
 
 The catalog entry in [driving_application.rs](../driving_application.rs) runs

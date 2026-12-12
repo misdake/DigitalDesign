@@ -578,7 +578,7 @@ pub fn restore(m: Array<u16>, base: u16) -> bool {
     if !gram_bound(g, fix32::from_words(0, 32), true, fix32::zero()) {
         return false;
     }
-    if !positive_determinant(source, w) {
+    if !positive_determinant(source) {
         return false;
     }
     // The first pass consumes the checked Gram matrix. The second writes
@@ -611,9 +611,11 @@ pub fn restore(m: Array<u16>, base: u16) -> bool {
     true
 }
 
-// With raw Q12 lanes at most 8192, each product fits after exact Q16
-// multiplication of the lanes scaled by 256. Each cofactor fits in raw i32.
-fn positive_determinant(matrix: Array<u16>, wide: Array<u16>) -> bool {
+// The narrow guard makes all cofactors exact and keeps them in i32.
+// The first Gram guard bounds each row sum of 2^24 I - M M^T by 2^21.
+// Thus the eigenvalues of M M^T lie in [7, 9] * 2^21 and |det M| lies
+// between 2^35 and 2^37. DOTSTORE's shift by 16 preserves the sign.
+fn positive_determinant(matrix: Array<u16>) -> bool {
     let scale = fix32::from_words(0, 256);
     let middle = vec3::load_words(matrix, 6) * scale;
     let last = vec3::load_words(matrix, 12) * scale;
@@ -621,15 +623,7 @@ fn positive_determinant(matrix: Array<u16>, wide: Array<u16>) -> bool {
         * vec3::new(last.z(), last.x(), last.y())
         - vec3::new(middle.z(), middle.x(), middle.y()) * vec3::new(last.y(), last.z(), last.x());
     let first = vec3::load_words(matrix, 0);
-    let determinant = fdot(first, cofactor);
-    if determinant != fix32::zero() {
-        return determinant > fix32::zero();
-    }
-    // DOTSTORE also returns zero for a positive determinant below 65536.
-    mac(wide, first.x(), cofactor.x());
-    mac(wide, first.y(), cofactor.y());
-    mac(wide, first.z(), cofactor.z());
-    wide[3u16] & 0x8000 == 0 && (wide[0u16] | wide[1u16] | wide[2u16] | wide[3u16]) != 0
+    fdot(first, cofactor) > fix32::zero()
 }
 
 fn steep(table: Array<i16>, x: fix32, y: fix32, z: fix32, limit: u16) -> i16 {

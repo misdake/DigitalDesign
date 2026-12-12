@@ -384,7 +384,7 @@ def install(path: Path, out: Path, catalog, context_file, spark_replay=None,
         write(out / 'recorded-weapons-after.bin', [player_after[1]] + player_after[weapon_start_after:])
     write(out / 'clock-0.bin', before['clock'])
     write(out / 'world-view-0.bin', views)
-    bindings = read_words(out / 'player-pickup-bindings.bin')
+    bindings = read_words(out / 'player-pickup-bindings.bin')[:30 * 26]
     parent_ids = read_words(out / 'player-parent-bindings.bin')[8::26]
     write(out / 'recorded-fragments.bin',
           fragment_rows(before, out, catalog, bindings[::26], parent_ids))

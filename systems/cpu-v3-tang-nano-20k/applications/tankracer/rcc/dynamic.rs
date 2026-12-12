@@ -65,11 +65,7 @@ pub const TRIANGLE_ALPHA: u16 = 0x8000;
 const TILED_SPRITE: u16 = 0x1000;
 const SPRITE_PART: u16 = 0x0800;
 const CLIPPED_SPRITE: u16 = 0x0400;
-const PROFILE_LIGHT_AREA: u16 = 1;
-const PROFILE_BLAST_FACE: u16 = 2;
-const REPEATED_SPRITE: u16 = 0x8000; // Sprite draw option in the cutout offset.
 const SPRITE_BIAS_MASK: u16 = 0x07f8; // Signed Q5 bias for a projected card.
-const SPRITE_SMALL_BLAST: u16 = 0x0800;
 pub const SPRITE_ORDINARY_ALPHA: u16 = 0x0800; // Publication only; not retained as a draw option.
 pub const SPRITE_CLIP: u16 = 0x8000;
 pub const SPRITE_VIEW_EDGE: u16 = 0x4000;
@@ -79,17 +75,13 @@ pub const SPRITE_LOCAL_CARD: u16 = 4;
 const EFFECT_FLAGS: u16 = LIGHT_PART | LIVE_TINT | LIGHT_TEXTURE_TILE
     | TILED_SPRITE | SPRITE_PART | CLIPPED_SPRITE;
 pub const NO_SPRITE_TILE: u16 = 65535;
-pub const BOOST_GLOW_FIRST_TILE_PAIR: u16 = 512;
-const SHIELD_FOLD_COVERAGE: u16 = 3600;
-const TILED_LIGHT_AREA: fix32 = fix!(0.1706666666666667);
-const SHIELD_FOLD_AREA: fix32 = fix!(0.0375); // 900 of 400 × 240 pixels.
+pub const BOOST_GLOW_FIRST_TILE_PAIR: u16 = 256;
 // Logical shield faces share the alpha order. Only visible faces have a draw row.
 const SHIELD_FACE_FIRST: u16 = 0x3e00;
-const SHIELD_FACE_WORDS: u16 = 4;
+pub const SHIELD_FACE_WORDS: u16 = 3; // Q16 depth and meshlet index.
 const SHIELD_FACE_COUNT: u16 = LIVE_SHIELD_OWNERS * LIVE_SHIELD_SOURCE_FACES;
 const SHIELD_FACES_PER_OWNER: u16 = if LIVE_SHIELD_SOURCE_FACES != 0 { LIVE_SHIELD_SOURCE_FACES } else { 1 };
 const SHIELD_POSE_WORDS: u16 = 17;
-const SHIELD_FOLDED_ALPHA: u16 = 0x8000;
 pub const SHELL_PART: u16 = 0x4000;
 // The source pose already has nine signed Q12 basis words and six Q16
 // translation words. Expand only at the ordinary SDK draw entry point.
@@ -101,11 +93,6 @@ const DEPTH_ORDER_CAPACITY: u16 = 32;
 const DEPTH_ORDER_STRIDE: u16 = DEPTH_ORDER_CAPACITY + 1;
 const DEPTH_ORDER_STORAGE: u16 = if map_stage::HEAP_WORDS != 0
     && GROUP_SCRATCH_WORDS >= DEPTH_ORDER_CAPACITY { 2 * DEPTH_ORDER_STRIDE } else { 0 };
-// These models have no cutout draws. Their unused cutout offset marks
-// the per-face bounds used to delimit the reference light runs.
-const PROFILE_PARACHUTE: u16 = 65535;
-const PROFILE_ROLLS0: u16 = 65534;
-const PROFILE_ROLLS1: u16 = 65533;
 const ALL_PARTS: u16 = 0;
 // Eight racing owners and the finish driver's handoff slot.
 const SHELL_WORDS: u16 = 4;
@@ -172,7 +159,6 @@ pub struct Models {
     shells: Ptr,
     shell_count: u16,
     next_alpha: u16,
-    profile_work: u16,
     beam_head: u16,
 }
 
@@ -278,7 +264,6 @@ impl Models {
             },
             shell_count: 0,
             next_alpha: 1,
-            profile_work: 0,
             beam_head: 0,
             sprite_draw_rows: {
                 let ptr = malloc(SPRITE_DRAW_CACHE_ROWS * 6);
@@ -377,7 +362,6 @@ impl Models {
         self.pickup.clear();
         self.shell_count = 0;
         self.next_alpha = 1;
-        self.profile_work = 0;
         self.beam_head = 0;
         visible[0u16] = 0;
         visible[stride] = 0;
@@ -477,7 +461,6 @@ impl Models {
         flags: u16,
         depth: fix32,
     ) -> u16 {
-        let id = token & 16383;
         let needed = 1 + (flags & 1);
         if item + needed > DYN_INSTANCES {
             self.live_overflow += needed;
@@ -488,15 +471,7 @@ impl Models {
         let mut record = unsafe { row.as_u16_array() };
         let mut visible = unsafe { self.phase_parts.as_u16_array() };
         record[0u16] = model[0u16];
-        record[1u16] = if LIVE_PROFILE_FACES != 0 && id == LIVE_PROFILE_MODEL {
-            PROFILE_PARACHUTE
-        } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS0 {
-            PROFILE_ROLLS0
-        } else if LIVE_PROFILE_ROLLS_FACES != 0 && id == LIVE_PROFILE_ROLLS1 {
-            PROFILE_ROLLS1
-        } else {
-            model[1u16]
-        };
+        record[1u16] = model[1u16];
         record[2u16] = model[2u16];
         let opaque = model[3u16];
         let cutout = model[4u16];
@@ -664,13 +639,14 @@ impl Models {
         let first = owner * LIVE_SHIELD_SOURCE_FACES;
         let mut face = 0u16;
         while face < LIVE_SHIELD_SOURCE_FACES {
-            let data = vec2::load_words(faces, face * SHIELD_FACE_WORDS);
-            vec2::store_words(shield, (first + face) * SHIELD_FACE_WORDS, data);
+            let from = face * SHIELD_FACE_WORDS;
+            let to = (first + face) * SHIELD_FACE_WORDS;
+            fix32::store_words(shield, to, fix32::load_words(faces, from));
+            shield[to + 2] = faces[from + 2];
             visible[next + face] = SHIELD_FACE_FIRST + first + face;
             face += 1;
         }
         visible[0u16] += face;
-        self.profile_work |= PROFILE_LIGHT_AREA;
         pickup_mesh::restore(saved);
     }
 
@@ -823,15 +799,11 @@ impl Models {
             // Projected billboards have no opaque phase.
             records[at + 3] = tail;
         }
-        if face & (SPRITE_VIEW_EDGE | SPRITE_NATIVE_BLAST) != 0 && face & SPRITE_CLIP == 0 {
-            self.profile_work |= PROFILE_BLAST_FACE;
-        }
         if face & SPRITE_CLIP != 0 {
             records[at + 5] |= CLIPPED_SPRITE;
         }
         if texture_pair != NO_SPRITE_TILE {
             records[at + 5] |= TILED_SPRITE;
-            self.profile_work |= PROFILE_LIGHT_AREA;
             records[at] = texture_pair;
         }
         self.next_live += 1;
@@ -981,10 +953,6 @@ impl Models {
             sort_cached_alpha(records, shield, visible, unsafe { scratch.as_u16_array() }, count);
         } else if count > 1 {
             sort_alpha_parts(records, shield, visible, count);
-        }
-        if self.profile_work != 0 {
-            let work = self.profile_work | ((self.second_slot as u16) << 15);
-            assign_sprite_profiles(records, shield, visible, count, view, work);
         }
         pickup_mesh::restore(saved);
     }
@@ -1209,7 +1177,7 @@ impl Models {
             if part & 0x3fff >= SHIELD_FACE_FIRST {
                 let logical_face = part - SHIELD_FACE_FIRST;
                 let face = logical_face * SHIELD_FACE_WORDS;
-                let meshlet = shield[face + 3];
+                let meshlet = shield[face + 2];
                 let z = fix32::load_words(shield, face);
                 if z < alpha_min {
                     break;
@@ -1225,8 +1193,7 @@ impl Models {
                     let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
                     expand_world(position, shield, pose);
                     unsafe { self.transform.set_unlit_world(position) };
-                    let folded = shield[face + 2] & SHIELD_FOLDED_ALPHA != 0;
-                    let sector = live_shield_texture_sector(folded);
+                    let sector = live_shield_texture_sector();
                     let draw = UnlitDraw { first: meshlet, length: 1, rg: shield[pose + 15], ba: shield[pose + 16] };
                     draw_light_texture(pass, &self.transform, &self.mesh, &draw, sector, 6);
                 }
@@ -1241,7 +1208,6 @@ impl Models {
             let word = records[at + 2];
             let count = records[at + 5] & !EFFECT_FLAGS;
             {
-                // The offline light bake picked its area profile before clipping.
                 // Keep this card in the sort and omit it only when recording.
                 if records[at + 5] & CLIPPED_SPRITE != 0 {
                     instance += 1;
@@ -1263,10 +1229,9 @@ impl Models {
                 let options = records[at + 1];
                 let local = options & SPRITE_LOCAL_CARD != 0;
                 let smoke = local && is_smoke_card(records, at) && options & SPRITE_WIDE_POSE != 0;
-                // A repeated fireball keeps the existing grouped recording and its shared grid.
                 let blast = local && records[at + 5] & SPRITE_PART != 0
                     && options & (SPRITE_NATIVE_BLAST | SPRITE_VIEW_EDGE) != 0
-                    && options & (REPEATED_SPRITE | 3) == 0;
+                    && options & 3 == 0;
                 if smoke || blast {
                     let pose = at + PART_POSE;
                     if options & SPRITE_WIDE_POSE != 0 {
@@ -1275,19 +1240,7 @@ impl Models {
                         expand_world(position, records, pose);
                         expand_sprite_fractions(position, records, pose);
                     }
-                    if options & SPRITE_SMALL_BLAST != 0 {
-                        let frame = if options & SPRITE_NATIVE_BLAST != 0 {
-                            records[at + 3] >> 12
-                        } else {
-                            records[pose + 8]
-                        };
-                        unsafe { self.transform.set_unlit_world(position) };
-                        let pages = live_blast_pages(frame);
-                        let length = if pages & 15 != 0 && pages >> 4 != 0 && pages & 15 != pages >> 4 { 2 } else { 1 };
-                        let draw = UnlitDraw { first: live_small_blast_meshlet(frame), length, rg: 65535, ba: 65535 };
-                        let material = live_small_blast_material();
-                        pass.draw_unlit_material_from_owners(&self.transform, &self.mesh, &material, &draw);
-                    } else if smoke {
+                    if smoke {
                         let tile = records[at];
                         let material = LIVE_SMOKE_MATERIAL_FIRST + (tile >> 7);
                         let mut more = 0u16;
@@ -1300,7 +1253,7 @@ impl Models {
                                 let part_at = next & 0x3fff;
                                 if next & SHELL_PART != 0 || !is_smoke_card(records, part_at)
                                     || records[part_at] >> 7 != tile >> 7
-                                    || records[part_at + 1] & (SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE | SPRITE_SMALL_BLAST)
+                                    || records[part_at + 1] & (SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE)
                                         != SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE
                                     || records[part_at + 5] & LIGHT_PART != records[at + 5] & LIGHT_PART
                                     || fix32::load_words(records, part_at + PART_DEPTH) < alpha_min
@@ -1359,7 +1312,7 @@ impl Models {
                     self.pickup.begin(&view);
                     pickup_mesh::restore(saved);
                     let atlas = live_pickup_light_base();
-                    let tile = blast_atlas_tile(records[at + PART_POSE + 8], sprite_options);
+                    let tile = blast_atlas_tile(records[at + PART_POSE + 8]);
                     let sector = atlas + (((tile & 15) << 4) | (tile >> 4)) * 4;
                     let first = self.pickup.next;
                     add_card_pose(&mut self.pickup, position, sector);
@@ -1381,33 +1334,12 @@ impl Models {
                     }
                     self.pickup.finish_group(atlas);
                     self.pickup.record(pass, first, atlas);
-                    if sprite_options & REPEATED_SPRITE != 0 {
-                        self.pickup.record(pass, first, atlas);
-                    }
                     instance += 1;
                     continue;
                 }
             }
             let style = records[at + 5] & (LIVE_TINT | LIGHT_TEXTURE_TILE | TILED_SPRITE);
             let sprite_face = sprite_options & 3;
-            if sprite_options & SPRITE_SMALL_BLAST != 0 {
-                let mut frame = records[at + PART_POSE + 8];
-                if sprite_options & SPRITE_NATIVE_BLAST != 0 {
-                    frame = records[at + 3] >> 12;
-                    expand_wide_sprite_world(position, records, at + PART_POSE, false);
-                }
-                let first = live_small_blast_meshlet(frame);
-                let start = if sprite_face == 0 { first } else { first + sprite_face - 1 };
-                unsafe { transform.set_unlit_world(position) };
-                let draw = UnlitDraw { first: start, length: 1, rg: 65535, ba: 65535 };
-                let material = live_small_blast_material();
-                pass.draw_unlit_material_from_owners(transform, &self.mesh, &material, &draw);
-                if sprite_options & REPEATED_SPRITE != 0 {
-                    pass.draw_unlit_material_from_owners(transform, &self.mesh, &material, &draw);
-                }
-                instance += 1;
-                continue;
-            }
             if (style != 0 || sprite_face != 0) {
                 let draw = sprite_draw_row(self.sprite_draw_rows, word);
                 if sprite_options & SPRITE_WIDE_POSE != 0 {
@@ -1444,12 +1376,6 @@ impl Models {
                         draw_light_texture(pass, transform, &self.mesh, &row, sector, 4);
                         row.first = first + 1;
                         draw_light_texture(pass, transform, &self.mesh, &row, sector + 4, 4);
-                        if sprite_options & REPEATED_SPRITE != 0 {
-                            row.first = first;
-                            draw_light_texture(pass, transform, &self.mesh, &row, sector, 4);
-                            row.first = first + 1;
-                            draw_light_texture(pass, transform, &self.mesh, &row, sector + 4, 4);
-                        }
                     } else {
                         draw_light_texture(pass, transform, &self.mesh, &row, sector + (sprite_face - 1) * 4, 4);
                     }
@@ -1517,7 +1443,6 @@ impl Models {
         while item <= count && !self.pickup.full_group() {
             let part = visible[item];
             let at = part & 0x3fff;
-            // The area profile has already accounted for these cards.
             // A card without a draw cannot separate two runs of visible faces.
             if at < pickup_mesh::FIRST_FACE && records[at + 5] & CLIPPED_SPRITE != 0 {
                 item += 1;
@@ -1540,13 +1465,12 @@ impl Models {
             let main = options & SPRITE_NATIVE_BLAST != 0;
             let mut sector = smoke + records[at] * 8;
             if main {
-                let tile = blast_atlas_tile(tail >> 12, options);
+                let tile = blast_atlas_tile(tail >> 12);
                 sector = blast + (((tile & 15) << 4) | (tile >> 4)) * 4;
             }
-            let repeat = options & REPEATED_SPRITE;
             let bias = (options & SPRITE_BIAS_MASK) >> 3;
             let face = (options & 3) << 8;
-            let control = bias | repeat | face | if main { 0x4000 } else { 0 };
+            let control = bias | face | if main { 0x4000 } else { 0 };
             if !self.pickup.add_billboard(center, x, y, sector, control) {
                 break;
             }
@@ -1581,9 +1505,8 @@ fn record_asset_draws(
     }
 }
 
-fn blast_atlas_tile(frame: u16, options: u16) -> u16 {
-    let band = if options & SPRITE_SMALL_BLAST != 0 { 16 } else { 0 };
-    (LIVE_PICKUP_STYLE_COUNT + frame + band) * 2
+fn blast_atlas_tile(frame: u16) -> u16 {
+    (LIVE_PICKUP_STYLE_COUNT + frame) * 2
 }
 
 fn add_card_pose(batch: &mut pickup_mesh::Batch, pose: Array<u16>, sector: u16) {
@@ -2077,559 +2000,6 @@ fn light_depth_fraction(records: Array<u16>, at: u16) -> u16 {
         return records[at + 4];
     }
     0
-}
-
-// Terrain alpha is recorded through Prepared ranges. Its original triangle
-// depths still delimit the back-to-front effect runs used by the art profile.
-fn static_alpha_cuts(
-    records: Array<u16>, shield: Array<u16>, visible: Array<u16>, count: u16, view: &Mat3x4, mut cuts: Array<u16>,
-) {
-    if count < 2 {
-        return;
-    }
-    let row0 = vec4::new(view.row0.x, view.row0.y, view.row0.z, view.row0.w);
-    let row1 = vec4::new(view.row1.x, view.row1.y, view.row1.z, view.row1.w);
-    let row2 = vec4::new(view.row2.x, view.row2.y, view.row2.z, view.row2.w);
-    let side_x = fix!(0.78125);
-    let side_y = fix!(0.46875);
-    // The source's camera-facing foliage expands along world XZ only.
-    let right = vec3::new(row0.x(), fix32::zero(), row0.z());
-    let up = vec3::new(row1.x(), fix32::zero(), row1.z());
-    let depth_axis = vec3::new(row2.x(), fix32::zero(), row2.z());
-    let left_support = plane_axis_length(right - depth_axis * side_x);
-    let right_support = plane_axis_length(right + depth_axis * side_x);
-    let bottom_support = plane_axis_length(up - depth_axis * side_y);
-    let top_support = plane_axis_length(up + depth_axis * side_y);
-    let farthest = alpha_depth(records, shield, visible[1u16]);
-    let nearest = alpha_depth(records, shield, visible[count]);
-    let scratch: Buf<u16, 128> = Buf::new([0; 128]);
-    let bounds = scratch.as_array();
-    let mut first = 0u16;
-    while first < ALPHA_TRIANGLE_COUNT {
-        let mut length = ALPHA_TRIANGLE_COUNT - first;
-        if length > 16 {
-            length = 16;
-        }
-        if !gpu_window_asset_read(bounds, MAP_ALPHA_TRIANGLE_BOUNDS.first_sector, first * 8, length * 8) {
-            halt(0x7c19);
-        }
-        let mut at = 0u16;
-        while at < length * 8 {
-            let point = vec4::new(fix32::load_words(bounds, at), fix32::load_words(bounds, at + 2),
-                                  fix32::load_words(bounds, at + 4), fix32::one());
-            let depth = -fdot(row2, point);
-            if depth > nearest && depth <= farthest && depth > fix32::zero() {
-                let radius_q8 = bounds[at + 6];
-                let billboard_q8 = bounds[at + 7];
-                let radius = fix32::from_words(radius_q8 << 8, radius_q8 >> 8);
-                let billboard = fix32::from_words(billboard_q8 << 8, billboard_q8 >> 8);
-                let x = fdot(row0, point);
-                let y = fdot(row1, point);
-                let x_support = if x >= fix32::zero() { right_support } else { left_support };
-                let y_support = if y >= fix32::zero() { top_support } else { bottom_support };
-                let margin = (point.x().abs() + point.y().abs() + point.z().abs()
-                    + row0.w().abs() + row1.w().abs() + row2.w().abs()
-                    + radius + billboard + fix32::one()) * fix!(0.0002);
-                if x.abs() <= depth * side_x + radius * fix!(1.269) + billboard * x_support + margin
-                    && y.abs() <= depth * side_y + radius * fix!(1.105) + billboard * y_support + margin
-                {
-                    let cut = alpha_cut_index(records, shield, visible, count, depth, false);
-                    cuts[cut >> 4] |= 1u16 << (cut & 15);
-                }
-            }
-            at += 8;
-        }
-        first += length;
-    }
-}
-
-fn plane_axis_length(axis: vec3) -> fix32 {
-    let square = fdot(axis, axis);
-    if square == fix32::zero() { square } else { square * frsqrt(square) }
-}
-
-fn alpha_cut_index(
-    records: Array<u16>, shield: Array<u16>, visible: Array<u16>, count: u16, depth: fix32, after_equal: bool,
-) -> u16 {
-    let mut lo = 1u16;
-    let mut hi = count + 1;
-    while lo < hi {
-        let mid = (lo + hi) >> 1;
-        let z = alpha_depth(records, shield, visible[mid]);
-        if z > depth || (after_equal && z == depth) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    lo
-}
-
-fn profile_mesh(records: Array<u16>, at: u16) -> bool {
-    LIVE_PROFILE_FACES != 0 && at < SHIELD_FACE_FIRST && !pickup_face(at)
-        && records[at + 5] & LIGHT_PART == 0 && records[at + 4] == 0
-        && records[at + 1] >= PROFILE_ROLLS1
-}
-
-fn alpha_plane(
-    planes: Array<u16>, at: u16, normal: vec3, offset: fix32, margin_unit: fix32,
-) {
-    vec3::store_words(planes, at, normal);
-    fix32::store_words(planes, at + 6, offset);
-    fix32::store_words(planes, at + 10, margin_unit);
-}
-
-fn alpha_planes(planes: Array<u16>, view: &Mat3x4, x: vec3, y: vec3, z: vec3) {
-    let a = view.row0;
-    let b = view.row1;
-    let c = view.row2;
-    let right = vec3::new(a.x, a.y, a.z) * fix!(1.28);
-    let up = vec3::new(b.x, b.y, b.z) * fix!(2.1333333333333333);
-    let forward = vec3::new(-c.x, -c.y, -c.z);
-    let horizontal = a.w * fix!(1.28);
-    let vertical = b.w * fix!(2.1333333333333333);
-    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
-    // Same side planes and 0.1..4000 range as the source view projection.
-    alpha_plane(planes, 0, forward + right, -c.w + horizontal, scale);
-    alpha_plane(planes, 12, forward - right, -c.w - horizontal, scale);
-    alpha_plane(planes, 24, forward + up, -c.w + vertical, scale);
-    alpha_plane(planes, 36, forward - up, -c.w - vertical, scale);
-    // Normalize the near/far planes and scale their roundoff allowance with them.
-    alpha_plane(planes, 48, forward, -c.w - scale * fix!(0.1), scale * fix!(0.4999875));
-    alpha_plane(planes, 60, -forward, c.w + scale * fix!(4000), scale * fix!(19999.5));
-    let mut at = 0u16;
-    while at < 72 {
-        let normal = vec3::load_words(planes, at);
-        let local = vec3::new(fdot(normal, x), fdot(normal, y), fdot(normal, z));
-        let square = fdot(local, local);
-        let support = if square == fix32::zero() { square } else { square * frsqrt(square) };
-        fix32::store_words(planes, at + 8, support);
-        at += 12;
-    }
-}
-
-fn alpha_sphere_visible(planes: Array<u16>, center: vec3, radius: fix32) -> bool {
-    let absolute = center.abs();
-    let mut at = 0u16;
-    while at < 72 {
-        let normal = vec3::load_words(planes, at);
-        let offset = fix32::load_words(planes, at + 6);
-        let bound = radius * fix32::load_words(planes, at + 8);
-        let margin_unit = fix32::load_words(planes, at + 10);
-        let margin = (fdot(normal.abs(), absolute) + offset.abs() + bound + margin_unit) * fix!(0.0001);
-        if fdot(normal, center) + offset < -bound - margin {
-            return false;
-        }
-        at += 12;
-    }
-    true
-}
-
-fn rolls_point(vertices: Array<u16>, at: u16) -> vec3 {
-    let x = vertices[at];
-    let y = vertices[at + 1];
-    let z = vertices[at + 2];
-    vec3::new(
-        fix32::from_words(x << 6, ((x as i16) >> 10) as u16),
-        fix32::from_words(y << 6, ((y as i16) >> 10) as u16),
-        fix32::from_words(z << 6, ((z as i16) >> 10) as u16),
-    )
-}
-
-fn rolls_radius(a: vec3, b: vec3, c: vec3) -> fix32 {
-    let mut squared = fdot(a, a);
-    let b2 = fdot(b, b);
-    let c2 = fdot(c, c);
-    if b2 > squared { squared = b2; }
-    if c2 > squared { squared = c2; }
-    if squared == fix32::zero() { return squared; }
-    squared * frsqrt(squared) + fix!(0.00390625)
-}
-
-fn model_alpha_cuts(
-    records: Array<u16>, shield: Array<u16>, visible: Array<u16>, view: &Mat3x4, mut cuts: Array<u16>, second: bool,
-) {
-    let count = visible[0u16];
-    if LIVE_PROFILE_FACES == 0 || count < 2 {
-        return;
-    }
-    let mut item = 1u16;
-    while item <= count && !profile_mesh(records, visible[item] & 0x3fff) {
-        item += 1;
-    }
-    if item > count { return; }
-
-    // Find the first boundary that the light walker reaches. A profile row
-    // follows an open light here or belongs to a run that has yet to start.
-    let mut first = 2u16;
-    let mut light = alpha_flags(records, visible[1u16] & 0x3fff) & LIGHT_PART != 0;
-    while first <= count {
-        let at = visible[first] & 0x3fff;
-        let next_light = alpha_flags(records, at) & LIGHT_PART != 0;
-        if light && (next_light || profile_mesh(records, at)) { break; }
-        light = next_light;
-        first += 1;
-    }
-    if first > count { return; }
-
-    // Work inward from the other edge. Keep any trailing profile rows up
-    // to the first ordinary row; the light walker observes that run end.
-    let mut end = count;
-    let mut last = 0u16;
-    while end != 0 {
-        let at = visible[end] & 0x3fff;
-        if alpha_flags(records, at) & LIGHT_PART != 0 {
-            if last != 0 { break; }
-            last = end;
-        } else if profile_mesh(records, at) {
-            if last == 0 { last = end; }
-        } else {
-            last = 0;
-        }
-        end -= 1;
-    }
-    let farthest = alpha_depth(records, shield, visible[first - 1]);
-    let nearest = alpha_depth(records, shield, visible[last]);
-    if farthest <= nearest || farthest <= fix32::zero() { return; }
-    let scratch = map_stage::groups_scratch();
-    let vertices = unsafe { scratch.as_u16_array() };
-    let plane_words: Buf<u16, 72> = Buf::new([0; 72]);
-    let planes = plane_words.as_array();
-    while item <= count {
-        let at = visible[item] & 0x3fff;
-        if profile_mesh(records, at) {
-            let kind = records[at + 1];
-            let rolls = kind != PROFILE_PARACHUTE;
-            let source = (2 * second as u16 + (kind == PROFILE_ROLLS1) as u16)
-                * LIVE_PROFILE_ROLLS_VERTEX_WORDS;
-            let mut bounds = vertices;
-            if rolls {
-                let first = live_shield_folded_sector();
-                if !gpu_window_asset_read(vertices, first, 4096 + source, LIVE_PROFILE_ROLLS_VERTEX_WORDS) {
-                    halt(0x7c1a);
-                }
-                bounds = unsafe { scratch.add(LIVE_PROFILE_ROLLS_VERTEX_WORDS as i16).as_u16_array() };
-            }
-            let stride = if rolls { 3 } else { 8 };
-            let first = DYN_MODEL_COUNT * 8 + if rolls { LIVE_PROFILE_FACES * 8 } else { 0 };
-            let length = if rolls { LIVE_PROFILE_ROLLS_FACES * 3 } else { LIVE_PROFILE_FACES * 8 };
-            let c = view.row2;
-            let row2 = vec3::new(c.x, c.y, c.z);
-            let x = basis_column(records, at + PART_POSE);
-            let y = basis_column(records, at + PART_POSE + 3);
-            let z = basis_column(records, at + PART_POSE + 6);
-            let translation = at + PART_POSE + 9;
-            let p = vec3::new(fix32::load_words(records, translation),
-                              fix32::load_words(records, translation + 2),
-                              fix32::load_words(records, translation + 4));
-            let local_depth = vec3::new(-fdot(row2, x), -fdot(row2, y), -fdot(row2, z));
-            let offset = -fdot(row2, p) - c.w;
-            alpha_planes(planes, view, x, y, z);
-            // Once a face covers a sort boundary, the same depth interval
-            // cannot contribute another separator for this model.
-            let mut covered_low = farthest;
-            let mut covered_high = farthest;
-            let mut word = 0u16;
-            while word < length {
-                let mut span = length - word;
-                let page = if rolls { 48 } else { 256 };
-                if span > page { span = page; }
-                if !gpu_window_asset_read(bounds, DYN_MODELS.first_sector, first + word, span) {
-                    halt(0x7c1a);
-                }
-                let mut face = 0u16;
-                while face < span {
-                    let mut a = vec3::new(fix32::zero(), fix32::zero(), fix32::zero());
-                    let mut b = a;
-                    let mut c = a;
-                    let local = if rolls {
-                        a = rolls_point(vertices, bounds[face]);
-                        b = rolls_point(vertices, bounds[face + 1]);
-                        c = rolls_point(vertices, bounds[face + 2]);
-                        (a + b + c) * fix!(0.3333333333333333)
-                    } else {
-                        vec3::new(fix32::load_words(bounds, face),
-                                  fix32::load_words(bounds, face + 2),
-                                  fix32::load_words(bounds, face + 4))
-                    };
-                    let depth = fdot(local_depth, local) + offset;
-                    if depth > nearest && depth <= farthest && depth > fix32::zero()
-                        && (depth <= covered_low || depth > covered_high)
-                    {
-                        let center = p + x * local.x() + y * local.y() + z * local.z();
-                        let radius = if rolls {
-                            rolls_radius(a - local, b - local, c - local)
-                        } else {
-                            let q8 = bounds[face + 6];
-                            fix32::from_words(q8 << 8, q8 >> 8)
-                        };
-                        if alpha_sphere_visible(planes, center, radius) {
-                            // Source effect objects precede placed scenery at equal depth.
-                            let cut = alpha_cut_index(records, shield, visible, count, depth, true);
-                            cuts[cut >> 4] |= 1u16 << (cut & 15);
-                            // Equality selects the boundary after the entire depth tie.
-                            covered_low = alpha_depth(records, shield, visible[cut]);
-                            covered_high = alpha_depth(records, shield, visible[cut - 1]);
-                        }
-                    }
-                    face += stride;
-                }
-                word += span;
-            }
-        }
-        item += 1;
-    }
-}
-
-fn assign_sprite_profiles(
-    mut records: Array<u16>, mut shield: Array<u16>, visible: Array<u16>, count: u16, view: &Mat3x4, work: u16,
-) {
-    // Capacity matches the live alpha directory bound and covers the 512-part replay limit.
-    let breaks: Buf<u16, 48> = Buf::new([0; 48]);
-    let cuts = breaks.as_array();
-    // In route-PVS mode the map uses baked ordering, including foliage.
-    // The moving alpha surfaces still delimit effect intensity runs.
-    if MAP_PVS_ONLY == 0 {
-        static_alpha_cuts(records, shield, visible, count, view, cuts);
-    }
-    model_alpha_cuts(records, shield, visible, view, cuts, work & 32768 != 0);
-    let mut fold_pixels_left = SHIELD_FOLD_COVERAGE;
-    let mut first = 1u16;
-    while first <= count {
-        let at = visible[first] & 0x3fff;
-        if alpha_flags(records, at) & LIGHT_PART == 0 {
-            first += 1;
-            continue;
-        }
-        let mut end = first + 1;
-        let mut lights = 1u16;
-        let mut has_tile = alpha_flags(records, at) & TILED_SPRITE != 0;
-        while end <= count && cuts[end >> 4] & (1u16 << (end & 15)) == 0 {
-            let at = visible[end] & 0x3fff;
-            let flags = alpha_flags(records, at);
-            if flags & LIGHT_PART != 0 {
-                has_tile = has_tile || flags & TILED_SPRITE != 0;
-                lights += 1;
-            } else if !profile_mesh(records, at) {
-                break;
-            }
-            end += 1;
-        }
-        if work & PROFILE_BLAST_FACE != 0 {
-            let mut item = first;
-            while item < end {
-                fold_pixels_left = blast_profile(records, visible, item, end, view, fold_pixels_left);
-                item += 1;
-            }
-        }
-        if lights == 1 && at >= SHIELD_FACE_FIRST {
-            let face = (at - SHIELD_FACE_FIRST) * SHIELD_FACE_WORDS;
-            let cover = shield[face + 2];
-            if cover != 0 && cover <= fold_pixels_left {
-                fold_pixels_left -= cover;
-                shield[face + 2] = cover | SHIELD_FOLDED_ALPHA;
-            }
-            first = end;
-            continue;
-        }
-        // Only tiled lights select a texture from the projected area of a run.
-        if !has_tile || at >= SHIELD_FACE_FIRST || pickup_face(at) {
-            first = end;
-            continue;
-        }
-        let style = records[at];
-        let mut sprite_coverage = 0u16;
-        if lights == 1 && records[at + 5] & TILED_SPRITE != 0
-            && (style == LIVE_FIREBALL_TILE_PAIR || (style < BOOST_GLOW_FIRST_TILE_PAIR && style & 256 != 0))
-        {
-            // Small projectile and smoke cards share the shield intensity budget.
-            sprite_coverage = fold_pixels_left;
-        }
-        let area = light_run_area(records, visible, first, end, view, &mut sprite_coverage);
-        if area <= TILED_LIGHT_AREA {
-            fold_pixels_left -= sprite_coverage;
-            let mut item = first;
-            while item < end {
-                let at = visible[item] & 0x3fff;
-                if alpha_flags(records, at) & TILED_SPRITE != 0 {
-                    let mut style = records[at];
-                    if style == LIVE_FIREBALL_TILE_PAIR {
-                        style += 1;
-                    } else if style >= BOOST_GLOW_FIRST_TILE_PAIR {
-                        style |= 16;
-                    } else {
-                        style |= 128;
-                    }
-                    records[at] = style;
-                }
-                item += 1;
-            }
-        }
-        first = end;
-    }
-}
-
-fn blast_sprite(records: Array<u16>, at: u16) -> bool {
-    at < pickup_mesh::FIRST_FACE
-        && records[at + 5] & (SPRITE_PART | CLIPPED_SPRITE) == SPRITE_PART
-        && records[at + 1] & (SPRITE_VIEW_EDGE | SPRITE_NATIVE_BLAST) != 0
-}
-
-fn blast_profile(
-    mut records: Array<u16>, visible: Array<u16>, item: u16, end: u16, view: &Mat3x4, budget: u16,
-) -> u16 {
-    let at = visible[item] & 0x3fff;
-    if !blast_sprite(records, at) || records[at + 1] & 3 == 2 {
-        return budget;
-    }
-    let mut coverage = budget;
-    let area = light_run_area(records, visible, item, item + 1, view, &mut coverage);
-    if area > TILED_LIGHT_AREA {
-        return budget;
-    }
-    let profile = SPRITE_SMALL_BLAST | if coverage != 0 { REPEATED_SPRITE } else { 0 };
-    let face = records[at + 1] & 3;
-    records[at + 1] |= profile;
-    if face == 1 && item + 1 < end && visible[item + 1] & 0x3fff == at + PART_WORDS {
-        records[at + PART_WORDS + 1] |= profile;
-    }
-    budget - coverage
-}
-
-// Screen coordinates are normalized to [-1, 1]. A full screen has area 4.
-fn light_run_area(
-    records: Array<u16>, visible: Array<u16>, first: u16, end: u16, view: &Mat3x4, sprite_coverage: &mut u16,
-) -> fix32 {
-    let coverage_limit = *sprite_coverage;
-    *sprite_coverage = 0;
-    let stop_on_large = coverage_limit == 0 && end - first >= 4;
-    let mut projected = 0u16;
-    let row0 = vec3::new(view.row0.x, view.row0.y, view.row0.z);
-    let row1 = vec3::new(view.row1.x, view.row1.y, view.row1.z);
-    let row2 = vec3::new(view.row2.x, view.row2.y, view.row2.z);
-    let mut x0 = fix32::one();
-    let mut x1 = -x0;
-    let mut y0 = x0;
-    let mut y1 = x1;
-    // The zero-budget union is order independent. Close cards tend to cover
-    // more screen area, so give them the first chance to cross the cutoff.
-    let mut item = if stop_on_large { end - 1 } else { first };
-    let limit = if stop_on_large { first - 1 } else { end };
-    let step = if stop_on_large { 65535 } else { 1 };
-    while item != limit {
-        let at = visible[item] & 0x3fff;
-        item += step;
-        if profile_mesh(records, at) {
-            continue;
-        }
-        if alpha_flags(records, at) & SPRITE_PART == 0 || fix32::load_words(records, at + PART_DEPTH) <= fix!(0.00390625) {
-            return fix!(4);
-        }
-        let translation = at + PART_POSE + 9;
-        let center = vec3::new(fix32::load_words(records, translation),
-                               fix32::load_words(records, translation + 2),
-                               fix32::load_words(records, translation + 4));
-        let depth = -fdot(row2, center) - view.row2.w;
-        if depth <= fix!(0.00390625) {
-            return fix!(4);
-        }
-        let a = basis_column(records, at + PART_POSE);
-        let b = basis_column(records, at + PART_POSE + 3);
-        let inverse = frcp(depth);
-        let fx = inverse * fix!(1.28);
-        let fy = inverse * fix!(2.1333333333333333);
-        let x = (fdot(row0, center) + view.row0.w) * fx;
-        let y = (fdot(row1, center) + view.row1.w) * fy;
-        let ar = fdot(row0, a);
-        let br = fdot(row0, b);
-        let au = fdot(row1, a);
-        let bu = fdot(row1, b);
-        let w = (ar.abs() + br.abs()) * fx;
-        let h = (au.abs() + bu.abs()) * fy;
-        if x - w < x0 { x0 = x - w; }
-        if x + w > x1 { x1 = x + w; }
-        if y - h < y0 { y0 = y - h; }
-        if y + h > y1 { y1 = y + h; }
-        // Beyond the profile cutoff, later cards can only enlarge the
-        // clamped union. The zero-budget path has no coverage output.
-        if stop_on_large {
-            projected += 1;
-            if projected & 3 == 0 && x0 < x1 && y0 < y1 {
-                let area = (unit_screen(x1) - unit_screen(x0))
-                    * (unit_screen(y1) - unit_screen(y0));
-                if area > TILED_LIGHT_AREA {
-                    return fix!(4);
-                }
-            }
-        }
-        if coverage_limit != 0 && (unit_screen(x1) - unit_screen(x0)) * (unit_screen(y1) - unit_screen(y0))
-            <= SHIELD_FOLD_AREA
-        {
-            // Each native triangle shares the 0–2 diagonal. Charge both pixel
-            // rectangles, including the reference's two-pixel rounding pad.
-            let ax = ar * fx;
-            let bx = br * fx;
-            let ay = au * fy;
-            let by = bu * fy;
-            let x0 = x - ax + bx;
-            let x2 = x + ax - bx;
-            let y0 = y - ay + by;
-            let y2 = y + ay - by;
-            let pixels = sprite_span(x0, x2, x + ax + bx, 200) * sprite_span(y0, y2, y + ay + by, 120)
-                + sprite_span(x0, x2, x - ax - bx, 200) * sprite_span(y0, y2, y - ay - by, 120);
-            if pixels <= coverage_limit {
-                *sprite_coverage = pixels;
-            }
-        }
-    }
-    (unit_screen(x1) - unit_screen(x0)) * (unit_screen(y1) - unit_screen(y0))
-}
-
-fn sprite_span(a: fix32, b: fix32, c: fix32, half_size: u16) -> u16 {
-    let mut lowest = if a < b { a } else { b };
-    let mut highest = if a > b { a } else { b };
-    if c < lowest { lowest = c; }
-    if c > highest { highest = c; }
-    let size = fix32::from_words(0, half_size);
-    let floor = (unit_screen(lowest) + fix32::one()) * size;
-    let ceil = (unit_screen(highest) + fix32::one()) * size;
-    let mut span = ceil.hi_bits() - floor.hi_bits() + 2;
-    if ceil.lo_bits() != 0 { span += 1; }
-    if span > half_size * 2 { span = half_size * 2; }
-    span
-}
-
-pub fn shield_fold_coverage(a: vec3, b: vec3, c: vec3) -> u16 {
-    if a.z() <= fix!(0.00390625) || b.z() <= fix!(0.00390625) || c.z() <= fix!(0.00390625) {
-        return 0;
-    }
-    let width = triangle_screen_span(a.x(), b.x(), c.x());
-    let height = triangle_screen_span(a.y(), b.y(), c.y());
-    if width * height > SHIELD_FOLD_AREA { return 0; }
-    sprite_span(a.x(), b.x(), c.x(), 200) * sprite_span(a.y(), b.y(), c.y(), 120)
-}
-
-fn triangle_screen_span(a: fix32, b: fix32, c: fix32) -> fix32 {
-    let mut lowest = if a < b { a } else { b };
-    let mut highest = if a > b { a } else { b };
-    if c < lowest { lowest = c; }
-    if c > highest { highest = c; }
-    unit_screen(highest) - unit_screen(lowest)
-}
-
-fn basis_column(records: Array<u16>, at: u16) -> vec3 {
-    let a = records[at];
-    let b = records[at + 1];
-    let c = records[at + 2];
-    vec3::new(fix32::from_words(a << 4, ((a as i16) >> 12) as u16),
-              fix32::from_words(b << 4, ((b as i16) >> 12) as u16),
-              fix32::from_words(c << 4, ((c as i16) >> 12) as u16))
-}
-
-fn unit_screen(value: fix32) -> fix32 {
-    if value < -fix32::one() { return -fix32::one(); }
-    if value > fix32::one() { return fix32::one(); }
-    value
 }
 
 fn record_frame(

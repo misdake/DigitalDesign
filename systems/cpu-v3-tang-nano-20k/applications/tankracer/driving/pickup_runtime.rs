@@ -9,6 +9,7 @@ pub struct Pickups {
     pub bindings: Array<u16>,
     pub dense_first: u16,
     pub flights: Array<u16>,
+    pub airborne: Buf<u16, 30>,
     pub meta: Array<u16>,
     pub page: u16,
     pub motion_page: u16,
@@ -308,7 +309,20 @@ pub fn pickup_tick(
             sine: store.sine,
             angle: components.tables.angle,
         };
-        let action = powerup::phase(&flight, &pose, flags, &motion, &mut state.map);
+        let mut airborne = store.airborne.as_array();
+        let cursor = airborne[selected];
+        let mut next = 0u16;
+        if cursor != 0 {
+            next = powerup::advance_airborne(
+                DRIVING_PICKUP_AIRBORNE, cursor, &flight, &pose, flags, &motion,
+            );
+            airborne[selected] = next;
+        }
+        let action = if next != 0 {
+            fix32::zero()
+        } else {
+            powerup::phase(&flight, &pose, flags, &motion, &mut state.map)
+        };
         // The external basis is published even when the flight phase fails.
         let external_basis = unsafe { collider_ptr.add(26).as_u16_array() };
         vehicle_pose::copy_basis(external_basis, pose.basis);
@@ -324,6 +338,11 @@ pub fn pickup_tick(
                 });
             if status != fix32::zero() {
                 return status;
+            }
+            if frame.dt == fix32::from_words(50, 0) {
+                airborne[selected] = powerup::start_airborne(
+                    DRIVING_PICKUP_AIRBORNE, selected, object, &flight, &pose, motion.separation,
+                );
             }
         } else if action == fix32::from_words(2, 0) {
             let status = tick_pickup_fragments(scene, state, world, components, store, frame);

@@ -14,6 +14,7 @@ pub fn load_pickups(
         bindings: meta,
         dense_first: 65535,
         flights: at(world.properties, FLIGHT_WORD as i16),
+        airborne: Buf::new([0; 30]),
         meta: at(meta, 780),
         page: world.grid.page,
         motion_page: motion_page,
@@ -46,7 +47,7 @@ pub fn load_pickups(
             result.dense_first = first;
         }
     }
-    read(result.meta, DRIVING_PICKUP_CONFIG, fix32::zero(), 51);
+    read(result.meta, bindings, fix32::from_words(780, 0), 51);
     if driving_has_player(case) {
         if DRIVING_PLAYER_PICKUP_FLIGHTS.byte_len_hi != 0
             || DRIVING_PLAYER_PICKUP_FLIGHTS.byte_len_lo != FLIGHT_WORDS * 2

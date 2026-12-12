@@ -24,24 +24,12 @@ fn gain(v: fix32, c: Array<u16>, i: u16) -> fix32 {
     let word = i * 2;
     integer::sar(fmul_lo32(v, fix32::load_words(c, word)), c[word + 2])
 }
-fn minimum(a: fix32, b: fix32) -> fix32 {
-    if a < b {
-        return a;
-    }
-    b
-}
-fn maximum(a: fix32, b: fix32) -> fix32 {
-    if a > b {
-        return a;
-    }
-    b
-}
 fn agree(a: fix32, b: fix32) -> fix32 {
     if a > n(0) && b > n(0) {
-        return minimum(a, b);
+        return a.min(b);
     }
     if a < n(0) && b < n(0) {
-        return maximum(a, b);
+        return a.max(b);
     }
     n(0)
 }
@@ -288,11 +276,11 @@ pub fn force(s: Array<u16>, response: &Response, i: u16, mut events: Array<u16>)
     if travel > maximum_travel {
         let last = integer::trunc_shift(travel - maximum_travel, response.penetration_shift);
         p(s, 39, last);
-        p(s, 38, maximum(g(s, 38), last));
+        p(s, 38, g(s, 38).max(last));
         travel = maximum_travel;
     }
     p(s, at + 3, travel);
-    let force = integer::mul(minimum(penetration, n(400)), n(10240));
+    let force = integer::mul(penetration.min(n(400)), n(10240));
     p(s, 28, g(s, 28) + force);
     force
 }
@@ -306,7 +294,7 @@ pub fn complete(s: Array<u16>, dt: fix32, mut events: Array<u16>) {
     p(s, 30, agree(a + c0, b + d) + agree(a + b, c0 + d));
     if g(s, 38) > n(0) {
         events[1u16] = 1;
-        p(s, 30, maximum(g(s, 30), n(0)));
+        p(s, 30, g(s, 30).max(n(0)));
         if g(s, 31) < n(0) {
             p(s, 31, integer::trunc_shift(g(s, 31), 1));
         }

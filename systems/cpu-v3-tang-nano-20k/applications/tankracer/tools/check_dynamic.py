@@ -24,7 +24,7 @@ from gpu_texture_layout import level_offset
 from bake_sprite_pages import UNKNOWN_PAGE, adjacent_quantization, read_page_directory
 from live_assets import blast_models, build as build_live
 from live_fragment_assets import encode_faces
-from live_sprite_assets import append_pickup_presets, pack_light_tiles
+from live_sprite_assets import append_pickup_presets, bake_light_tiles, pack_light_tiles
 import pickup_light_assets
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/england'
@@ -103,15 +103,14 @@ class NativeAssets(unittest.TestCase):
 
     def test_pickup_preset_ages_cover_every_fixed_tick_until_release(self):
         asset = pickup_light_assets
-        for birth_phase in range(3):
-            life = asset.LIFE
-            selected = []
-            while life > 0:
-                # Mirrors the live selector with 128-unit life buckets.
-                selected.append((((asset.LIFE - life) >> 7) + 25) // 50)
-                life -= asset.DECAY * asset.TICK_MS[(birth_phase + len(selected) - 1) % 3]
-            self.assertEqual(selected, list(range(asset.FRAME_COUNT)))
-        self.assertEqual(asset.FRAME_COUNT, 11)
+        self.assertEqual(asset.TICK_MS, (50,))
+        selected = []
+        for life in range(asset.LIFE, 0, -asset.DECAY * asset.TICK_MS[0]):
+            # Mirror live_fx's nearest age in 128-unit buckets.
+            age = 0 if life >> 16 else (((-life & 65535) >> 7) + 37) // 75
+            selected.append(age)
+        self.assertEqual(selected, list(range(asset.FRAME_COUNT)))
+        self.assertEqual(asset.FRAME_COUNT, 7)
 
     def test_pickup_presets_fit_one_atlas_range_without_uv_spill(self):
         with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
@@ -225,6 +224,25 @@ class NativeAssets(unittest.TestCase):
                 order = struct.unpack_from('<Q', native['DYN_MESH'], start)[0]
                 self.assertEqual(order & ((1 << 36) - 1), (0x1080 << 18) | 0x2040)
 
+    def test_shield_uses_one_atlas_and_one_meshlet_per_textured_face(self):
+        captured = Capture()
+        code, _ = build_live(captured, ASSETS, [])
+        native = dict(captured.rows)
+        atlas = [name for name, _ in captured.rows
+                 if name.startswith('LIVE_SHIELD_') and name.endswith('_ATLAS')]
+        self.assertEqual(atlas, ['LIVE_SHIELD_ATLAS'])
+        pixels = words(native[atlas[0]])
+        self.assertEqual(len(pixels), 64 * 64)
+        self.assertEqual({pixel & 15 for pixel in pixels}, {0, 2, 3, 5, 8, 9})
+        faces = int(re.search(r'LIVE_SHIELD_SOURCE_FACES:u16=(\d+)', code)[1])
+        tints = int(re.search(r'LIVE_SHIELD_TINTS:u16=(\d+)', code)[1])
+        self.assertEqual(tints, faces * 9)
+        table = words(native['LIVE_SHIELD_TABLES'])
+        self.assertEqual(len(table), tints + 4097 * 3)
+        meshlets = [table[i + 8] for i in range(0, tints, 9) if table[i]]
+        self.assertEqual(meshlets, list(range(len(meshlets))))
+        self.assertGreater(len(meshlets), 0)
+
     def test_ground_lights_share_glow_with_pickups(self):
         captured = Capture()
         build_live(captured, ASSETS, [])
@@ -265,30 +283,27 @@ class NativeAssets(unittest.TestCase):
         first_tile = len(pickup['keys']) * 2
         _, blast_pages = read_page_directory(ASSETS / 'sprite-pages.json', smoke, blast)
         models, draws = words(native['DYN_MODELS']), words(native['DYN_DRAWS'])
-        small = list(map(int, re.search(
-            r'LIVE_SMALL_BLAST_MESHLETS:Buf<u16,16>=Buf::new\(\[([0-9,]+)\]\)', code)[1].split(',')))
         for frame in range(16):
             alpha = models[(base + frame) * 8 + 2]
             first, count, texture, rg, ba = draws[alpha:alpha + 5]
             left, right = blast_pages[frame * 2:frame * 2 + 2]
             split = UNKNOWN_PAGE not in (left, right) and left != right
             self.assertEqual((count, texture, rg, ba), (1 + split, material, 65535, 65535))
-            for start_tile, start_mesh in ((first_tile, first), (first_tile + 32, small[frame])):
-                for face in range(2):
-                    col = (start_tile + frame * 2 + face) % 16
-                    row = (start_tile + frame * 2 + face) // 16
-                    u, v = 4096 * col + 128, 4096 * row + 128
-                    address = captured.sector_pointers[(start_mesh + (face if split else 0)) * 4]
-                    vertex = address + 136 + (0 if split else face * 36)
-                    uv = [struct.unpack_from('<HH', native['DYN_MESH'], vertex + corner * 12)
-                          for corner in range(3)]
-                    self.assertEqual(uv, [(u, v), (u + 3840, v), (u, v + 3840)])
-        blast_tiles = blast + blast_small
+            for face in range(2):
+                col = (first_tile + frame * 2 + face) % 16
+                row = (first_tile + frame * 2 + face) // 16
+                u, v = 4096 * col + 128, 4096 * row + 128
+                address = captured.sector_pointers[(first + (face if split else 0)) * 4]
+                vertex = address + 136 + (0 if split else face * 36)
+                uv = [struct.unpack_from('<HH', native['DYN_MESH'], vertex + corner * 12)
+                      for corner in range(3)]
+                self.assertEqual(uv, [(u, v), (u + 3840, v), (u, v + 3840)])
+        blast_tiles = bake_light_tiles(blast, blast_small, 0.375)
         for slot in range(256):
             col, row = slot % 16, slot // 16
             at = (col * 16 + row) * 512
             index = slot - first_tile
-            expected = (blast_tiles[index * 512:(index + 1) * 512] if 0 <= index < 64
+            expected = (blast_tiles[index * 512:(index + 1) * 512] if 0 <= index < 32
                         else original[at:at + 512])
             self.assertEqual(atlas[at:at + 512], expected)
 
@@ -375,6 +390,11 @@ class NativeAssets(unittest.TestCase):
             for length in (210, 135):
                 self.assertLess(abs((length + anchor) * ratio / 4096 - (length + delta)), 1.7)
 
+    def test_light_bake_weights_rgb_by_opacity_and_preserves_edge_fill(self):
+        base = struct.pack('<3H', 0xf000, 0xf000, 0xf004)
+        bright = struct.pack('<3H', 0x00f8, 0x00f0, 0x00f8)
+        self.assertEqual(words(bake_light_tiles(base, bright, 0.5)), [0x00f4, 0x8080, 0x50a6])
+
     def test_smoke_tiles_have_neutral_green_fringe(self):
         with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
             smoke = json.loads(package.read('sprites.json'))['smoke']
@@ -387,14 +407,14 @@ class NativeAssets(unittest.TestCase):
                         if ((value >> 8) & 15) > max(value >> 12, (value >> 4) & 15)]
         self.assertFalse(excess_green, f'{len(excess_green)} low-alpha smoke texels have excess green')
 
-    def test_smoke_draw_templates_reuse_geometry_across_four_pages(self):
+    def test_smoke_draw_templates_reuse_geometry_across_two_pages(self):
         captured = Capture()
         code, _ = build_live(captured, ASSETS, [])
         native = dict(captured.rows)
         first_mesh = int(re.search(r'LIVE_SMOKE_MESHLET_FIRST:u16=(\d+)', code)[1])
         first_material = int(re.search(r'LIVE_SMOKE_MATERIAL_FIRST:u16=(\d+)', code)[1])
         material_count = int(re.search(r'LIVE_MATERIALS:u16=(\d+)', code)[1])
-        self.assertEqual(first_material + 4, material_count)
+        self.assertEqual(first_material + 2, material_count)
         for local in range(128):
             mesh = first_mesh + local
             packet = captured.sector_pointers[mesh * 4]
@@ -410,8 +430,19 @@ class NativeAssets(unittest.TestCase):
         build_live(captured, ASSETS, [])
         tiles = dict(captured.rows)['LIVE_SPRITE_TILES']
         with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:
-            smoke = json.loads(package.read('sprites.json'))['smoke']
-            source = package.read(smoke['file'])
+            manifest = json.loads(package.read('sprites.json'))
+            smoke = package.read(manifest['smoke']['file'])
+            glow = package.read(manifest['boost_glow']['file'])
+            fireball = package.read(manifest['fireball']['file'])
+        source = b''.join(bake_light_tiles(smoke[i:i + 131072], smoke[i + 131072:i + 262144],
+                                          0.625, smoke=True) for i in (0, 262144))
+        self.assertEqual(len(tiles), (256 + 16 + 1) * 1024)
+        self.assertEqual(tiles[len(source):-1024], pack_light_tiles(
+            bake_light_tiles(glow[:16384], glow[16384:], 0.25)))
+        self.assertEqual(tiles[-1024:], pack_light_tiles(fireball[:1024]))
+        for value in words(source):
+            if value & 15 <= 3:
+                self.assertLessEqual((value >> 8) & 15, max(value >> 12, (value >> 4) & 15))
         for tile in range(len(source) // 512):
             bank, local = divmod(tile, 256)
             x, y = (local >> 4) * 16, (local & 15) * 16

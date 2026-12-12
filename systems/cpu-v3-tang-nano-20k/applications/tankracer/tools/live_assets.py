@@ -6,7 +6,6 @@ import zipfile
 
 from mesh_source import PositionEncoding, Vertex
 
-import alpha_order
 import dynamic_assets
 import live_fragment_assets
 import live_sprite_assets
@@ -94,30 +93,22 @@ def split_mutable_meshlets(mesh, relocations, mutable):
     return rows, len(mesh) - original_bytes
 
 
-def alpha_faces(draws, mesh, offsets):
-    """Recover the native alpha triangles that delimit light runs."""
-    seen = set()
-    for first, count, _, _, _, phase, *_ in draws:
-        if phase != 2:
-            continue
-        for index in range(first, first + count):
-            base = offsets[index * 4]
-            count_vertices, count_triangles, _, index_offset = struct.unpack_from('<4B', mesh, base)
-            x, y, z, shift = struct.unpack_from('<iiiI', mesh, base + 16)
-            data = base + 128
-            vertices = []
-            for vertex in range(count_vertices):
-                pos, = struct.unpack_from('<I', mesh, data + vertex * 12)
-                vertices.append(tuple(v + (((pos >> (axis * 10)) & 1023) << shift)
-                                      for axis, v in enumerate((x, y, z))))
-            for face in range(count_triangles):
-                packed, = struct.unpack_from('<Q', mesh, data + ((index_offset & 127) + face // 3) * 8)
-                packed >>= 18 * (face % 3)
-                points = [vertices[(packed >> (6 * i)) & 63] for i in range(3)]
-                key = tuple(sorted(points))
-                if key not in seen:
-                    seen.add(key)
-                    yield points, 1 << shift
+def flock_packet(base, points, ids, height):
+    """Use the same local position grid as the live wing meshlet writer."""
+    points = [tuple(point) for point in points]
+    for tip in (4, 7):
+        x, _, z = points[tip]
+        points[tip] = (x, height, z)
+    corners = [points[i // 3] for i in ids]
+    origin = [min(axis) for axis in zip(*corners)]
+    packet = bytearray(base)
+    struct.pack_into('<iiiI', packet, 16, *(value * 64 for value in origin), 6)
+    for i, point in enumerate(corners):
+        x, y, z = (value - low for value, low in zip(point, origin))
+        if max(x, y, z) >= 1024:
+            raise ValueError('wing shape exceeds the native position grid')
+        struct.pack_into('<I', packet, 128 + i * 12, x | (y << 10) | (z << 20))
+    return bytes(packet)
 
 
 def surface_models(output, placed):
@@ -295,17 +286,9 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             assets, track_slots, tracks, original, all_draws, mesh, desc)
         track_meshlets = sum(map(len, track_phases[1]))
         offsets = dict(desc['sector_pointers'])
-        start, count, _, _, _ = original[roles['landed_parachute']]
-        alpha_bounds = b''.join(alpha_order.pack_bounds(
-            [tuple(coord / 65536 for coord in point) for point in points])
-            for points, _ in alpha_faces(all_draws[start:start + count], mesh, offsets))
         rolls_source = placed[124]
         if placed[220] != rolls_source:
             raise ValueError('ROLLS instances must share their source model')
-        start, count, mask, _, _ = original[rolls_source]
-        if mask != 5:
-            raise ValueError('ROLLS needs opaque and ordinary alpha batches')
-        rolls_faces = list(alpha_faces(all_draws[start:start + count], mesh, offsets))
         directory_size = (len(used_meshlets) + player_meshlets + track_meshlets + fragment_meshlets
                           + shatter_meshlets + live_sprite_assets.meshlet_capacity(sprites))
         surface_sources = {placed[obj] for obj, _, _ in surfaces}
@@ -343,7 +326,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         if pickup_presets:
             directory_size += pickup_light_assets.MESHLET_LIMIT + 65
         if fragment_catalog is not None:
-            directory_size += 6
+            directory_size += 8  # Six private wing fallbacks and two shared flap shapes.
         meshlets = bytearray((directory_size * 4 + 127) & ~127)
         relocations = []
         mutable_meshlets = set()
@@ -414,7 +397,6 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         surface_scratch = 0
         surface_copies = set()
         rolls_models = []
-        rolls_indices = bytes()
         for obj, component, points in surfaces:
             model = link_model[placed[obj]]
             first_owner = model not in surface_copies
@@ -425,20 +407,6 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                 if len(points) != 100:
                     raise ValueError('ROLLS needs 100 indexed vertices')
                 rolls_models.append(private)
-                ids = []
-                grids = {}
-                for step in {step for _, step in rolls_faces}:
-                    grid = {tuple(round(v * 64 / step) * step for v in point): i * 3
-                            for i, point in enumerate(points)}
-                    if len(grid) != len(points):
-                        raise ValueError('ROLLS face vertices must have a unique source index')
-                    grids[step] = grid
-                for corners, step in rolls_faces:
-                    ids.extend(grids[step][corner] for corner in corners)
-                packed_indices = struct.pack(f'<{len(ids)}H', *ids)
-                if rolls_indices and rolls_indices != packed_indices:
-                    raise ValueError('ROLLS instances have different alpha face indices')
-                rolls_indices = packed_indices
             surface_copies.add(model)
             surface_rows.extend((component, len(surface_data), private))
             surface_data.extend(offsets)
@@ -452,13 +420,23 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                 f'<{len(surface_rows) + len(surface_data)}H', *(surface_rows + surface_data)))
         if fragment_catalog is None:
             rolls_models = [65535, 65535]
-        elif len(rolls_models) != 2 or not rolls_indices:
+        elif len(rolls_models) != 2:
             raise ValueError('expected two deformable ROLLS instances')
-        flock_model = link_model[roles['flock']]
+        neutral_flock = link_model[roles['flock']]
+        flock_model = neutral_flock
+        flap_model = neutral_flock
         flock = []
         if fragment_catalog is not None:
             path = fragment_catalog / 'flock-initial.bin'
             authored_flocks = struct.unpack('<1060h', path.read_bytes())
+            first, count, mask, radius, distance = struct.unpack_from('<5H', model_rows, neutral_flock * 10)
+            meshlet, span, *material = pending[first]
+            if (count, span) != (1, 1):
+                raise ValueError('the neutral flock model requires one native packet')
+            sector_count = 1 + struct.unpack_from('<H', meshlets, meshlet * 4 + 2)[0]
+            offset = relocations[meshlet][1]
+            base = bytes(meshlets[offset:offset + 128 * sector_count])
+            shared = None
             flock_model = len(model_rows) // 10
             for group in range(3):
                 for slot in range(2):
@@ -467,10 +445,25 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                         raise ValueError('the authored flock does not have two movable wing tips')
                     points = [authored_flocks[i:i + 3] for i in range(start + 4, start + 28, 3)]
                     offsets = append_private_mesh(model_rows, pending, meshlets, relocations, mutable_meshlets,
-                                                  link_model[roles['flock']], points)
+                                                  neutral_flock, points)
                     if len(offsets) != 16 or offsets[:2] != [24, 1] or offsets[3] != 12:
                         raise ValueError('each flock model must have one twelve-vertex meshlet')
                     flock.extend(offsets[2:])
+                    ids = offsets[4:]
+                    if flock_packet(base, points, ids, 11) != base:
+                        raise ValueError('the authored neutral wing differs from its native packet')
+                    shapes = tuple(flock_packet(base, points, ids, height) for height in (-50, 50))
+                    if shared is not None and shared != shapes:
+                        raise ValueError('the authored flocks cannot share native wing shapes')
+                    shared = shapes
+            flap_model = len(model_rows) // 10
+            for packet in shared:
+                index = len(relocations)
+                struct.pack_into('<HH', meshlets, index * 4, 0, sector_count - 1)
+                relocations.append((index * 4, len(meshlets)))
+                meshlets.extend(packet)
+                model_rows.extend(struct.pack('<5H', len(pending), 1, mask, radius, distance))
+                pending.append((index, 1, *material))
         smoker = len(model_rows) // 10
         first, count, mask, radius, distance = struct.unpack_from(
             '<5H', model_rows, link_model[roles['smoker']] * 10)
@@ -534,7 +527,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         for _, source_sector, target_sector in slot_rows:
             struct.pack_into('<H', write_map, (source_sector - write_first) * 2, target_sector)
         assets.bytes('LIVE_MESH_WRITE_MAP', write_map or bytes(128))
-        assets.bytes('DYN_MODELS', model_rows + alpha_bounds + rolls_indices)
+        assets.bytes('DYN_MODELS', model_rows)
         assets.bytes('DYN_DRAWS', draws)
 
     object_limit = 240
@@ -587,14 +580,15 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             f'pub const LIVE_SPARK:u16={sparks};\n'
             f'pub const LIVE_FLOCK:u16={flock_model};\n'
             f'pub const LIVE_FLOCK_WORDS:u16={len(flock)};\n'
+            f'pub const LIVE_FLOCK_NEUTRAL:u16={neutral_flock};\n'
+            f'pub const LIVE_FLOCK_FLAP:u16={flap_model};\n'
             f'pub static LIVE_PLACED_BOX:Buf<u16,15>=Buf::new({box});\n'
             f'pub static LIVE_TRACK_MODELS:Buf<u16,{len(track_models)}>=Buf::new({track_models});\n'
             f'pub const LIVE_SURFACE_COUNT:u16={len(surfaces)};\n'
-            f'pub const LIVE_PROFILE_MODEL:u16={link_model[roles["landed_parachute"]]};\n'
-            f'pub const LIVE_PROFILE_FACES:u16={len(alpha_bounds) // 16};\n'
-            f'pub const LIVE_PROFILE_ROLLS0:u16={rolls_models[0]};\n'
-            f'pub const LIVE_PROFILE_ROLLS1:u16={rolls_models[1]};\n'
-            f'pub const LIVE_PROFILE_ROLLS_FACES:u16={len(rolls_indices) // 6};\n'
+            'pub const LIVE_ROLLS_VERTEX_WORDS:u16=300;\n'
+            '#[static_buffer] pub const LIVE_ROLLS_VERTICES:StaticBuffer=StaticBuffer::new(2400,32768);\n'
+            f'pub const LIVE_ROLLS0:u16={rolls_models[0]};\n'
+            f'pub const LIVE_ROLLS1:u16={rolls_models[1]};\n'
             'pub fn live_pickup_light_base()->u16 { LIVE_PICKUP_LIGHT_ATLAS.memory.first_sector() }\n'
             'pub fn live_blast_quad_base()->u16 { LIVE_BLAST_QUAD_ATLAS.memory.first_sector() }\n'
             'pub fn live_sprite_tile_base()->u16 { LIVE_SPRITE_TILES.first_sector }\n'
@@ -633,7 +627,6 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         code += f'pub const LIVE_{role.upper()}:u16={link_model[source_model]};\n'
     for role, index in roles['textures'].items():
         code += f'pub const LIVE_{role.upper()}_TEXTURE:TextureDesc={source["textures"][index]};\n'
-    rolls_scratch = 300 + min(48, len(rolls_indices) // 2) if rolls_indices else 0
     return code + fragment_code + shatter_code + effect_code + dynamic_assets.effects_disabled(), dict(
         scope='live-scene', model_count=model_count, meshlets=meshlet_count,
         mutable_meshlets=len(slot_rows), mutable_slot_bytes=slot_bytes,
@@ -643,7 +636,6 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         shatter_objects=len(shatter_rows), shatter_meshlets=shatter_meshlets,
         fragment_scratch_words=fragment_scratch,
         vehicle_scratch_words=max(len(remap), max(gun_slots[2::3])),
-        alpha_profile_words=max(min(256, len(alpha_bounds) // 2), rolls_scratch),
         surface_scratch_words=surface_scratch, surfaces=len(surfaces),
         texture_count=len(symbols), placed_objects=len(placed),
         source_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())

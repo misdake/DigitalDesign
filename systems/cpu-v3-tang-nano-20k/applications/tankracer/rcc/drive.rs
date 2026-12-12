@@ -31,18 +31,6 @@ fn abs(v: fix32) -> fix32 {
     }
     v
 }
-fn minimum(a: fix32, b: fix32) -> fix32 {
-    if a < b {
-        return a;
-    }
-    b
-}
-fn maximum(a: fix32, b: fix32) -> fix32 {
-    if a > b {
-        return a;
-    }
-    b
-}
 pub fn gain(v: fix32, c: Array<u16>, i: u16) -> fix32 {
     integer::trunc_shift(integer::mul(v, g(c, i)), g(c, i + 1).lo_bits() & 255)
 }
@@ -251,10 +239,7 @@ fn engine_step(s: Array<u16>, c: Array<u16>, f: Array<u16>) -> u16 {
             p(
                 s,
                 2,
-                minimum(
-                    fix32::load_words(s, 4) + integer::mul(dt, fix32::from_words(512, 0)),
-                    ceiling,
-                ),
+                (fix32::load_words(s, 4) + integer::mul(dt, fix32::from_words(512, 0))).min(ceiling),
             );
         }
     }
@@ -268,9 +253,9 @@ fn engine_step(s: Array<u16>, c: Array<u16>, f: Array<u16>) -> u16 {
         };
         let budget = average(integer::mul(catchup, dt), c, a, b, 2);
         if v > fix32::zero() {
-            drive = drive + minimum(v - drive, budget);
+            drive = drive + (v - drive).min(budget);
         } else {
-            drive = drive - minimum(drive - v, budget);
+            drive = drive - (drive - v).min(budget);
         }
     }
     p(s, 6, drive);
@@ -289,7 +274,7 @@ fn engine_step(s: Array<u16>, c: Array<u16>, f: Array<u16>) -> u16 {
     if has_boost_power {
         cap = cap + fix32::load_words(f, 34);
     }
-    cap = minimum(maximum(cap, fix32::zero()), fix32::load_words(c, 2));
+    cap = cap.max(fix32::zero()).min(fix32::load_words(c, 2));
     let mut term = integer::mul(
         integer::mul(integer::sar(cap, 8), integer::sar(throttle, 8)),
         dt,
@@ -321,17 +306,14 @@ fn engine_step(s: Array<u16>, c: Array<u16>, f: Array<u16>) -> u16 {
         2,
     );
     if drive > fix32::zero() {
-        drive = maximum(drive - base - braking, fix32::zero());
+        drive = (drive - base - braking).max(fix32::zero());
     } else {
-        drive = minimum(drive + base + braking, fix32::zero());
+        drive = (drive + base + braking).min(fix32::zero());
     }
     p(
         s,
         6,
-        minimum(
-            maximum(drive, -fix32::load_words(c, 0)),
-            fix32::load_words(c, 0),
-        ),
+        drive.max(-fix32::load_words(c, 0)).min(fix32::load_words(c, 0)),
     );
     0
 }

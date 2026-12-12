@@ -283,18 +283,18 @@ impl SurfaceMeshes {
                 i += 1;
             }
             unsafe { write_dseg_page(3, saved) };
-            let rolls = model == LIVE_PROFILE_ROLLS0 || model == LIVE_PROFILE_ROLLS1;
-            let reuse = rolls && self.ready[second as u16] & bit != 0 && LIVE_PROFILE_ROLLS_VERTEX_WORDS <= 320;
+            let rolls = model == LIVE_ROLLS0 || model == LIVE_ROLLS1;
+            let reuse = rolls && self.ready[second as u16] & bit != 0 && LIVE_ROLLS_VERTEX_WORDS <= 320;
             let changed: Buf<u16, 20> = Buf::new([0; 20]);
             let mut changed_vertices = changed.as_array();
             if rolls {
                 let offset = rolls_cache_offset(model, second);
-                let bank = LIVE_SHIELD_FOLDED_BANK.first_sector() >> 8;
+                let bank = LIVE_ROLLS_VERTICES.first_sector() >> 8;
                 unsafe { write_dseg_page(3, bank) };
-                let base = Ptr::from_addr(0xd000 + offset);
+                let base = Ptr::from_addr(0xc000 + offset);
                 let mut retained = unsafe { base.as_u16_array() };
                 i = 0;
-                while i < LIVE_PROFILE_ROLLS_VERTEX_WORDS {
+                while i < LIVE_ROLLS_VERTEX_WORDS {
                     let x = vertices[i];
                     let y = vertices[i + 1];
                     let z = vertices[i + 2];
@@ -345,7 +345,7 @@ impl SurfaceMeshes {
 }
 
 pub fn rolls_cache_offset(model: u16, second: bool) -> u16 {
-    (2 * second as u16 + (model != LIVE_PROFILE_ROLLS0) as u16) * LIVE_PROFILE_ROLLS_VERTEX_WORDS
+    (2 * second as u16 + (model != LIVE_ROLLS0) as u16) * LIVE_ROLLS_VERTEX_WORDS
 }
 
 pub fn meshlet_sector(relative: u16, second: bool) -> u16 {
@@ -543,7 +543,8 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
         header.write(14, 6 + shift);
     }
     let payload = first_word + 64;
-    if shift == 0 && count * 6 <= 16384 - payload {
+    let same_page = count * 6 <= 16384 - payload;
+    if shift == 0 && same_page {
         // Each coordinate is already on the packet grid. The complete
         // payload stays on the mapped header page.
         let mut position = base.add(payload as i16);
@@ -554,6 +555,28 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
                 let x = point.read(0) - min_x as u16;
                 let y = point.read(1) - min_y as u16;
                 let z = point.read(2) - min_z as u16;
+                position.write(0, x | (y << 10));
+                position.write(1, (y >> 6) | (z << 4));
+            }
+            position = position.add(6);
+            i += 1;
+        }
+        return;
+    }
+    if absolute && shift == 1 && same_page {
+        // The common shared grid uses an immediate shift and rounds absolute
+        // half steps to even. The origin is already snapped to its grid.
+        let mut position = base.add(payload as i16);
+        i = 0;
+        while i < count {
+            let point = vertices.as_ptr().add(ids[i] as i16);
+            unsafe {
+                let px = point.read(0);
+                let py = point.read(1);
+                let pz = point.read(2);
+                let x = (px - min_x as u16 + ((px >> 1) & 1)) >> 1;
+                let y = (py - min_y as u16 + ((py >> 1) & 1)) >> 1;
+                let z = (pz - min_z as u16 + ((pz >> 1) & 1)) >> 1;
                 position.write(0, x | (y << 10));
                 position.write(1, (y >> 6) | (z << 4));
             }
@@ -574,7 +597,9 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
         let offset = word & 16383;
         // Only the first two words of each six-word vertex are written.
         // A position can fit even when the rest of its vertex straddles a page.
-        let room = (16384 - offset + 4) / 6;
+        // The dividend is at most 16388, so the rounded-up reciprocal
+        // cannot push any remainder across the next integer quotient.
+        let room = mul16(16388 - offset, 10923);
         let stop = if room < count - i { i + room } else { count };
         let mut position = base.add(offset as i16);
         word += (stop - i) * 6;

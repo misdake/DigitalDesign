@@ -94,10 +94,12 @@ fn flock_geometry(index:u16)->scene_flock::Geometry{let m=pointer(0x6500+index*6
         r#"
  let mut flock_models:Buf<flock::Model,6>=Buf::new([flock_model(0),flock_model(1),flock_model(2),flock_model(3),flock_model(4),flock_model(5)]);
  let mut flock_geometry:Buf<scene_flock::Geometry,6>=Buf::new([flock_geometry(0),flock_geometry(1),flock_geometry(2),flock_geometry(3),flock_geometry(4),flock_geometry(5)]);
+ let flock_terminal:Buf<u16,24>=Buf::new([0;24]);
+ let terminal=flock_terminal.as_array();
  let flock_records:Buf<scene_flock::Record,3>=Buf::new([
-  scene_flock::Record{object:pointer(0x660c)[0u16],present:true,state:flock::State{flight:flock_core(0),birds:at(flock_core(0),64),models:view_of(&mut flock_models[0u16]),model_count:pointer(0x6485)[0u16],range:g(pointer(0x6480),0)},meshes:view_of(&mut flock_geometry[0u16]),mesh_count:pointer(0x6486)[0u16]},
-  scene_flock::Record{object:pointer(0x660c)[1u16],present:true,state:flock::State{flight:flock_core(1),birds:at(flock_core(1),64),models:view_of(&mut flock_models[2u16]),model_count:pointer(0x648f)[0u16],range:g(pointer(0x648a),0)},meshes:view_of(&mut flock_geometry[2u16]),mesh_count:pointer(0x6490)[0u16]},
-  scene_flock::Record{object:pointer(0x660c)[2u16],present:true,state:flock::State{flight:flock_core(2),birds:at(flock_core(2),64),models:view_of(&mut flock_models[4u16]),model_count:pointer(0x6499)[0u16],range:g(pointer(0x6494),0)},meshes:view_of(&mut flock_geometry[4u16]),mesh_count:pointer(0x649a)[0u16]}
+  scene_flock::Record{object:pointer(0x660c)[0u16],present:true,state:flock::State{terminal:at(terminal,0),flight:flock_core(0),birds:at(flock_core(0),64),models:view_of(&mut flock_models[0u16]),model_count:pointer(0x6485)[0u16],range:g(pointer(0x6480),0)},meshes:view_of(&mut flock_geometry[0u16]),mesh_count:pointer(0x6486)[0u16]},
+  scene_flock::Record{object:pointer(0x660c)[1u16],present:true,state:flock::State{terminal:at(terminal,8),flight:flock_core(1),birds:at(flock_core(1),64),models:view_of(&mut flock_models[2u16]),model_count:pointer(0x648f)[0u16],range:g(pointer(0x648a),0)},meshes:view_of(&mut flock_geometry[2u16]),mesh_count:pointer(0x6490)[0u16]},
+  scene_flock::Record{object:pointer(0x660c)[2u16],present:true,state:flock::State{terminal:at(terminal,16),flight:flock_core(2),birds:at(flock_core(2),64),models:view_of(&mut flock_models[4u16]),model_count:pointer(0x6499)[0u16],range:g(pointer(0x6494),0)},meshes:view_of(&mut flock_geometry[4u16]),mesh_count:pointer(0x649a)[0u16]}
  ]);
  let mut flock_tick=scene_flock::Tick{call:scene_creation::Call{entity:integer::from_i16(0),slot:12},dt:integer::from_i16(0),number:integer::from_i16(0),simulation:pointer(0x6608)[0u16]!=0,vehicles:pointer(0x6606)[0u16]!=0,player_present:pointer(0x6607)[0u16]!=0,player:pointer(0x6600),records:flock_records.as_array(),count:3,tables:launch.context.tables};
 "#

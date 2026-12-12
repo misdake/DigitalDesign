@@ -5,7 +5,7 @@ mod dynamic;
 mod gpu_window;
 mod live_pose;
 use boot_resources::*;
-use dynamic::{shield_fold_coverage, Models};
+use dynamic::Models;
 use gpu_window::gpu_window_asset_read;
 
 pub fn load_tables() {
@@ -71,13 +71,10 @@ fn publish_faces(
     let local_depth = vec3::new(fdot(x, depth), fdot(y, depth), fdot(z, depth));
     let right = vec3::new(a.x, a.y, a.z);
     let up = vec3::new(b.x, b.y, b.z);
-    let local_right = vec3::new(fdot(x, right), fdot(y, right), fdot(z, right));
-    let local_up = vec3::new(fdot(x, up), fdot(y, up), fdot(z, up));
     let view_x = fdot(right, center) + a.w;
     let view_y = fdot(up, center) + b.w;
     let view_z = fdot(depth, center) - c.w;
-    // Match the authored shield models' center/radius test. Visible owners
-    // still publish hidden faces for the shared transparent repeat budget.
+    // Keep logical faces in the transparent order, including hidden faces.
     let radius = fix!(2);
     let visible = view_z > -radius && view_z < fix!(32) + radius
         && view_x.abs() < view_z * fix!(0.8) + radius
@@ -87,47 +84,25 @@ fn publish_faces(
     let rg = bank[at];
     let ba = if packed & 65534 != 0 { bank[at + 1] } else { 0 };
     let tiles = if ba >> 8 != 0 { bank[at + 2] } else { 0 };
-    let points: Buf<u16, 192> = Buf::new([0; 192]);
-    let projected = points.as_array();
-    let mut vertex = 0u16;
-    while vertex < LIVE_SHIELD_VERTEX_COUNT {
-        let local = basis(bank, LIVE_SHIELD_VERTICES + vertex * 3) * fix!(4);
-        let d = fdot(local_depth, local) + view_z;
-        let mut sx = fix32::zero();
-        let mut sy = fix32::zero();
-        if d > fix!(0.00390625) {
-            let inverse = frcp(d);
-            sx = (fdot(local_right, local) + view_x) * (inverse * fix!(1.28));
-            sy = (fdot(local_up, local) + view_y) * (inverse * fix!(2.1333333333333333));
-        }
-        vec3::store_words(projected, vertex * 6, vec3::new(sx, sy, d));
-        vertex += 1;
-    }
     // Admit edge-on faces within the quantized plane's error. The rasterizer
     // still uses the authored winding to decide their final visibility.
     let error = fix!(0.000244140625);
     let tolerance = fdot(local_eye.abs(), vec3::new(error, error, error)) + fix!(0.000030517578125);
-    let source: Buf<u16, 160> = Buf::new([0; 160]);
+    let source: Buf<u16, 120> = Buf::new([0; 120]);
     let mut faces = source.as_array();
     let mut face = 0u16;
     while face < LIVE_SHIELD_SOURCE_FACES {
-        let data = LIVE_SHIELD_FACES + face * 10;
+        let data = LIVE_SHIELD_FACES + face * 9;
         let mut meshlet = 65535u16;
         if visible && bank[data] & tiles != 0
             && fdot(basis(bank, data + 1), local_eye) - fixed(bank[data + 4]) <= tolerance
         {
             meshlet = LIVE_SHIELD_FIRST_MESHLET + bank[data + 8];
         }
-        let ids = bank[data + 9];
-        let p0 = vec3::load_words(projected, (ids & 31) * 6);
-        let p1 = vec3::load_words(projected, ((ids >> 5) & 31) * 6);
-        let p2 = vec3::load_words(projected, (ids >> 10) * 6);
-        let cover = shield_fold_coverage(p0, p1, p2);
         let origin = vec3::new(fixed(bank[data + 5]), fixed(bank[data + 6]), fixed(bank[data + 7]));
-        let at = face * 4;
+        let at = face * dynamic::SHIELD_FACE_WORDS;
         fix32::store_words(faces, at, fdot(local_depth, origin) + view_z);
-        faces[at + 2] = cover;
-        faces[at + 3] = meshlet;
+        faces[at + 2] = meshlet;
         face += 1;
     }
     models.publish_shield(owner, row, faces, rg, ba);

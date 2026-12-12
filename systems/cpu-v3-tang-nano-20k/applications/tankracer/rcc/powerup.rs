@@ -1,6 +1,7 @@
 //! Pickup activation, parachute descent, settling and ground spin.
 use crate::dsl_rt::*;
-use crate::{attitude, collision, ground, integer, terrain};
+use crate::gpu_window::{gpu_window_asset_read, gpu_window_asset_read_row8};
+use crate::{attitude, collision, ground, integer, static_assets, terrain};
 
 pub struct Pose {
     pub basis: Array<u16>,
@@ -83,6 +84,90 @@ fn cap_angle(value: fix32, cap: fix32) -> fix32 {
     }
     value
 }
+
+pub fn start_airborne(
+    asset: static_assets::AssetBytes,
+    selected: u16,
+    object: u16,
+    state: &State,
+    pose: &Pose,
+    separation: fix32,
+) -> u16 {
+    if g(state.core, 0) != n(0) || g(state.core, 1) != n(0) || g(state.core, 2) != n(0) {
+        return 0;
+    }
+    let scratch: Buf<u16, 16> = Buf::new([0; 16]);
+    let data = scratch.as_array();
+    if !gpu_window_asset_read_row8(data, asset.first_sector, selected >> 2) {
+        return 0;
+    }
+    let offset = (selected & 3) << 1;
+    let first = data[offset + 1];
+    if data[offset] != object || first < 10 || (first as u16) >= (asset.byte_len_lo >> 4) {
+        return 0;
+    }
+    if !gpu_window_asset_read(data, asset.first_sector, (first - 2) << 3, 16)
+        || fix32::load_words(data, 9) != separation
+    {
+        return 0;
+    }
+    let mut axis = 0u16;
+    while axis < 9 {
+        if g(pose.basis, axis) != n(data[axis] as i16) {
+            return 0;
+        }
+        axis += 1;
+    }
+    first
+}
+
+pub fn advance_airborne(
+    asset: static_assets::AssetBytes,
+    index: u16,
+    state: &State,
+    pose: &Pose,
+    flags: Array<u16>,
+    frame: &Frame,
+) -> u16 {
+    if flags[0u16] & 13 != 1 || frame.dt != n(50)
+        || g(pose.position, 1) <= g(state.core, 11) + frame.diameter
+    {
+        return 0;
+    }
+    // The read restores the property page before the flight writes below.
+    let scratch: Buf<u16, 8> = Buf::new([0; 8]);
+    let row = scratch.as_array();
+    if !gpu_window_asset_read_row8(row, asset.first_sector, index) {
+        return 0;
+    }
+    let control = row[5u16];
+    if control & 8 == 0 {
+        return 0;
+    }
+    let x_angle = if control & 2 != 0 { n(25) } else { n(-25) };
+    let z_angle = if control & 4 != 0 { n(25) } else { n(-25) };
+    p(state.core, 0, g(state.core, 0) + x_angle);
+    p(state.core, 2, g(state.core, 2) + z_angle);
+    let mut signs = (row[4u16] >> 8) | ((control & 1) << 8);
+    let mut axis = 0u16;
+    while axis < 9 {
+        let bits = row[axis >> 1] >> ((axis & 1) << 3);
+        let delta = (bits & 255) as i16 - ((signs & 1) << 8) as i16;
+        p(pose.basis, axis, g(pose.basis, axis) + n(delta));
+        signs >>= 1;
+        axis += 1;
+    }
+    let packed = row[6u16];
+    let tail = row[7u16];
+    let x = ((packed << 6) as i16) >> 6;
+    let y = ((tail as i16) >> 8) - 256;
+    let z = ((((packed >> 10) << 6) | ((tail & 15) << 12)) as i16) >> 6;
+    p(pose.position, 0, g(pose.position, 0) + n(x));
+    p(pose.position, 1, g(pose.position, 1) + n(y));
+    p(pose.position, 2, g(pose.position, 2) + n(z));
+    index + 1
+}
+
 // 0 None, 1 immediate activation, 2 immediate auxiliary update, negative error.
 // The scene owner commits external-basis presence on every return and performs
 // the selected immediate action before finish_frame reads the live flags.

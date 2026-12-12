@@ -664,6 +664,11 @@ successive calls after partial failures. `scene_allocation_checker_check.py
 --player` exercises selected answer mutations. Parent Tank and complete mixed
 world scheduling retain their separate integration boundary.
 
+The ENGLAND flock publisher selects a shared native mesh for each of the three
+canonical wing heights. The neutral height uses the base model. The two flap
+heights preserve its material, bounds and index data in separate packets.
+Unequal or intermediate wing heights use the existing per-slot mesh update.
+
 ## Track particles and ground effects
 
 `track_effects` exposes direct spray, mark and ground-light updates for the
@@ -784,6 +789,15 @@ and two inventories. The fixed-page prefix ends at word 16367, before its final
 guard. Active flags, mesh IDs and gains remain addressable while auxiliary
 updates borrow DSEG3 for motion/geometry. Each pickup view binds these rows
 directly when selected; the scene retains one resource owner.
+
+The asset places the 51 tuning words immediately after the 780 binding words,
+using the spare bytes in the last binding sector. A successful authored
+activation at a fixed 50 ms step can select an airborne trajectory. The
+selection validates the starting basis, angular state and separation. Each
+eight-word record holds exact integer changes to the basis, angular state and
+position. The caller keeps one cursor per pickup and borrows DSEG3 only to
+copy a record to scratch. Ground contact, settling, collection, snapshot
+resumes and variable time steps use the live update.
 
 Collection changes inventory, removes grid membership, calls the actual slot-25
 auxiliary method, clears the active flag and retains a parachute pose when
@@ -1624,9 +1638,9 @@ The display planes, GPU driver arenas, and UI retain their board allocations.
 
 DSEG0/1 hold the resident car state, physics heap and stack. The map selection
 page in DSEG2 holds the selection tables, Prepared ranges, shared scratch and
-the renderer heap. DSEG3 maps physics working pages and asset reads. The
-8 KiB folded shield atlas shares an aligned allocation with the retained
-ROLLS positions used by transparent ordering. The translucent vehicle draws
+the renderer heap. DSEG3 maps physics working pages and asset reads. The ROLLS vertex
+cache retains 100 Q10 position triples for each of two models in each CB
+slot. Its 2,400 bytes start on a DSEG page boundary. The translucent vehicle draws
 directly into the current color target with read-only depth.
 
 Hybrid selection uses the cutout order in the Prepared ranges. The ordinary

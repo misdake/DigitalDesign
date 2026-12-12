@@ -47,6 +47,21 @@ pub fn near(position: Array<u16>, camera: Array<u16>, threshold: fix32) -> bool 
     }
     true
 }
+#[inline]
+fn write_deltas(table: Array<u16>, offset: u16, values: Array<u16>, cursor: u16) {
+    let size = vec2::new(
+        fix32::from_words(values[cursor] + 12, 0),
+        fix32::from_words(values[cursor + 1] + 12, 0),
+    );
+    let position = vec3::new(
+        -fix32::from_words(values[cursor + 2], 0),
+        fix32::from_words(values[cursor + 3], 0),
+        -fix32::from_words(values[cursor + 4], 0),
+    );
+    vec2::store_words(table, offset, size);
+    vec3::store_words(table, offset + 4, position);
+}
+
 pub fn tick(state: &State, position: Array<u16>, camera: Array<u16>, dt: fix32) {
     let visible = near(position, camera, n(19200));
     let mut flag = n(0);
@@ -66,6 +81,15 @@ pub fn tick(state: &State, position: Array<u16>, camera: Array<u16>, dt: fix32) 
     let values = padded.as_array();
     let mut sequence = state.sequence;
     let mut cursor = sequence[0u16];
+    let fixed = dt == fix32::from_words(50, 0);
+    let first_cursor = cursor;
+    let deltas: Buf<u16, 20> = Buf::new([0; 20]);
+    let table = deltas.as_array();
+    if fixed {
+        let second = if cursor < 5 { cursor + 5 } else { cursor - 5 };
+        write_deltas(table, 0, values, cursor);
+        write_deltas(table, 10, values, second);
+    }
     let mut available = 65535u16;
     let mut index = 0u16;
     while index < 16 {
@@ -84,23 +108,32 @@ pub fn tick(state: &State, position: Array<u16>, camera: Array<u16>, dt: fix32) 
                     spin = -spin;
                 }
                 p(row, 6, fix32::from_words((g(row, 6) + spin).lo_bits(), 0));
-                let size_noise = vec2::new(
-                    fix32::from_words(values[cursor], 0),
-                    fix32::from_words(values[cursor + 1], 0),
-                );
-                let position_noise = vec3::new(
-                    -fix32::from_words(values[cursor + 2], 0),
-                    fix32::from_words(values[cursor + 3], 0),
-                    -fix32::from_words(values[cursor + 4], 0),
-                );
                 let velocity = vec3::load_words(row, 2);
-                let motion = vec3::new(
-                    fmul_lo32(velocity.x(), dt),
-                    fmul_lo32(velocity.y(), dt),
-                    fmul_lo32(velocity.z(), dt),
-                );
-                vec2::store_words(row, 8, vec2::load_words(row, 8) + size_noise + growth);
-                vec3::store_words(row, 14, vec3::load_words(row, 14) + motion + position_noise);
+                let size = vec2::load_words(row, 8);
+                let position = vec3::load_words(row, 14);
+                if fixed {
+                    let offset = if cursor == first_cursor { 0 } else { 10 };
+                    let motion = velocity * fix32::from_words(0, 50);
+                    vec2::store_words(row, 8, size + vec2::load_words(table, offset));
+                    vec3::store_words(row, 14, position + motion + vec3::load_words(table, offset + 4));
+                } else {
+                    let size_noise = vec2::new(
+                        fix32::from_words(values[cursor], 0),
+                        fix32::from_words(values[cursor + 1], 0),
+                    );
+                    let position_noise = vec3::new(
+                        -fix32::from_words(values[cursor + 2], 0),
+                        fix32::from_words(values[cursor + 3], 0),
+                        -fix32::from_words(values[cursor + 4], 0),
+                    );
+                    let motion = vec3::new(
+                        fmul_lo32(velocity.x(), dt),
+                        fmul_lo32(velocity.y(), dt),
+                        fmul_lo32(velocity.z(), dt),
+                    );
+                    vec2::store_words(row, 8, size + size_noise + growth);
+                    vec3::store_words(row, 14, position + motion + position_noise);
+                }
                 if cursor < 5 { cursor += 5; } else { cursor -= 5; }
                 index += 1;
                 continue;

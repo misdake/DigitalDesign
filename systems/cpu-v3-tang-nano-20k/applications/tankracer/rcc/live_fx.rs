@@ -427,7 +427,7 @@ fn sprite_geometry(
             texture_pair = BOOST_GLOW_FIRST_TILE_PAIR + red - 42 + ((blue - 74) >> 3);
         } else {
             let gray = if red > 128 { 128 } else { red };
-            texture_pair = (source[0u16] - SMKE2) * 256 + gray - 1;
+            texture_pair = (source[0u16] - SMKE2) * 128 + gray - 1;
         }
     }
     let clip = if shifted < EFFECT_NEAR_DEPTH { SPRITE_CLIP } else if edge {
@@ -533,7 +533,7 @@ fn smoke_sprite(
     store_wide_axes(row, x, y);
     let red = source[18u16] & 255;
     let gray = if red > 128 { 128 } else { red };
-    let texture_pair = (source[0u16] - SMKE2) * 256 + gray - 1;
+    let texture_pair = (source[0u16] - SMKE2) * 128 + gray - 1;
     // Both native halves share one atlas, sort key, and clipped-edge grid.
     models.finish_sprite_pose(pose, depth - shifted, texture_pair, options, tail);
 }

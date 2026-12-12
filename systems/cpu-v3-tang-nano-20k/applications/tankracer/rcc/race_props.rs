@@ -10,11 +10,16 @@ mod live_pose;
 mod render_settings;
 
 const POSE_ROW: u16 = 26;
+const WORLD_DIRECTORY: u16 = RACE_PROP_COUNT + 1;
+// The asset builder reserves two push sectors per draw. A draw can identify
+// at most one distinct World.
+const WORLD_CACHE_WORDS: u16 = WORLD_DIRECTORY + PROP_PUSH_SECTORS / 2;
 
 pub struct RaceProps {
     part: PreparedDrawsPtr,
     second_part: PreparedDrawsPtr,
     offsets: Ptr,
+    world_sectors: Ptr,
     first: u16,
     count: u16,
     commands: Buf<u16, 3>,
@@ -37,6 +42,7 @@ impl RaceProps {
             part: PreparedDrawsPtr::unbound(),
             second_part: PreparedDrawsPtr::unbound(),
             offsets: Ptr::from_addr(0),
+            world_sectors: Ptr::from_addr(0),
             first: 0,
             count: 65535,
             commands: Buf::new([0; 3]),
@@ -64,6 +70,33 @@ impl RaceProps {
     pub fn prepare_second(&mut self, part: PreparedDrawsPtr) {
         self.record_ring(part, true);
         self.second_part = part;
+        self.world_sectors = malloc(WORLD_CACHE_WORDS * 2);
+        self.cache_worlds(false);
+        self.cache_worlds(true);
+    }
+
+    fn cache_worlds(&self, second: bool) {
+        let offsets = unsafe { self.offsets.as_u16_array() };
+        let base = self.world_sectors.add((second as u16 * WORLD_CACHE_WORDS) as i16);
+        let mut cache = unsafe { base.as_u16_array() };
+        let sectors: Buf<u16, 8> = Buf::new([0; 8]);
+        let mut end = WORLD_DIRECTORY;
+        let mut prop = 0u16;
+        while prop < RACE_PROP_COUNT {
+            cache[prop] = end;
+            let count = find_worlds(second, offsets[prop], offsets[prop + 1], sectors.as_array());
+            if count > WORLD_CACHE_WORDS - end {
+                halt(0x7e23);
+            }
+            let mut i = 0u16;
+            while i < count {
+                cache[end] = sectors[i];
+                end += 1;
+                i += 1;
+            }
+            prop += 1;
+        }
+        cache[prop] = end;
     }
 
     fn record_ring(&self, part: PreparedDrawsPtr, second: bool) {
@@ -262,8 +295,9 @@ fn apply_dirty(
     let mut words = packed.as_array();
     let pose: Buf<u16, 24> = Buf::new([0; 24]);
     let resident: Buf<u16, 24> = Buf::new([0; 24]);
-    let worlds: Buf<u16, 8> = Buf::new([0; 8]);
-    let offsets = unsafe { props.offsets.as_u16_array() };
+    let cache = unsafe {
+        props.world_sectors.add((second as u16 * WORLD_CACHE_WORDS) as i16).as_u16_array()
+    };
     let mut updates = 0u16;
     let mut slot = 0u16;
     while slot < RACE_PROP_COUNT {
@@ -286,13 +320,13 @@ fn apply_dirty(
             }
             unsafe { write_dseg_page(3, saved) };
             live_pose::world_words(pose.as_array(), words, 6, 0);
-            let count = find_worlds(second, offsets[slot], offsets[slot + 1], worlds.as_array());
             let old = resident.as_array();
             let next = pose.as_array();
             let mut changed = false;
-            i = 0;
-            while i < count {
-                let memory = unsafe { GpuMemory::from_sectors(worlds[i], 1) };
+            i = cache[slot];
+            let end = cache[slot + 1];
+            while i < end {
+                let memory = unsafe { GpuMemory::from_sectors(cache[i], 1) };
                 unsafe { memory.read_words(0, old, 24) };
                 let mut word = 0u16;
                 while word < 24 && old[word] == next[word] {

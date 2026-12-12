@@ -176,11 +176,15 @@ pub fn step(
         let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), drag), shift10);
         let vy = fix32::load_words(row, 8) + fix32::from_words(20, 0);
         vec3::store_words(row, 6, vec3::new(vx, vy, vz));
-        let displacement = vec3::new(
-            trunc_scale(fmul_lo32(vx, dt), shift8),
-            trunc_scale(fmul_lo32(vy, dt), shift8),
-            trunc_scale(fmul_lo32(vz, dt), shift8),
-        );
+        let displacement = if dt == fix32::from_words(50, 0) {
+            crate::track_effects::displacement50(vec3::new(vx, vy, vz))
+        } else {
+            vec3::new(
+                trunc_scale(fmul_lo32(vx, dt), shift8),
+                trunc_scale(fmul_lo32(vy, dt), shift8),
+                trunc_scale(fmul_lo32(vz, dt), shift8),
+            )
+        };
         vec3::store_words(row, 0, vec3::load_words(row, 0) + displacement);
         let life = (row[12u16] - life_step) as i16;
         p(row, 6, n(life));

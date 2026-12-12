@@ -281,23 +281,6 @@ impl Batch {
             let stride = if control & 0x4000 != 0 { 64 } else { 4 };
             fit = self.add_card_face(words, a, b, c, sector + stride);
         }
-        if fit && control & 0x8000 != 0 {
-            let count = self.faces - first;
-            fit = self.faces + count <= TRIANGLES;
-            if fit {
-                let mut i = 0u16;
-                while i < count {
-                    let from = first + i;
-                    let to = self.faces + i;
-                    copy_vertex(words, GROUP + to * 30, GROUP + from * 30);
-                    copy_vertex(words, GROUP + to * 30 + 10, GROUP + from * 30 + 10);
-                    copy_vertex(words, GROUP + to * 30 + 20, GROUP + from * 30 + 20);
-                    words[GROUP_TILES + to] = words[GROUP_TILES + from];
-                    i += 1;
-                }
-                self.faces += count;
-            }
-        }
         if !fit {
             self.faces = first;
         }
@@ -862,23 +845,19 @@ fn rounded(value: fix32, shift: u16) -> fix32 {
 }
 
 fn group_grid(mut words: Array<u16>, faces: u16) {
-    // Group positions have already shifted from signed Q20 to Q16. Each
-    // lane is within +/-2^27, so sums and differences fit signed i32.
     let mut low = vec3::load_words(words, GROUP);
     let mut high = low;
     let mut at = GROUP + 10;
     let end = GROUP + faces * 30;
     while at < end {
         let vertex = vec3::load_words(words, at);
-        low = (low + vertex - (low - vertex).abs()) * fix!(0.5);
-        high = (high + vertex + (high - vertex).abs()) * fix!(0.5);
+        low = low.min(vertex);
+        high = high.max(vertex);
         at += 10;
     }
     vec3::store_words(words, GRID, low);
     let span = high - low;
-    let mut extent = span.x();
-    if span.y() > extent { extent = span.y(); }
-    if span.z() > extent { extent = span.z(); }
+    let mut extent = span.x().max(span.y()).max(span.z());
     let mut shift = 0u16;
     while extent > fix32::from_words(1023, 0) {
         extent = (extent + fix32::from_words(1, 0)) * fix!(0.5);

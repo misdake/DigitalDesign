@@ -227,12 +227,20 @@ fn advance_vertices(
     let px = fix32::load_words(center, 0);
     let py = fix32::load_words(center, 2);
     let pz = fix32::load_words(center, 4);
-    let c_yaw = fix32::load_words(rotation, 0);
-    let s_yaw = fix32::load_words(rotation, 2);
-    let c_pitch = fix32::load_words(rotation, 4);
-    let s_pitch = fix32::load_words(rotation, 6);
-    let c_roll = fix32::load_words(rotation, 8);
-    let s_roll = fix32::load_words(rotation, 10);
+    // Scale the signed sine and cosine words by 2^16 to recover the original
+    // wrapping integer dot through DOTSTORE before each signed Q12 shift.
+    let yaw = vec2::new(
+        fix32::from_words(0, rotation[0u16]),
+        fix32::from_words(0, rotation[1u16]),
+    );
+    let pitch = vec2::new(
+        fix32::from_words(0, rotation[2u16]),
+        fix32::from_words(0, rotation[3u16]),
+    );
+    let roll = vec2::new(
+        fix32::from_words(0, rotation[4u16]),
+        fix32::from_words(0, rotation[5u16]),
+    );
     let shift = fix32::from_words(16, 0);
     let count = if tail.addr() != 0 { 4 } else { 3 };
     let mut j = 0u16;
@@ -254,32 +262,34 @@ fn advance_vertices(
         let tx = (points[base] as u16 + dx) as i16;
         let ty = (points[base + 1] as u16 + dy) as i16;
         let tz = (points[base + 2] as u16 + dz) as i16;
-        let vx = integer::from_i16(tx) - px;
-        let vy = integer::from_i16(ty) - py;
-        let vz = integer::from_i16(tz) - pz;
-        // Keep the six shifts in this leaf. A Q16 multiply by ±1 restores
-        // the sign after shifting ABS, including the wrapped INT_MIN case.
-        let x = fmul_lo32(c_yaw, vx) - fmul_lo32(s_yaw, vz);
-        let z = fmul_lo32(c_yaw, vz) + fmul_lo32(s_yaw, vx);
+        let vx = fix32::from_words(tx as u16, (tx >> 15) as u16) - px;
+        let vy = fix32::from_words(ty as u16, (ty >> 15) as u16) - py;
+        let vz = fix32::from_words(tz as u16, (tz >> 15) as u16) - pz;
+        // Keep all three pairs in this loop so the compiler can retain the
+        // point and basis in registers. Each pair truncates before the next.
+        let x = fdot(yaw, vec2::new(vx, -vz));
+        let z = fdot(yaw, vec2::new(vz, vx));
         let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
         let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
-        let x = (x.abs() * shift) * fix32::from_words(0, sign_x);
-        let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
-        let y = fmul_lo32(c_pitch, vy) + fmul_lo32(s_pitch, z);
-        let z = fmul_lo32(c_pitch, z) - fmul_lo32(s_pitch, vy);
-        let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
+        let xz = (vec2::new(x, z).abs() * shift)
+            * vec2::new(fix32::from_words(0, sign_x), fix32::from_words(0, sign_z));
+
+        let z = fdot(pitch, vec2::new(xz.y(), -vy));
+        let y = fdot(pitch, vec2::new(vy, xz.y()));
         let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
-        let y = (y.abs() * shift) * fix32::from_words(0, sign_y);
-        let z = (z.abs() * shift) * fix32::from_words(0, sign_z);
-        let result_x = fmul_lo32(c_roll, x) - fmul_lo32(s_roll, y);
-        let result_y = fmul_lo32(c_roll, y) + fmul_lo32(s_roll, x);
-        let sign_x = (((result_x.hi_bits() as i16) >> 15) as u16) | 1;
-        let sign_y = (((result_y.hi_bits() as i16) >> 15) as u16) | 1;
-        let result_x = (result_x.abs() * shift) * fix32::from_words(0, sign_x);
-        let result_y = (result_y.abs() * shift) * fix32::from_words(0, sign_y);
-        points[base] = (px + result_x).lo_bits() as i16;
-        points[base + 1] = (py + result_y).lo_bits() as i16;
-        points[base + 2] = (pz + z).lo_bits() as i16;
+        let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
+        let zy = (vec2::new(z, y).abs() * shift)
+            * vec2::new(fix32::from_words(0, sign_z), fix32::from_words(0, sign_y));
+
+        let x = fdot(roll, vec2::new(xz.x(), -zy.y()));
+        let y = fdot(roll, vec2::new(zy.y(), xz.x()));
+        let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
+        let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
+        let xy = (vec2::new(x, y).abs() * shift)
+            * vec2::new(fix32::from_words(0, sign_x), fix32::from_words(0, sign_y));
+        points[base] = (px + xy.x()).lo_bits() as i16;
+        points[base + 1] = (py + xy.y()).lo_bits() as i16;
+        points[base + 2] = (pz + zy.x()).lo_bits() as i16;
         j += 1;
     }
     true
@@ -292,8 +302,8 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
     }
     let delta: Buf<u16, 3> = Buf::new([0; 3]);
     let center: Buf<u16, 6> = Buf::new([0; 6]);
-    let rotation: Buf<u16, 12> = Buf::new([0; 12]);
-    let turn = rotation.as_array();
+    let rotation: Buf<u16, 6> = Buf::new([0; 6]);
+    let mut turn = rotation.as_array();
     let mut step = delta.as_array();
     let pivot = center.as_array();
     let mut flags = mesh.flags;
@@ -387,10 +397,8 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     let angle = fmul_lo32(frame.dt, fix32::load_words(face, (3 + axis) * 2));
                     let index = (angle.lo_bits() & 65532) >> 2;
                     let angles = trig_lookup::pair(frame.sine, 4096 + index, index);
-                    let c = angles.lo_bits();
-                    let s = angles.hi_bits();
-                    fix32::store_words(turn, (j * 2) * 2, fix32::from_words(c, ((c as i16) >> 15) as u16));
-                    fix32::store_words(turn, (j * 2 + 1) * 2, fix32::from_words(s, ((s as i16) >> 15) as u16));
+                    turn[j * 2] = angles.lo_bits();
+                    turn[j * 2 + 1] = angles.hi_bits();
                     j += 1;
                 }
                 let has_tail = paired && i + 1 < state.count;

@@ -178,20 +178,12 @@ fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {
     i = 1;
     while i < 5 {
         let point = vec3::load_words(points, i * 6);
-        low = vec3::new(
-            min(low.x(), point.x()),
-            min(low.y(), point.y()),
-            min(low.z(), point.z()),
-        );
-        high = vec3::new(
-            max(high.x(), point.x()),
-            max(high.y(), point.y()),
-            max(high.z(), point.z()),
-        );
+        low = low.min(point);
+        high = high.max(point);
         i += 1;
     }
     let extent = high - low;
-    let widest = max(max(extent.x(), extent.y()), extent.z());
+    let widest = extent.x().max(extent.y()).max(extent.z());
     let mut shift = 6u16;
     while integer::sar(widest, shift) > fix32::from_words(1023, 0) {
         shift += 1;
@@ -210,12 +202,4 @@ fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {
         data[at + 1] = (y >> 6) | (z << 4);
         i += 1;
     }
-}
-
-fn min(a: fix32, b: fix32) -> fix32 {
-    if a < b { a } else { b }
-}
-
-fn max(a: fix32, b: fix32) -> fix32 {
-    if a > b { a } else { b }
 }

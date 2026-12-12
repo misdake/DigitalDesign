@@ -190,6 +190,8 @@ pub fn publish_flocks(scene: &mut SceneModels, models: &mut Models, groups: u16,
     let saved = read_dseg_page(3);
     let vertices: Buf<u16, 24> = Buf::new([0; 24]);
     let mut source = vertices.as_array();
+    let wing_models: Buf<u16, 2> = Buf::new([LIVE_FLOCK_NEUTRAL; 2]);
+    let mut shapes = wing_models.as_array();
     let mut previous = scene.previous_wings.as_array();
     let second = models.second_recording_slot();
     let bank = Ptr::from_addr(0xc000);
@@ -206,6 +208,19 @@ pub fn publish_flocks(scene: &mut SceneModels, models: &mut Models, groups: u16,
                 let left = wing[4 + wing[1u16] * 3 + 1];
                 let right = wing[4 + wing[2u16] * 3 + 1];
                 let model = group * 2 + slot;
+                if left == right {
+                    if left == 11 {
+                        shapes[slot] = LIVE_FLOCK_NEUTRAL;
+                        slot += 1;
+                        continue;
+                    }
+                    if left == (-50i16) as u16 || left == 50 {
+                        shapes[slot] = LIVE_FLOCK_FLAP + (left == 50) as u16;
+                        slot += 1;
+                        continue;
+                    }
+                }
+                shapes[slot] = LIVE_FLOCK + model;
                 let cache = model * 2 + second as u16 * 12;
                 if previous[cache] != left || previous[cache + 1] != right {
                     previous[cache] = left;
@@ -227,8 +242,7 @@ pub fn publish_flocks(scene: &mut SceneModels, models: &mut Models, groups: u16,
             let mut bird = 0u16;
             while bird < 8 {
                 let pose = unsafe { bank.add((first + 68 + bird * 28) as i16).as_u16_array() };
-                let shape = if LIVE_FLOCK_WORDS == 0 { 0 } else { group * 2 + (bird < 4) as u16 };
-                models.publish_live_columns(pose, 6, 0, LIVE_FLOCK + shape, view);
+                models.publish_live_columns(pose, 6, 0, shapes[(bird < 4) as u16], view);
                 bird += 1;
             }
         }

@@ -16,6 +16,8 @@ pub struct State {
     pub models: Array<Model>,
     pub model_count: u16,
     pub range: fix32,
+    // One settled-bird mask, one spare word, then the three 50 ms steps.
+    pub terminal: Array<u16>,
 }
 pub struct Frame {
     pub origin: Array<u16>,
@@ -63,6 +65,8 @@ pub fn initialize(
         i += 1;
     }
     p(flight, 31, n(1));
+    let mut cache = state.terminal;
+    cache[0u16] = 0;
     i = 0;
     while i < 8 {
         let bird = at(state.birds, i * 28);
@@ -103,6 +107,7 @@ fn advance_axis(dt: fix32, velocity: fix32) -> fix32 {
 // Zero continues, one requests Stop after publication, negative is a source error.
 pub fn tick(state: &State, frame: &Frame) -> fix32 {
     let f = state.flight;
+    let mut cache = state.terminal;
     if g(f, 0) == n(0) {
         if (frame.entity.lo_bits() ^ frame.number.lo_bits()) & 7 != 0 {
             return n(0);
@@ -118,6 +123,7 @@ pub fn tick(state: &State, frame: &Frame) -> fix32 {
             }
             axis += 2;
         }
+        cache[0u16] = 0;
         p(f, 1, n(0));
         p(f, 3, g(frame.origin, 0) - g(frame.player, 0));
         p(f, 5, g(frame.origin, 2) - g(frame.player, 2));
@@ -149,6 +155,7 @@ pub fn tick(state: &State, frame: &Frame) -> fix32 {
         if stage == n(1) {
             stop = n(1);
         } else {
+            cache[0u16] = 0;
             p(f, 1, n(1));
             p(f, 2, n(3000));
             let yaw = fix32::from_words(projectile::random_word(frame.seed), 0);
@@ -182,6 +189,22 @@ pub fn tick(state: &State, frame: &Frame) -> fix32 {
                 p(bird, 13, n(0));
             }
         } else {
+            let bit = 1u16 << index;
+            // A set bit means a prior tick published the basis for this goal.
+            if cache[0u16] & bit != 0 {
+                let step = if frame.dt == n(50) {
+                    vec3::load_words(cache, 2)
+                } else {
+                    vec3::new(
+                        advance_axis(frame.dt, goal.x()),
+                        advance_axis(frame.dt, goal.y()),
+                        advance_axis(frame.dt, goal.z()),
+                    )
+                };
+                vec3::store_words(bird, 0, vec3::load_words(bird, 0) + step);
+                index += 1;
+                continue;
+            }
             let velocity = at(f, 12 + index * 6);
             let old = vec3::load_words(velocity, 0);
             let speed = g(bird, 12);
@@ -211,6 +234,16 @@ pub fn tick(state: &State, frame: &Frame) -> fix32 {
                 pitch = -fix32::from_words(32768, 0) - pitch;
             }
             projectile::basis(at(bird, 6), pitch, yaw, frame.tables.sine);
+            if next.x() == goal.x() && next.y() == goal.y() && next.z() == goal.z() {
+                if cache[0u16] == 0 {
+                    vec3::store_words(cache, 2, vec3::new(
+                        advance_axis(n(50), goal.x()),
+                        advance_axis(n(50), goal.y()),
+                        advance_axis(n(50), goal.z()),
+                    ));
+                }
+                cache[0u16] = cache[0u16] | bit;
+            }
         }
         index += 1;
     }

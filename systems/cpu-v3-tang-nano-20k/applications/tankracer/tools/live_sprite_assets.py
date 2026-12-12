@@ -28,10 +28,29 @@ def manifest(path):
 def meshlet_capacity(package_assets):
     sprites = sum(2 if entry.get('track_spray') else (entry['size'] // entry['step']) ** 2
                   for entry in package_assets['textures'])
-    # Eight quad pairs, four boost pairs, two sets of sixteen blast pairs
+    # Eight quad pairs, four boost pairs, sixteen blast pairs
     # with optional splits, the two tile triangles, and the pickup fallback.
-    other = 16 + 8 + 2 * 32 + 2 + 1
+    other = 16 + 8 + 32 + 2 + 1
     return sprites + other + FLAME_STYLE_COUNT + package_assets['shield']['faces']
+
+
+def bake_light_tiles(base, bright, weight, *, smoke=False):
+    """Bake one straight-alpha material from the two archived RGBA4444 exposures."""
+    result = bytearray(len(base))
+    for offset, ((a,), (b,)) in enumerate(zip(struct.iter_unpack('<H', base),
+                                              struct.iter_unpack('<H', bright), strict=True)):
+        # Interpolate emitted RGB and opacity together. Preserve edge colors
+        # at zero alpha so bilinear filtering still sees a filled fringe.
+        x, y = (1 - weight) * (a & 15), weight * (b & 15)
+        alpha = round(x + y)
+        if x + y == 0:
+            x, y = 1 - weight, weight
+        red, green, blue = (round((x * (a >> shift & 15) + y * (b >> shift & 15)) / (x + y))
+                            for shift in (12, 8, 4))
+        if smoke and alpha <= 3:
+            green = min(green, max(red, blue))
+        struct.pack_into('<H', result, offset * 2, red << 12 | green << 8 | blue << 4 | alpha)
+    return result
 
 
 def append(assets, path, package_assets, meshlets, relocations, meshlet_count, model_rows, draws,
@@ -168,7 +187,8 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
         meshlet_count = append_billboard(meshlets, relocations, meshlet_count, model_rows,
                                          draws, len(symbols), ((variant, 0), (variant, 1)),
                                          1 / 64, 120, separate_faces=True)
-    blast_tiles = install_light_atlas(assets, pickup, pickup_payload, blast_payload + blast_small_payload)
+    blast = bake_light_tiles(blast_payload, blast_small_payload, 0.375)
+    blast_tiles = install_light_atlas(assets, pickup, pickup_payload, blast)
     atlas = bytearray(256 * 256 * 2)
     for tile in range(len(blast_quad_payload) // 512):
         offset = level_offset(8, (tile % 16) * 16, (tile // 16) * 16)
@@ -190,18 +210,24 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
         meshlet_count = append_billboard(meshlets, relocations, meshlet_count, model_rows,
                                          draws, len(symbols), blast_tiles[face:face + 2],
                                          256 / 65535, 255, separate_faces=split)
-    small_blast_meshlets = []
-    for face in range(0, len(blast_pages), 2):
-        left, right = blast_pages[face:face + 2]
-        split = UNKNOWN_PAGE not in (left, right) and left != right
-        first_tile = len(blast_pages) + face
-        small_blast_meshlets.append(meshlet_count)
-        meshlet_count += append_billboard_geometry(
-            meshlets, relocations, meshlet_count, blast_tiles[first_tile:first_tile + 2],
-            256 / 65535, split)
+    # The geometry directory follows the original base tiles. Smoke has
+    # two source materials, each with 128 shades per exposure.
+    smoke_tiles = bytearray()
+    pairs = SMOKE_PAGE_PAIRS
+    page_bytes = pairs * 1024
+    pages = []
+    for start in (0, 2 * pairs):
+        offset = start * 1024
+        smoke_tiles += bake_light_tiles(smoke_payload[offset:offset + page_bytes],
+                                        smoke_payload[offset + page_bytes:offset + 2 * page_bytes],
+                                        0.625, smoke=True)
+        pages.extend(smoke_pages[start:start + pairs])
+    glow_tiles = bake_light_tiles(glow_payload[:16384], glow_payload[16384:], 0.25)
+    # The first pair holds the original orange close-up texture.
+    fireball_tiles = fireball_payload[:1024]
     abilities['tiled_sprite'] = len(model_rows) // 10
-    abilities['fireball_tile_pair'] = (len(smoke_payload) + len(glow_payload)) // (2 * 512)
-    meshlet_count = append_tiled_sprites(assets, smoke_payload + glow_payload + fireball_payload, meshlets,
+    abilities['fireball_tile_pair'] = (len(smoke_tiles) + len(glow_tiles)) // (2 * 512)
+    meshlet_count = append_tiled_sprites(assets, smoke_tiles + glow_tiles + fireball_tiles, meshlets,
                                         relocations, meshlet_count, model_rows, draws)
     abilities['pickup_light'] = len(model_rows) // 10
     meshlet_count = append_pickup_template(meshlets, relocations, meshlet_count, model_rows, draws)
@@ -213,7 +239,7 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
     meshlet_count, shield_code = append_shield(
         assets, json.loads(shield_payload), shapes['models']['shield'],
         meshlets, relocations, meshlet_count, model_rows, draws, symbols)
-    pages = smoke_pages + blast_pages
+    pages.extend(blast_pages)
     packed_pages = [0] * (len(pages) // 4)
     for index, page in enumerate(pages):
         if page != UNKNOWN_PAGE:
@@ -224,16 +250,9 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
         'pub fn live_sprite_page(index:u16)->u16 { '
         '(LIVE_SPRITE_PAGES[index >> 2] >> ((index & 3) << 2)) & 15 }\n'
         f'pub fn live_blast_pages(frame:u16)->u16 {{ '
-        f'(LIVE_SPRITE_PAGES[{len(smoke_pages)//4} + (frame >> 1)] >> ((frame & 1) << 3)) & 255 }}\n'
+        f'(LIVE_SPRITE_PAGES[{SMOKE_PAGES * SMOKE_PAGE_PAIRS // 4} + (frame >> 1)] >> ((frame & 1) << 3)) & 255 }}\n'
     )
-    small_blast_code = (
-        f'static LIVE_SMALL_BLAST_MESHLETS:Buf<u16,{len(small_blast_meshlets)}>=Buf::new(['
-        + ','.join(map(str, small_blast_meshlets)) + ']);\n'
-        'pub fn live_small_blast_meshlet(frame:u16)->u16 { LIVE_SMALL_BLAST_MESHLETS[frame] }\n'
-        'pub fn live_small_blast_material()->UnlitMaterial { '
-        'UnlitMaterial::textured(LIVE_PICKUP_LIGHT_ATLAS, TextureAddressMode::ClampToEdge) }\n'
-    )
-    return meshlet_count, len(quad_directory) // 6, abilities, flame_code + shield_code + page_code + small_blast_code
+    return meshlet_count, len(quad_directory) // 6, abilities, flame_code + shield_code + page_code
 
 
 def append_billboard(meshlets, relocations, first, models, draws, texture, tiles, texel_uv, alpha,
@@ -264,7 +283,7 @@ def append_billboard_geometry(meshlets, relocations, first, tiles, texel_uv, sep
 
 # Each 256-square smoke page has the same 128 pairs of triangular tiles.
 SMOKE_PAGE_PAIRS = 128
-SMOKE_PAGES = 4
+SMOKE_PAGES = 2
 
 
 def append_smoke_templates(meshlets, relocations, first):
@@ -376,8 +395,6 @@ def bake_shield_materials(tiles, palette, transfer):
 
     neutral = colors(16, 33, 50)
     normal = bytearray(8192)
-    folded = bytearray(8192)
-    curves = (0, 2, 4, 5, 7, 8, 10, 11, 12, 13, 13, 14, 14, 15, 15, 15)
     pairs = []
     alpha_energy = 0
     channel_energy = [0, 0, 0]
@@ -394,8 +411,9 @@ def bake_shield_materials(tiles, palette, transfer):
                 a = 0
             rgb = (r << 12) | (g << 8) | (b << 4)
             offset = (tile * 256 + i) * 2
-            struct.pack_into('<H', normal, offset, rgb | a)
-            struct.pack_into('<H', folded, offset, rgb | curves[a])
+            # Lift midtone opacity by one RGBA4444 step while preserving soft edges.
+            opacity = a + 1 if 4 <= a <= 11 else a
+            struct.pack_into('<H', normal, offset, rgb | opacity)
             alpha_energy += a * a
             for channel, value in enumerate((r, g, b)):
                 channel_energy[channel] += (value * a) ** 2
@@ -437,7 +455,7 @@ def bake_shield_materials(tiles, palette, transfer):
             r = g = b = mask = 0
         tints.extend(struct.pack('<BBBBH', r, g, b, a, mask))
     tints.extend(struct.pack('<BBBBH', 255, 255, 255, 255, neutral_mask))
-    return normal, folded, tints
+    return normal, tints
 
 
 def append_shield(assets, data, shape, meshlets, relocations, first, models, draws, symbols):
@@ -477,9 +495,8 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
                 raise ValueError('invalid shield edge-fill map')
             entry.append((witness, indices))
         tile_data.append(entry)
-    normal, folded, tints = bake_shield_materials(tile_data, palette, transfer)
+    normal, tints = bake_shield_materials(tile_data, palette, transfer)
     assets.texture('LIVE_SHIELD_ATLAS', normal, 64, 'Rgba4444')
-    assets.texture('LIVE_SHIELD_FOLDED_ATLAS', folded, 64, 'Rgba4444')
     face_rows = []
     symbols.append('LIVE_SHIELD_ATLAS')
     shield_models = 0
@@ -501,12 +518,11 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
         n = [round(x * 4096 / length) for x in normal]
         plane = round(sum(x * y for x, y in zip(n, source[0])) / 64)
         center = [round(sum(axis) * 64 / 3) for axis in zip(*source)]
-        corners = ids[0] | (ids[1] << 5) | (ids[2] << 10)
         if layout not in tiles or face['flags'] & 64:
-            face_rows.extend((0, *n, plane, *center, 65535, corners))
+            face_rows.extend((0, *n, plane, *center, 65535))
             continue
         tile = tiles[layout]
-        face_rows.extend((1 << tile, *n, plane, *center, shield_models, corners))
+        face_rows.extend((1 << tile, *n, plane, *center, shield_models))
         x, y = (tile // 4) * 16 + .5, (tile % 4) * 16 + .5
         uv = ((x, y), (x + 15, y), (x, y + 15))
         points = [Vertex(tuple(v / 1024 for v in p), uv=(u / 64, v / 64))
@@ -519,22 +535,16 @@ def append_shield(assets, data, shape, meshlets, relocations, first, models, dra
         first += count
         shield_models += 1
     face_directory = place(words(face_rows))
-    point_directory = place(words(component for point in vertices for component in point))
     tint_directory = place(tints)
     if len(tables) > 32768:
         raise ValueError('shield geometry and tint data exceed one DSEG page')
     assets.bytes('LIVE_SHIELD_TABLES', tables)
     constants = dict(TINTS=tint_directory, FACES=face_directory, SOURCE_FACES=len(faces),
-                     VERTICES=point_directory, VERTEX_COUNT=len(vertices),
                      TABLE_WORDS=len(tables) // 2,
                      OWNERS=SHIELD_OWNERS, FIRST_MESHLET=first_meshlet)
     code = ('mod static_buffer; use static_buffer::StaticBuffer;\n'
             '#[static_buffer] pub const LIVE_SHIELD_BANK:StaticBuffer=StaticBuffer::new(32768,32768);\n'
-            '#[static_buffer] pub const LIVE_SHIELD_FOLDED_BANK:StaticBuffer=StaticBuffer::new(10592,32768);\n'
-            'pub const LIVE_PROFILE_ROLLS_VERTEX_WORDS:u16=300;\n'
-            'pub fn live_shield_folded_sector()->u16 { LIVE_SHIELD_FOLDED_BANK.first_sector() }\n'
-            'pub fn live_shield_texture_sector(folded:bool)->u16 {\n'
-            '    if folded { return LIVE_SHIELD_FOLDED_ATLAS.memory.first_sector(); }\n'
+            'pub fn live_shield_texture_sector()->u16 {\n'
             '    LIVE_SHIELD_ATLAS.memory.first_sector()\n'
             '}\n')
     code += ''.join(f'pub const LIVE_SHIELD_{key}:u16={value};\n' for key, value in constants.items())

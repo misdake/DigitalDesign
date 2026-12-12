@@ -60,19 +60,43 @@ pub fn normalize(v: Array<u16>) {
     }
 }
 pub fn transform(out: Array<u16>, basis: Array<u16>, v: Array<u16>, inverse: bool) {
+    if inverse {
+        let x = v[0u16];
+        let y = v[2u16];
+        let z = v[4u16];
+        if v[1u16] == ((x as i16) >> 15) as u16
+            && v[3u16] == ((y as i16) >> 15) as u16
+            && v[5u16] == ((z as i16) >> 15) as u16
+        {
+            // Scale the signed lanes by 2^16 so DOTSTORE returns the
+            // wrapped low 32 bits of the original integer dot.
+            let scaled = vec3::new(
+                fix32::from_words(0, x),
+                fix32::from_words(0, y),
+                fix32::from_words(0, z),
+            );
+            let scale = fix32::from_words(16, 0);
+            fix32::store_words(out, 0, fdot(scaled, vec3::load_words(basis, 0)) * scale);
+            fix32::store_words(out, 2, fdot(scaled, vec3::load_words(basis, 6)) * scale);
+            fix32::store_words(out, 4, fdot(scaled, vec3::load_words(basis, 12)) * scale);
+            return;
+        }
+    }
     let x = fix32::load_words(v, 0);
     let y = fix32::load_words(v, 2);
     let z = fix32::load_words(v, 4);
     let step = if inverse { 6u16 } else { 2u16 };
     let stride = if inverse { 2u16 } else { 6u16 };
+    let stride2 = stride * 2;
+    let scale = fix32::from_words(16, 0);
     let mut source = 0u16;
     let mut destination = 0u16;
     while destination < 6 {
         let dot = fmul_lo32(fix32::load_words(basis, source), x)
             + fmul_lo32(fix32::load_words(basis, source + stride), y)
-            + fmul_lo32(fix32::load_words(basis, source + stride * 2), z);
+            + fmul_lo32(fix32::load_words(basis, source + stride2), z);
         // Q16 multiplication by raw 16 arithmetic-shifts the wrapped sum by 12.
-        fix32::store_words(out, destination, dot * fix32::from_words(16, 0));
+        fix32::store_words(out, destination, dot * scale);
         source += step;
         destination += 2;
     }

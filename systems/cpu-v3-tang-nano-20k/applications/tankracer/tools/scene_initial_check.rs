@@ -26,7 +26,8 @@ fn main(){
  if size!=8+count*22+input[1u16]{halt(0x7e9d);}
  copy(ptr(0x1000),ptr(0x9400),8);let mut glows=ptr(0x1008);i=0;while i<88{glows[i]=0;i+=1;}
  copy(glows,ptr(0x9408),count*22);copy(ptr(0x8000),ptr(0x9408+count*22),input[1u16]);
- let state=flock::State{flight:ptr(0x9000),birds:ptr(0x9040),models:unsafe{Ptr::from_addr(0).as_array::<flock::Model>()},model_count:0,range:fix32::zero()};
+ let terminal:Buf<u16,8>=Buf::new([0;8]);
+ let state=flock::State{terminal:terminal.as_array(),flight:ptr(0x9000),birds:ptr(0x9040),models:unsafe{Ptr::from_addr(0).as_array::<flock::Model>()},model_count:0,range:fix32::zero()};
  flock::initialize(&state,ptr(0x2400),ptr(0x2022)[0u16] as i16,ptr(0x2000),unsafe{sine.as_array().as_ptr().as_i16_array()});
  emitter::initialize_timer(ptr(0x9300),ptr(0x2000));
  let inverse:Buf<u16,4>=Buf::new([45440,64,8192,0]);
@@ -315,7 +316,9 @@ fn main(){
         memory[0x2000..0x2002].copy_from_slice(&words(case["seed"].as_u64().unwrap() as i32));
         memory[0x2002] = records.len() as u16;
         memory[137 * 16384..138 * 16384].fill(0x6c39);
-        memory[137 * 16384..137 * 16384 + 9].copy_from_slice(&[0x5443, 1, 0, 9, 0, 0, 0, 0, 0]);
+        let mut terrain_header = [0; 16];
+        terrain_header[..4].copy_from_slice(&[0x5443, 1, 0, 16]);
+        memory[137 * 16384..137 * 16384 + 16].copy_from_slice(&terrain_header);
         let terrain = memory[137 * 16384..138 * 16384].to_vec();
         memory[138 * 16384..139 * 16384].fill(0xa53a);
         memory[138 * 16384..138 * 16384 + input.len()].copy_from_slice(&input);

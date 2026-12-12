@@ -87,12 +87,14 @@ pub fn random_fields(
         return flags + input[1u16];
     }
     if kind == 2 {
+        let terminal: Buf<u16, 8> = Buf::new([0; 8]);
         let state = flock::State {
             flight: at(out, next),
             birds: at(out, next + 64),
             models: unsafe { Ptr::from_addr(0).as_array::<flock::Model>() },
             model_count: 0,
             range: fix32::zero(),
+            terminal: terminal.as_array(),
         };
         flock::initialize(&state, at(input, 26), input[32u16] as i16, seed, sine);
         return next + 288;

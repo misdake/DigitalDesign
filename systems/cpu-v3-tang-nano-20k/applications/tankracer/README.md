@@ -10,7 +10,7 @@ reference checkout and open the same window:
 
 ```powershell
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --snapshot PATH-TO-LIVE-SNAPSHOT
-cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --reference PATH-TO-TankRacerCUP/Cargo.toml --static-visibility pvs
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --case 4 --steps 1 --reference PATH-TO-TankRacerCUP/Cargo.toml --static-visibility pvs
 ```
 
 The window accepts the keyboard and Windows XInput slot 0. A held keyboard

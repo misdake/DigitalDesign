@@ -4,6 +4,9 @@ use super::*;
 const WORD: u16 = 0;
 const WORDS: u16 = 1060;
 const ROW: u16 = 348;
+// Leave the asset guard at 1060 and keep the derived steps 32-bit aligned.
+const TERMINAL_START: u16 = 1064;
+const TERMINAL_WORDS: u16 = 8;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }
@@ -25,7 +28,9 @@ pub fn load() {
         || h[6u16] != ROW
         || h[7u16] != WORDS
         || h[8u16] != 1188
-        || WORDS + 1 > DRIVING_ACTORS.sector_count() * 64
+        || TERMINAL_START < WORDS + 1
+        || TERMINAL_START + 3 * TERMINAL_WORDS > scene_boot::SCRATCH_START
+        || TERMINAL_START + 3 * TERMINAL_WORDS > DRIVING_ACTORS.sector_count() * 64
         || DRIVING_FLOCK.byte_len_hi != 0
         || DRIVING_FLOCK.byte_len_lo != WORDS * 2
     {
@@ -50,6 +55,7 @@ pub fn load() {
             }
             m += 1;
         }
+        clear_terminal(i);
         i += 1;
     }
     let mut words = ptr(0xc000);
@@ -59,6 +65,13 @@ pub fn load() {
     }
 }
 
+fn terminal(group: u16) -> Array<u16> {
+    ptr(0xc000 + TERMINAL_START + group * TERMINAL_WORDS)
+}
+fn clear_terminal(group: u16) {
+    let mut words = terminal(group);
+    words[0u16] = 0;
+}
 pub fn restore(asset: AssetBytes, mut offset: u16) {
     let saved = read_dseg_page(3);
     unsafe { write_dseg_page(3, DRIVING_ACTORS.first_sector() >> 8) };
@@ -70,6 +83,7 @@ pub fn restore(asset: AssetBytes, mut offset: u16) {
         read_mapped(ptr(row + 324), asset, offset + 312, 24);
         // The following two rows describe the scene mesh slots and their revisions.
         offset += 396;
+        clear_terminal(flock);
         flock += 1;
     }
     unsafe { write_dseg_page(3, saved) };
@@ -145,6 +159,7 @@ pub fn tick(
             models: models.as_array(),
             model_count: 2,
             range: attitude::get(row, 1),
+            terminal: terminal(object.lo_bits() - 183),
         },
         meshes: meshes.as_array(),
         mesh_count: 2,

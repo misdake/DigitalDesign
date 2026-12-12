@@ -44,6 +44,8 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
         .ends_with("applications/tankracer/driving/main.rs");
     options.preserve_fpu_across_calls = tankracer;
     options.use_direct_call_clobbers = tankracer;
+    options.pack_storage =
+        std::env::var("CPU_V3_BOOT_EXAMPLE").as_deref() == Ok("tankracer_combined");
     println!("cargo:rerun-if-env-changed=RCC_GPU_DEBUG");
     options.gpu_debug = match std::env::var("RCC_GPU_DEBUG") {
         Err(std::env::VarError::NotPresent) => false,

@@ -600,14 +600,6 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
     if range_limit:
         ranks, rank_sectors = bytes(128), 1
     assets.bytes('MAP_ALPHA_RANKS', ranks)
-    alpha_triangles = b''
-    if combined and visibility == 'precise':
-        original_alpha = Path(map_path).parent / 'scene.zip'
-        with zipfile.ZipFile(original_alpha) as package:
-            alpha_source = json.loads(package.read('scene.json'))
-        assets.sources.add(original_alpha)
-        alpha_triangles = alpha_order.triangle_bounds(alpha_source, origin, scale)
-    assets.bytes('MAP_ALPHA_TRIANGLE_BOUNDS', alpha_triangles or bytes(128))
     ring = None
     if route_input is not None:
         ring = route_ring.build_ring(route_input[0], packed, opaque_count, origin, scale, display,
@@ -735,7 +727,6 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
         MAP_PVS_YAW_SECTORS=yaw_sectors,
         ALPHA_RANK_SECTORS=rank_sectors,
         ALPHA_PITCH_COUNT=len(alpha_order.PITCH_DEGREES),
-        ALPHA_TRIANGLE_COUNT=len(alpha_triangles) // 16,
         TANKRACER_ROUTE_CANDIDATES=int(candidates == 'route'),
         RING_GROUP_WORDS=route_ring.RING_WORDS, RING_SEGMENT_WORDS=route_ring.SEGMENT_WORDS,
         RING_CHUNK_GROUPS=chunk_groups,
@@ -908,8 +899,6 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
             raise ValueError('live vehicle mesh updates must fit the Prepared selection group scratch')
         if dynamic_info['surface_scratch_words'] > scratch_words or not unit_pvs:
             raise ValueError('live surfaces must fit the Prepared selection group scratch')
-        if dynamic_info['alpha_profile_words'] > scratch_words or not unit_pvs:
-            raise ValueError('live alpha face bounds must fit the Prepared selection group scratch')
         if scratch_words < 16 * 22:
             raise ValueError('sixteen chimney sprites must fit the Prepared selection group scratch')
         pvs_words = 14 if hybrid and not unit_pvs else (pvs_info['block_count'] * 10 + yaw_sectors + 17) & ~15
