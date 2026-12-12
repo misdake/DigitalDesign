@@ -22,7 +22,7 @@ pub(crate) mod resource_tests;
 #[cfg(test)]
 pub(crate) mod rustc_tests;
 
-pub use options::{CodePadding, CodeReplica, CompilerOptions};
+pub use options::{CodePadding, CodeReplica, CompilerOptions, FunctionPadding};
 
 use rcc::*;
 use std::collections::{BTreeSet, HashMap, HashSet};

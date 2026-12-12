@@ -90,6 +90,42 @@ fn main(){ halt(next(41)); }
         RunOutcome::Halted { signal: 42, .. }
     ));
 
+    let mut named = CompilerOptions::for_separate_code_and_data_segments(0);
+    named.function_padding.push(FunctionPadding {
+        segment: 6,
+        source: "cache-padding",
+        function: "next",
+        words: 144,
+    });
+    let by_name = build(&named);
+    assert_eq!(by_name.code_segments[0].words, moved.words);
+
+    // Move all code past the old address. Only the named anchor follows.
+    let mut shifted = named.clone();
+    shifted.code_base = 32;
+    let relocated = build(&shifted);
+    shifted.function_padding.clear();
+    let unpadded = build(&shifted);
+    assert!(relocated.code_segments[0].words.len() >= unpadded.code_segments[0].words.len() + 144);
+    assert!(relocated.code_segments[0]
+        .listing
+        .contains("<cseg-6-padding-"));
+    options.code_base = 32;
+    let stale = build(&options);
+    assert_eq!(
+        stale.code_segments[0].words,
+        unpadded.code_segments[0].words
+    );
+    options.code_base = 0;
+
+    named.function_padding.push(FunctionPadding {
+        segment: 6,
+        source: "cache-padding",
+        function: "missing",
+        words: 16,
+    });
+    assert_eq!(build(&named).code_segments[0].words, original.words);
+
     options.code_padding.push(CodePadding {
         segment: 6,
         before: next.addr.0 as u16 + 1,

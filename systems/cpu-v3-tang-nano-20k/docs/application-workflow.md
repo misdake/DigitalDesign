@@ -107,11 +107,18 @@ python -X utf8 -B systems/cpu-v3-tang-nano-20k/tools/application_artifact.py che
 This verifies the receipt and its recorded files, including failed runs; it is
 not a signature or a claim that unrecorded files were produced by the simulator.
 
-The TankRacer release build supplies measured CPU V3 code padding for the
-frame and application banks. The build applies both offsets when the
-original function boundaries and source files match. Builds with different
-layouts use the ordinary linker placement. The GPU debug profile omits the
-padding.
+The combined Tank Racer release build places instruction-cache padding at
+named functions in the seven code segments. The linker resolves each name
+in its source file and bank. If the profile becomes invalid, the build logs
+a warning and uses the ordinary layout. Other Tank Racer builds use two
+fixed boundaries. GPU debug builds omit the padding.
+
+Check the emitted assembly in the application snapshot with
+`rg '^<cseg-[0-9]+-padding-' -g 'application*.asm'`. The combined profile
+emits one marker per bank. After code changes, compare the same recorded
+inputs with and without the profile. For shared-memory timing, start the
+cycle model one update early so the GPU executes the preceding command
+buffer. Report CPU work separately from the wait for Display.
 
 ## Build diagnostics
 

@@ -9,6 +9,15 @@ pub struct CodePadding {
     pub words: u16,
 }
 
+/// Anchor a cache layout to a unique source function in one code segment.
+#[derive(Clone, Debug)]
+pub struct FunctionPadding {
+    pub segment: u16,
+    pub source: &'static str,
+    pub function: &'static str,
+    pub words: u16,
+}
+
 /// Keep a small position-independent leaf in the listed caller code banks.
 #[derive(Clone, Debug)]
 pub struct CodeReplica {
@@ -39,6 +48,8 @@ pub struct CompilerOptions {
     pub separate_code_data_segments: bool,
     /// Apply this measured layout only when every unpadded boundary matches.
     pub code_padding: Vec<CodePadding>,
+    /// Resolved before padding, with the same control-flow and capacity checks.
+    pub function_padding: Vec<FunctionPadding>,
     pub code_replicas: Vec<CodeReplica>,
     pub heap_begin: u16,
     pub heap_size: u16,
@@ -61,6 +72,7 @@ impl Default for CompilerOptions {
             code_base: 0,
             separate_code_data_segments: false,
             code_padding: Vec::new(),
+            function_padding: Vec::new(),
             code_replicas: Vec::new(),
             heap_begin: 0x8000,
             heap_size: 0x6000,

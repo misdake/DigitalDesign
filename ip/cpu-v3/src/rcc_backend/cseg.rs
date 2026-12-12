@@ -283,11 +283,36 @@ fn apply_code_padding(
     options: &CompilerOptions,
     debug: &FrontendDebug,
 ) -> Option<HashMap<FuncName, usize>> {
-    if options.code_padding.is_empty() {
+    if options.code_padding.is_empty() && options.function_padding.is_empty() {
         return None;
     }
+    // Resolve names in the unpadded image. A partial or ambiguous match
+    // would change the relative placement of every subsequent cache line.
+    let mut pads = options.code_padding.clone();
+    for anchor in &options.function_padding {
+        let bank = banks.get(&anchor.segment)?;
+        let mut matches = debug.funcs.iter().filter(|symbol| {
+            debug
+                .files
+                .get(usize::from(symbol.file))
+                .map(String::as_str)
+                == Some(anchor.source)
+                && debug.symbol_names.get(&symbol.name).unwrap_or(&symbol.name) == anchor.function
+                && bank.iter().any(|body| body.name == symbol.name)
+        });
+        let symbol = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        pads.push(super::CodePadding {
+            segment: anchor.segment,
+            source: anchor.source,
+            before: u16::try_from(*addresses.get(symbol.name.as_str())?).ok()?,
+            words: anchor.words,
+        });
+    }
     let mut padded = banks.clone();
-    for padding in &options.code_padding {
+    for padding in &pads {
         let functions = padded.get_mut(&padding.segment)?;
         let at = functions.iter().position(|function| {
             addresses.get(function.name).copied() == Some(usize::from(padding.before))

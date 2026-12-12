@@ -120,13 +120,20 @@ caller's bank capacity. Use `#[inline(never)]` for functions whose behavior
 requires execution in their declared bank, including placement-sensitive code.
 There is no automatic partitioning or migration when a bank is full.
 
-Application builders may supply a measured `CompilerOptions::code_padding`
-profile for an explicit multi-bank image. Each entry names a bank, an
-unpadded function address, its source file, and the number of padding words.
-The linker applies the profile only when every entry matches a function
-boundary after a terminal transfer and the final code fits its banks. It
-recomputes branch and stub widths after inserting the padding. A stale
-profile leaves the linker-selected layout in place.
+Application builders can tune the instruction-cache layout of an explicit
+multi-bank image. Each padding entry specifies a bank, source file, word
+count and one of two ways to identify a function boundary.
+
+- `CompilerOptions::function_padding` uses the function name printed in the
+  assembly listing. The name must be unique within that file and bank.
+- `CompilerOptions::code_padding` uses the unpadded word address.
+
+The linker resolves both lists together after placing local copies and
+relaxing calls. Every boundary must follow a terminal transfer. The linker
+recomputes branch and stub widths after inserting the padding and verifies
+each bank's capacity. If any check fails, the entire image keeps its
+unpadded layout. Listing labels of the form `<cseg-N-padding-ADDR>` record
+the original address and segment for each applied entry.
 
 ## Products and system boundary
 

@@ -1,5 +1,5 @@
 #![allow(dead_code, unused_imports)]
-use cpu_v3::rcc_backend::{CodePadding, CodeReplica, CompilerOptions};
+use cpu_v3::rcc_backend::{CodePadding, CodeReplica, CompilerOptions, FunctionPadding};
 use cpu_v3_boot_format as boot;
 use rcc_modules::layout as gpu_layout;
 use std::path::PathBuf;
@@ -54,63 +54,36 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
         _ => panic!("RCC_GPU_DEBUG must be 0 or 1"),
     };
     if tankracer && !options.gpu_debug {
-        // The two release-bank boundaries were measured with live opponents
-        // and the segmented GPU workload. Layout drift drops both offsets.
-        options.code_padding = vec![
-            CodePadding {
-                segment: 5,
-                before: 0x3449,
-                source: "ground.rs",
-                words: 288,
-            },
-            CodePadding {
-                segment: 7,
-                before: 0x6617,
-                source: "frame_output/live_renderer/static_resources.rs",
-                words: 426,
-            },
-        ];
         if std::env::var("CPU_V3_BOOT_EXAMPLE").as_deref() == Ok("tankracer_combined") {
-            // Keep the recorder, simulation and effect publication on their
-            // measured instruction-cache sets. Layout drift drops these pads.
-            options.code_padding = vec![
-                CodePadding {
-                    segment: 1,
-                    before: 0x3bf8,
-                    source: "gpu_api.rs",
-                    words: 640,
-                },
-                CodePadding {
-                    segment: 3,
-                    before: 0x3076,
-                    source: "vehicle_smoke.rs",
-                    words: 192,
-                },
-                CodePadding {
-                    segment: 4,
-                    before: 0x3fe0,
-                    source: "shatter.rs",
-                    words: 128,
-                },
-                CodePadding {
-                    segment: 5,
-                    before: 0x2691,
-                    source: "frame_check.rs",
-                    words: 64,
-                },
-                CodePadding {
-                    segment: 6,
-                    before: 0x4026,
-                    source: "frame_output/live_fx.rs",
-                    words: 832,
-                },
-                CodePadding {
-                    segment: 7,
-                    before: 0x1b1a,
-                    source: "trig_lookup.rs",
-                    words: 192,
-                },
-            ];
+            // Shift hot bank ranges by whole 16-word I-cache lines. Resolve
+            // the boundaries after local copies and call relaxation.
+            options.function_padding = [
+                (1, "gpu_scene_math.rs", "gpu_scene_light_encode", 256),
+                (2, "finish_drive.rs", "finish_drive::n", 800),
+                (3, "vehicle_boot.rs", "vehicle_boot::g", 608),
+                (
+                    4,
+                    "scene_vehicle_transfer.rs",
+                    "scene_vehicle_transfer::dispatch",
+                    992,
+                ),
+                (5, "terrain.rs", "slope_quotient", 192),
+                (
+                    6,
+                    "frame_output/live_renderer/dynamic.rs",
+                    "depth_writer_tie",
+                    928,
+                ),
+                (7, "deformation.rs", "deformation::p", 496),
+            ]
+            .into_iter()
+            .map(|(segment, source, function, words)| FunctionPadding {
+                segment,
+                source,
+                function,
+                words,
+            })
+            .collect();
             options.code_replicas = [
                 ("integer.rs", "sar", &[6][..]),
                 ("integer.rs", "integer::mul", &[2]),
@@ -159,6 +132,23 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
                 caller_segments,
             })
             .collect();
+        } else {
+            // The two release-bank boundaries were measured with live opponents
+            // and the segmented GPU workload. Layout drift drops both offsets.
+            options.code_padding = vec![
+                CodePadding {
+                    segment: 5,
+                    before: 0x3449,
+                    source: "ground.rs",
+                    words: 288,
+                },
+                CodePadding {
+                    segment: 7,
+                    before: 0x6617,
+                    source: "frame_output/live_renderer/static_resources.rs",
+                    words: 426,
+                },
+            ];
         }
     }
     let compiled = application.compile(&root, &output, &options, &resources)?;
@@ -178,6 +168,16 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
     .unwrap();
     let options = compiled.options;
     let program = compiled.program;
+    if !options.function_padding.is_empty() {
+        let applied = std::iter::once(&program.debug)
+            .chain(program.code_segments.iter().map(|bank| &bank.debug))
+            .flat_map(|debug| &debug.functions)
+            .filter(|f| f.name.starts_with("<cseg-") && f.name.contains("-padding-"))
+            .count();
+        if applied != options.function_padding.len() {
+            println!("cargo:warning=Tank Racer I-cache layout inactive. Check the function anchors and bank capacity.");
+        }
+    }
     let static_words = compiled.static_words;
     resources.extend(compiled.assets);
     let source = &application.project.application;
