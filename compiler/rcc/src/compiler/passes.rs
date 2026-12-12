@@ -733,10 +733,31 @@ fn mutable_values(f: &IrFunc) -> HashSet<VReg> {
     mutable
 }
 
+fn use_counts(f: &IrFunc) -> Vec<u32> {
+    let mut uses = vec![0u32; f.vreg_count as usize];
+    let mut note = |v: VReg| uses[v as usize] += 1;
+    for block in &f.blocks {
+        for phi in &block.phis {
+            for &(_, v) in &phi.args {
+                note(v);
+            }
+        }
+        for inst in &block.insts {
+            inst.for_each_use(&mut note);
+        }
+        if let Some(term) = &block.term {
+            for v in crate::compiler::regalloc::term_uses(term) {
+                note(v);
+            }
+        }
+    }
+    uses
+}
+
 // An exact signed word shifted left by 16 can use the hardware Q16
 // conversion. Move the matching right shift into its only product.
 fn fold_signed_products(f: &mut IrFunc) -> bool {
-    use crate::compiler::regalloc::{inst_defs, term_uses};
+    use crate::compiler::regalloc::inst_defs;
     if !f.blocks.iter().any(|b| {
         b.insts.iter().any(|i| {
             matches!(
@@ -752,25 +773,13 @@ fn fold_signed_products(f: &mut IrFunc) -> bool {
     }
     let mutable = mutable_values(f);
     let mut defs = vec![None; f.vreg_count as usize];
-    let mut uses = vec![0u32; f.vreg_count as usize];
-    let mut note = |v: VReg| uses[v as usize] += 1;
+    let uses = use_counts(f);
     for (bid, b) in f.blocks.iter().enumerate() {
-        for phi in &b.phis {
-            for &(_, v) in &phi.args {
-                note(v);
-            }
-        }
         for (i, inst) in b.insts.iter().enumerate() {
-            inst.for_each_use(&mut note);
             for v in inst_defs(inst) {
                 if !mutable.contains(&v) {
                     defs[v as usize] = Some((bid, i));
                 }
-            }
-        }
-        if let Some(t) = &b.term {
-            for v in term_uses(t) {
-                note(v);
             }
         }
     }
@@ -862,6 +871,45 @@ fn fold_memory_addresses(f: &mut IrFunc) -> bool {
             _ => None,
         },
     };
+    let uses = use_counts(f);
+    // base + (index + field) can reuse the address of base[index]. Only
+    // rewrite single-use sums, and keep snapshots of mutable indices intact.
+    let indexed_field = |base: VReg, offset: u16| {
+        if uses[base as usize] != 1 {
+            return None;
+        }
+        let Instr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs: IntOperand::Reg(rhs),
+            ..
+        } = **definitions.get(&base)?
+        else {
+            return None;
+        };
+        for (index, ptr) in [(rhs, lhs), (lhs, rhs)] {
+            let Some(Instr::Bin {
+                op: BinOp::Add,
+                lhs: raw,
+                rhs: field,
+                ..
+            }) = definitions.get(&index)
+            else {
+                continue;
+            };
+            if mutable.contains(raw) || uses[index as usize] != 1 {
+                continue;
+            }
+            if let Some(add) = constant(*field) {
+                let displacement = offset.wrapping_add(add);
+                if add != 0 && displacement <= 15 {
+                    return Some((ptr, *raw, displacement));
+                }
+            }
+        }
+        None
+    };
+    let mut indexed = HashMap::new();
     let mut replacements = HashMap::new();
     for block in &f.blocks {
         for inst in &block.insts {
@@ -903,12 +951,24 @@ fn fold_memory_addresses(f: &mut IrFunc) -> bool {
                 base = next;
                 offset = offset.wrapping_add(add);
             }
+            if base == original {
+                if let Some((ptr, index, field)) = indexed_field(base, offset) {
+                    indexed.insert(base, (ptr, index));
+                    offset = field;
+                }
+            }
             if (base, offset as i16) != (original, displacement) {
                 replacements.insert((original, displacement), (base, offset as i16));
             }
         }
     }
     for inst in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Instr::Bin { dst, lhs, rhs, .. } = inst {
+            if let Some(&(ptr, raw)) = indexed.get(dst) {
+                *lhs = ptr;
+                *rhs = IntOperand::Reg(raw);
+            }
+        }
         if let Instr::LoadMem { base, offset, .. } | Instr::StoreMem { base, offset, .. } = inst {
             if let Some(&(new_base, new_offset)) = replacements.get(&(*base, *offset)) {
                 (*base, *offset) = (new_base, new_offset);
@@ -1722,6 +1782,56 @@ mod tests {
             .insts
             .iter()
             .any(|i| matches!(i, Instr::StoreMem { base: p, offset: -10, .. } if *p == base)));
+    }
+
+    #[test]
+    fn indexed_fields_fold_into_short_load_and_store_displacements() {
+        let (mut b, args) = FuncBuilder::new("fields", 2, 1);
+        let ptr = b.get(args[0]);
+        let index = b.get(args[1]);
+        let x = b.bin_imm(BinOp::Add, index, 3);
+        let a = b.bin(BinOp::Add, ptr, x);
+        let value = b.load_mem(a, 1);
+        let y = b.bin_imm(BinOp::Add, index, 15);
+        let c = b.bin(BinOp::Add, y, ptr);
+        b.store_mem(c, 0, value);
+        b.ret(&[value]);
+        let mut f = b.finish();
+        assert!(fold_memory_addresses(&mut f));
+        let body = &f.blocks[0].insts;
+        for addr in [a, c] {
+            assert!(body.iter().any(|i| matches!(i,
+                Instr::Bin {op: BinOp::Add, dst, lhs, rhs: IntOperand::Reg(rhs)}
+                if (*dst, *lhs, *rhs) == (addr, ptr, index))));
+        }
+        assert!(body.iter().any(|i| matches!(i,
+            Instr::LoadMem {base, offset: 4, ..} if *base == a)));
+        assert!(body.iter().any(|i| matches!(i,
+            Instr::StoreMem {base, offset: 15, ..} if *base == c)));
+    }
+
+    #[test]
+    fn indexed_fields_preserve_escaping_addresses_and_mutable_indices() {
+        for shared in [false, true] {
+            let (mut b, args) = FuncBuilder::new("preserve", 2, 1);
+            let ptr = b.get(args[0]);
+            let index = b.get(args[1]);
+            let x = b.bin_imm(BinOp::Add, index, 3);
+            let a = b.bin(BinOp::Add, ptr, x);
+            let value = b.load_mem(a, 0);
+            b.ret(&[if shared { a } else { value }]);
+            let mut f = b.finish();
+            if !shared {
+                f.blocks[0].insts.insert(
+                    1,
+                    Instr::LoadImm {
+                        dst: index,
+                        value: 77,
+                    },
+                );
+            }
+            assert!(!fold_memory_addresses(&mut f));
+        }
     }
 
     #[test]

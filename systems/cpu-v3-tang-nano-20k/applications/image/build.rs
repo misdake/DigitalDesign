@@ -59,22 +59,22 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
             // the boundaries after local copies and call relaxation.
             options.function_padding = [
                 (1, "gpu_scene_math.rs", "gpu_scene_light_encode", 256),
-                (2, "finish_drive.rs", "finish_drive::n", 800),
-                (3, "vehicle_boot.rs", "vehicle_boot::g", 608),
+                (2, "finish_drive.rs", "finish_drive::n", 688),
+                (3, "vehicle_boot.rs", "vehicle_boot::g", 384),
                 (
                     4,
                     "scene_vehicle_transfer.rs",
                     "scene_vehicle_transfer::dispatch",
-                    992,
+                    704,
                 ),
-                (5, "terrain.rs", "slope_quotient", 192),
+                (5, "terrain.rs", "slope_quotient", 96),
                 (
                     6,
                     "frame_output/live_renderer/dynamic.rs",
                     "depth_writer_tie",
-                    928,
+                    128,
                 ),
-                (7, "deformation.rs", "deformation::p", 496),
+                (7, "deformation.rs", "deformation::p", 448),
             ]
             .into_iter()
             .map(|(segment, source, function, words)| FunctionPadding {
