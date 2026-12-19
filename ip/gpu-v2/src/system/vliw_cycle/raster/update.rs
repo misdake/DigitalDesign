@@ -331,23 +331,16 @@ impl Raster {
             if e.scan_start {
                 s.scan_qvalid = false;
                 s.scan_inflight = true;
-                s.cover_acc = pass(self.scan.q, old.tau & 1 != 0);
                 if old.lane == 0 {
-                    s.cover_mask = 0;
+                    // Prefetch or lane 3 may overwrite the predicate for the following quad.
+                    s.cover_mask = if old.scan_full { 0xf } else { old.check_mask };
                     s.anchor_seen = false;
                 }
-            }
-            if old.scan_inflight && old.phase == 1 {
-                s.cover_acc = old.cover_acc && pass(self.scan.q, old.tau & 2 != 0);
             }
             if e.scan_cover_valid {
                 if old.lane == 0 {
                     s.row_first = false;
                 }
-                // A preceding whole-vector clear still applies to other lanes.
-                // The RTL's later partial NBA replaces only this lane.
-                s.cover_mask =
-                    (s.cover_mask & !(1 << old.lane)) | (u8::from(e.o.sample_cover) << old.lane);
                 if e.o.sample_cover {
                     s.anchor_seen = true;
                 }

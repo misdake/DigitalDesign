@@ -564,6 +564,16 @@ the head. The final-quad PREFETCH path retains its fixed three-word calendar
 and releases the head at handoff. All accesses are after the producer wrote
 their words; CE freezes both sides and simulation shadows check that ordering.
 
+At lane 0 admission the scanner snapshots the exact 2x2 coverage mask
+(all four bits for a full tile). Each lane reads its own bit. The last lane
+or a mailbox prefetch may already be building the next mask, so the current
+one stays separate. The three 30-bit edge values still feed interpolation.
+
+The walker publishes aligned 4x4, 8x8 or 16x16 tiles. Both 400 and 240 are
+multiples of 16, so even the final tile fits the viewport. Only pixel bits
+3:1 change while stepping by quads. The cycle model keeps full coordinates
+as a reference and the RTL trace compares the corresponding three bits.
+
 ## A quad's storage lifetime
 
 1. Admission reserves a physical slot and capacity for every scheduled return.

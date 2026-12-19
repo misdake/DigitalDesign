@@ -100,7 +100,6 @@ pub struct State {
     pub end_x: u16,
     pub end_y: u16,
     pub lane: u8,
-    pub cover_acc: bool,
     pub cover_mask: u8,
     pub rom_valid: bool,
     pub rom_pc: u8,

@@ -38,18 +38,18 @@ module rc_raster #(parameter INTERLEAVE=1,parameter EARLY_OUT=1)(
  reg scan_bank,prefetch_active,scan_classify_pending;wire prefetch_handoff;
  reg s_valid;reg[2:0]s_kind;reg[1:0]s_return_edge;reg s_sub;
  localparam S_LOAD=0,S_ROW=1,S_SCAN=2,S_PREFETCH=3,S_CHECK=4;
- reg[8:0]origin_x,sx,sy,end_x,end_y;reg[1:0]lane;reg cover_acc;reg[3:0]cover_mask;
+ reg[8:0]sx,sy;reg[2:0]origin_x,last_x,last_y;reg[1:0]lane;reg[3:0]cover_mask;
  wire[2:0]tile_count=tile_tail-tile_head;
  wire tile_empty=tile_head==tile_tail,tile_full=tile_count==2;
  wire[22:0]head_meta=tile_head[0]?tile_meta1:tile_meta0;
  wire[9:0]side=10'd1<<level;
- // mailbox起点按2^level对齐；终点只需把低level位置1。
- wire[9:0]tile_mask;genvar tm;
- generate for(tm=0;tm<10;tm=tm+1)begin:tile_extent
-  assign tile_mask[tm]=head_meta[21:18]>tm;
- end endgenerate
- wire[9:0]tile_end_x={1'b0,head_meta[8:0]}|tile_mask;
- wire[9:0]tile_end_y={1'b0,head_meta[17:9]}|tile_mask;
+ // Leaf tiles are power-of-two aligned and never larger than 16x16.
+ // The 400x240 viewport ends on tile boundaries. Only the three low
+ // quad coordinates can change, even on the last row or column.
+`ifndef SYNTHESIS
+ wire[9:0]tile_mask=(10'd1<<head_meta[21:18])-1'b1;
+`endif
+ wire[2:0] extent={head_meta[21:18]==4,head_meta[21:18]>=3,1'b1};
  wire xbit=level<9?nx[level]:1'b0,ybit=level<9?ny[level]:1'b0;
  wire[8:0]return_side=9'd1<<level;
  reg[4:0]node_tile_mask;
@@ -58,8 +58,8 @@ module rc_raster #(parameter INTERLEAVE=1,parameter EARLY_OUT=1)(
  end
  wire outside=nx>=400||ny>=240||nx[8:4]>bound_xhi||{1'b0,ny[7:4]}>{1'b0,bound_yhi}||
   ((nx[8:4]|node_tile_mask)<bound_xlo)||((ny[8:4]|node_tile_mask)<{1'b0,bound_ylo});
- wire row_end=({1'b0,sx}+10'd2)>{1'b0,end_x};
- wire scan_end=row_end&&(({1'b0,sy}+10'd2)>{1'b0,end_y});
+ wire row_end=sx[3:1]==last_x;
+ wire scan_end=row_end&&sy[3:1]==last_y;
  wire check_finish=life==EXEC&&scan_mode==CHECK&&scan_inflight&&s_kind==S_CHECK&&raster_phase==3;
  wire check_accept=|check_mask;
  // Partial tiles are aligned 4x4: sy[1] marks their final quad row.
@@ -265,10 +265,10 @@ module rc_raster #(parameter INTERLEAVE=1,parameter EARLY_OUT=1)(
  assign sample_h=scan_work_q;
  wire scan_cover_valid=s_scan_retire&&s_return_edge==2&&scan_inflight&&raster_phase==2;
  assign prefetch_handoff=prefetch_active&&scan_cover_valid&&lane==3&&scan_end;
- assign sample_cover=scan_full||(cover_acc&&pass_h(scan_work_q,tau[2]));
+ assign sample_cover=cover_mask[lane];
  assign sample_anchor=sample_cover&&!anchor_seen;
  assign quad_end_valid=scan_cover_valid&&lane==3&&!reset;
- assign quad_mask=cover_mask|((sample_cover?4'b0001:4'd0)<<lane);
+ assign quad_mask=cover_mask;
 
  wire[3:0]prep_last=life==BOUND?4'd8:root_level-1'b1;
  reg[4:0]issue_next_pc;
@@ -346,7 +346,7 @@ tau<=0;
    w_epoch<=0;row_first<=0;
    tile_head<=0;tile_tail<=0;tile_meta0<=0;tile_meta1<=0;scan_slot<=0;
    scan_mode<=OFF;scan_full<=0;scan_qvalid<=0;scan_inflight<=0;anchor_seen<=0;scan_bank<=0;prefetch_active<=0;scan_classify_pending<=0;
-   check_mask<=0;origin_x<=0;sx<=0;sy<=0;end_x<=0;end_y<=0;lane<=0;cover_acc<=0;cover_mask<=0;
+   check_mask<=0;origin_x<=0;sx<=0;sy<=0;last_x<=0;last_y<=0;lane<=0;cover_mask<=0;
    rom_valid<=0;rom_pc<=0;r_valid<=0;r_sub<=0;r_edge<=0;r_tw<=0;r_uop<=0;r_pc<=0;r_epoch<=0;
    s_valid<=0;s_kind<=0;s_return_edge<=0;s_sub<=0;
    origin_valid<=0;origin_edge0<=0;origin_edge1<=0;
@@ -432,8 +432,8 @@ error[1]<=1;
     else begin nx<=bbox_origin_x;ny<=bbox_origin_y;level<=root_level;end
    end
    if(start_tile)begin
-    scan_slot<=tile_head[0];scan_full<=head_meta[22];origin_x<=head_meta[8:0];sx<=head_meta[8:0];sy<=head_meta[17:9];
-    end_x<=tile_end_x>399?9'd399:tile_end_x[8:0];end_y<=tile_end_y>239?9'd239:tile_end_y[8:0];
+    scan_slot<=tile_head[0];scan_full<=head_meta[22];origin_x<=head_meta[3:1];sx<=head_meta[8:0];sy<=head_meta[17:9];
+    last_x<=head_meta[3:1]|extent;last_y<=head_meta[12:10]|extent;
     scan_mode<=prefetch_handoff?ALIGN:LOAD;s_edge<=preload_issue?1:0;lane<=0;scan_qvalid<=0;anchor_seen<=0;cover_mask<=0;
     scan_bank<=prefetch_handoff&&prefetch_vec[1];prefetch_active<=0;
     if(prefetch_handoff)row_first<=1;
@@ -454,27 +454,28 @@ error[1]<=1;
      if(reject_tail)begin if(!start_tile)scan_mode<=OFF;end
      else begin
       scan_bank<=!scan_bank;
-      if(row_end)begin sx<=origin_x;sy<=sy+2'd2;end
-      else sx<=sx+2'd2;
+      if(row_end)begin sx[3:1]<=origin_x;sy[3:1]<=sy[3:1]+1'b1;end
+      else sx[3:1]<=sx[3:1]+1'b1;
       if(check_accept)scan_mode<=SCAN;
      end
    end
    if(scan_start)begin
-    scan_qvalid<=0;scan_inflight<=1;cover_acc<=pass_h(scan_work_q,tau[0]);
-    if(lane==0)begin cover_mask<=0;anchor_seen<=0;end
+    scan_qvalid<=0;scan_inflight<=1;
+    // Snapshot before the final lane and the mailbox prefetch build the next predicate.
+    // The exact 2x2 mask already includes the three edge tests and the top-left rule.
+    if(lane==0)begin cover_mask<=scan_full ? 4'hf : check_mask;anchor_seen<=0;end
    end
-   if(scan_inflight&&raster_phase==1)cover_acc<=cover_acc&&pass_h(scan_work_q,tau[1]);
    if(scan_cover_valid)begin
     if(lane==0)row_first<=0;
-    cover_mask[lane]<=sample_cover;if(sample_cover)anchor_seen<=1;
+    if(sample_cover)anchor_seen<=1;
     if(lane!=3)lane<=lane+1'b1;
    end
    if(scan_cover_valid&&lane==3)begin
     lane<=0;
     if(scan_end)begin if(!prefetch_handoff)scan_mode<=OFF;end
     else begin
-     if(row_end)begin sx<=origin_x;sy<=sy+2'd2;row_first<=1;end
-     else sx<=sx+2'd2;
+     if(row_end)begin sx[3:1]<=origin_x;sy[3:1]<=sy[3:1]+1'b1;row_first<=1;end
+     else sx[3:1]<=sx[3:1]+1'b1;
     end
    end
    if(reject_tail&&!start_tile)scan_mode<=OFF;
@@ -547,8 +548,8 @@ error[3]<=1;
  always @(posedge clk)if(ce&&!reset&&s_load_retire&&s_return_edge==2&&raster_phase==3)
   $fatal(1,"third LOAD return reached the predicate branch edge");
  always @(posedge clk)if(ce&&!reset&&start_tile)begin
-  if(head_meta[21:18]>9)$fatal(1,"tile层级非法");
   if(!head_meta[22]&&head_meta[21:18]!=2)$fatal(1,"partial tile must be 4x4");
+  if(head_meta[21:18]<2||head_meta[21:18]>4)$fatal(1,"invalid tile size");
   if(({1'b0,head_meta[8:0]}&tile_mask)!=0||({1'b0,head_meta[17:9]}&tile_mask)!=0)$fatal(1,"tile起点没有按层级对齐");
  end
 `endif

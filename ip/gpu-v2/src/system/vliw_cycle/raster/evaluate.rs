@@ -343,9 +343,9 @@ impl Raster {
         } else {
             scan_read_edge
         };
-        let sample_cover = s.scan_full || (s.cover_acc && pass(self.scan.q, s.tau & 4 != 0));
+        let sample_cover = s.cover_mask & (1 << s.lane) != 0;
         let quad_end_valid = scan_cover_valid && s.lane == 3 && !i.reset;
-        let quad_mask = s.cover_mask | (u8::from(sample_cover) << s.lane);
+        let quad_mask = s.cover_mask;
         let prep_last = if s.life == BOUND { 8 } else { root_level - 1 };
         let mut issue_next_pc = ((u >> 31) & 31) as u8;
         match op {
