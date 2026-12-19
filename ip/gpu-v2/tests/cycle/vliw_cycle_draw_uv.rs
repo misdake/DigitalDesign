@@ -52,7 +52,7 @@ struct Run {
     )>,
     image_oracles: Vec<(usize, Vec<u8>, Vec<u8>)>,
 }
-const TINT: [u32; 2] = [0x8192_ad31, 0x4280_5020];
+const CLEAR_DEPTH: u16 = 0x1234; // Distinct from the UV triangle's depth (1024).
 type Coverage = [BTreeSet<(usize, usize)>; 2];
 fn store(backing: &mut [u16], address: usize, bytes: &[u8]) {
     assert!(address.is_multiple_of(2) && bytes.len().is_multiple_of(2));
@@ -63,7 +63,11 @@ fn store(backing: &mut [u16], address: usize, bytes: &[u8]) {
 fn offset(x: usize, y: usize) -> usize {
     ((x / 16) * 16 + y / 16) * 256 + (y % 16) * 16 + x % 16
 }
-fn image(uv_repeats: usize, auxiliary: u8) -> (Vec<u16>, [DeviceSubmission; 2], Coverage) {
+fn image(
+    uv_repeats: usize,
+    auxiliary: u8,
+    tints: [u32; 2],
+) -> (Vec<u16>, [DeviceSubmission; 2], Coverage) {
     let data = [tiny::data(), tiny::uv()];
     let coverage = data.each_ref().map(tiny::coverage);
     let overlap = coverage[0].intersection(&coverage[1]).count();
@@ -90,7 +94,7 @@ fn image(uv_repeats: usize, auxiliary: u8) -> (Vec<u16>, [DeviceSubmission; 2], 
             .flat_map(u64::to_le_bytes)
             .collect::<Vec<_>>(),
     );
-    for (job, tint) in TINT.into_iter().enumerate() {
+    for (job, tint) in tints.into_iter().enumerate() {
         let mut uniform = [0u64; 16];
         for &(row, value) in &data[1].rows {
             if (320..336).contains(&row) {
@@ -173,7 +177,7 @@ fn image(uv_repeats: usize, auxiliary: u8) -> (Vec<u16>, [DeviceSubmission; 2], 
             cb.push(command);
             if auxiliary == 1 && index == 5 {
                 cb.push(Command::clear(false, 0x1357 + job as u16));
-                cb.push(Command::clear(true, 1024));
+                cb.push(Command::clear(true, CLEAR_DEPTH));
                 cb.push(Command::FLUSH);
             }
         }
@@ -197,21 +201,26 @@ fn image(uv_repeats: usize, auxiliary: u8) -> (Vec<u16>, [DeviceSubmission; 2], 
 fn update_expected(
     expected: &mut [u16],
     coverage: &[BTreeSet<(usize, usize)>; 2],
-    job: usize,
+    tint: u32,
     light: [u16; 2],
     uv_repeats: usize,
 ) {
-    let rgb = reference::final_rgb(TINT[job], 0xa1b2c3, [256, 0], 0);
+    let rgb = reference::final_rgb(tint, 0xa1b2c3, [256, 0], 0);
     for &(x, y) in &coverage[0] {
         let at = 0x100000 / 2 + offset(x, y);
-        expected[at] = reference::rop(rgb, expected[at], 255, false);
+        expected[at] = reference::rop(rgb, expected[at], 64);
     }
-    let rgb = reference::final_rgb(TINT[job], reference::sampled(), light, 0x302010);
+    let rgb = reference::final_rgb(tint, reference::sampled(), light, 0x302010);
+    // SrcOver with RGB565 (texture alpha 255). Only full Q6 opacity writes Z.
+    let alpha_q6 = ((tint >> 24) + 2) / 4;
     for _ in 0..uv_repeats {
         for &(x, y) in &coverage[1] {
-            let at = 0x100000 / 2 + offset(x, y);
-            expected[at] = reference::rop(rgb, expected[at], (TINT[job] >> 24) as u8, true);
-            expected[0x140000 / 2 + offset(x, y)] = 1024;
+            let pixel = offset(x, y);
+            let at = 0x100000 / 2 + pixel;
+            expected[at] = reference::rop(rgb, expected[at], alpha_q6);
+            if alpha_q6 == 64 {
+                expected[0x140000 / 2 + pixel] = 1024;
+            }
         }
     }
 }
@@ -223,7 +232,13 @@ fn run_case(uv_repeats: usize, stop: bool) -> Run {
 }
 fn run_case_with_auxiliary(uv_repeats: usize, stop: bool, auxiliary: u8) -> Run {
     let setup_start = std::time::Instant::now();
-    let (backing, submissions, coverage) = image(uv_repeats, auxiliary);
+    let tints = if auxiliary == 1 {
+        // Clear before each CB, then straddle the Q6 depth-write threshold (253/254).
+        [0xfd92_ad31, 0xfe80_5020]
+    } else {
+        [0x8192_ad31, 0x4280_5020]
+    };
+    let (backing, submissions, coverage) = image(uv_repeats, auxiliary, tints);
     let preimage = backing.clone();
     let mut image_oracles = Vec::new();
     let mut expected = backing.clone();
@@ -370,9 +385,9 @@ fn run_case_with_auxiliary(uv_repeats: usize, stop: bool, auxiliary: u8) -> Run 
                 assert!(o.render.idle && o.physical_drained);
                 if auxiliary == 1 {
                     expected[0x100000 / 2..0x100000 / 2 + 102400].fill(0x1357 + job as u16);
-                    expected[0x140000 / 2..0x140000 / 2 + 102400].fill(1024);
+                    expected[0x140000 / 2..0x140000 / 2 + 102400].fill(CLEAR_DEPTH);
                 }
-                update_expected(&mut expected, &coverage, job, light, uv_repeats);
+                update_expected(&mut expected, &coverage, tints[job], light, uv_repeats);
                 if auxiliary > 0 {
                     let p = 0x17a3u16;
                     let (r, g, b) = (p >> 11 & 31, p >> 6 & 31, p >> 1 & 31);
@@ -392,6 +407,14 @@ fn run_case_with_auxiliary(uv_repeats: usize, stop: bool, auxiliary: u8) -> Run 
                     .find(|(_, (a, b))| a != b)
                 {
                     panic!("CB{job} physical byte{:x}: {got:04x}!={want:04x}", at * 2);
+                }
+                // Each CB changes every color in the union once at flush. Translucent
+                // repeats share those pixels and leave Z untouched. UI/copy add writes.
+                let color_words = (job + 1) * coverage[0].union(&coverage[1]).count();
+                if auxiliary == 0 {
+                    assert_eq!(native.changed_halfwords, color_words);
+                } else {
+                    assert!(native.changed_halfwords > color_words);
                 }
                 let plane = |base: usize| {
                     expected[base / 2..base / 2 + 102400]
@@ -455,9 +478,7 @@ fn run_case_with_auxiliary(uv_repeats: usize, stop: bool, auxiliary: u8) -> Run 
                 assert!(upper_sources > 0 && source_wraps > 0);
             }
             println!("NATIVE_UV_IDENTITIES upper_sources={upper_sources} public31to0={source_wraps} repeats={uv_repeats}");
-            assert!(
-                texture_sectors >= 16 && partial && active_ce0 && native.changed_halfwords > 24
-            );
+            assert!(texture_sectors >= 16 && partial && active_ce0);
             println!("NATIVE_UV_DRAW walls={} native={} starts={starts} samples={samples} lights={lights} pixels={final_pixels} texture_sectors={texture_sectors} changed_halves={} changed_words={} light={light:?} sample={sampled:06x}",wall+1,native.native_cycles(),native.changed_half_edges,native.changed_halfwords);
             println!("NATIVE_UV_HOST setup_us={setup_us} step_us={} boundary=settle_and_whole8MiB_checks RSS=unmeasured",step_start.elapsed().as_micros());
             return Run {

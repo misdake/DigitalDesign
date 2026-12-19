@@ -111,20 +111,15 @@ pub fn final_rgb(tint: u32, texture: u32, light: [u16; 2], specular: u32) -> u32
         rgb | channel << (8 * c)
     })
 }
-pub fn rop(rgb: u32, old: u16, alpha: u8, blend: bool) -> u16 {
+pub fn rop(rgb: u32, old: u16, alpha_q6: u32) -> u16 {
     let r = u32::from(old >> 11);
     let g = u32::from(old >> 5 & 63);
     let b = u32::from(old & 31);
-    let a = if blend {
-        (u32::from(alpha) + 2) / 4
-    } else {
-        64
-    };
     [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2]
         .into_iter()
         .enumerate()
         .fold(0, |raw, (c, d)| {
-            let v = (((rgb >> (8 * c) & 255) * a + d * (64 - a) + 32) / 64)
+            let v = (((rgb >> (8 * c) & 255) * alpha_q6 + d * (64 - alpha_q6) + 32) / 64)
                 * if c == 1 { 63 } else { 31 };
             raw | (((v * 2 + 255) / 510) as u16) << [11, 5, 0][c]
         })
