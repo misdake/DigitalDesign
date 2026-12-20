@@ -12,13 +12,21 @@ the fixed cold-boot system selects CSEG7 while retaining the generic default.
 `CpuV3Sim::with_initial_code_segment` constructs the corresponding cold model.
 Independent IP reset remains available even when a board ties it inactive.
 
-`CpuV3Core` is precise and in order, with a conservative two-stage frontend rather
-than a general pipeline. A single-cycle instruction with sequential control flow
-may accept the next queued word in its Execute cycle and remain in Execute, so an
-eligible sequence can retire one instruction per cycle. Loads, integer multiply,
-FPU instructions, control transfers, device operations, invalid cases, and stores
-while the one-entry asynchronous store buffer is busy remain barriers on the
-original staged path. At most one instruction retires per cycle. A successful
+The core retires in order, at most one instruction per cycle. A sequential
+queue hit on the retirement edge supplies the next Execute owner. The same
+accept path handles a normal fetch, a delayed response, single-cycle integer
+operations, untaken conditional branches, conditional moves, integer multiply
+commit, a successful LOAD response, and a waiting STORE entering the free
+slot. Ordinary FPU arithmetic can retire on the last write edge. Comparisons
+and special functions wait for completion and idle. AUX apply and the final
+successful FLD response can also accept the next word. A taken branch still
+redirects through the fetch path. An error in the older operation takes priority
+over accepting a younger instruction. A fault fetching the next word uses the
+next PC and preserves the older operation's retirement.
+
+A waiting LOAD or STORE can leave its wait state on a successful response
+from the previous store, provided no FST halves remain. A replacement
+store cannot issue on its enqueue edge. A successful
 instruction updates architectural state and retirement exactly once. A fault
 updates neither retirement nor a partially computed FPU destination; the
 documented four-beat store exception still keeps memory writes acknowledged
@@ -37,7 +45,7 @@ A redirect or flush clears live request bits before late ordered responses can
 enter the new stream; a new request wins if that edge reuses a drained slot.
 This remains correct across arbitrarily many redirects. Sequential word addresses
 wrap PC without carrying into CSEG. Queued words and direct response bypass can
-feed FetchRequest or the Stage 12 pipelineable Execute subset at one word per
+feed FetchRequest or an eligible retirement edge at one word per
 cycle. Backpressure propagates to the existing I-cache holding slots.
 
 The I-cache owns a held response independently from its successor lookup.
@@ -214,7 +222,9 @@ the two ports of the selected parity bank read the same word from way 0 and way 
 the parallel tag comparison selects the corresponding registered bank result.
 The read-only I-cache can start its next lookup while a resident read resolves,
 allowing one ordered hit per cycle without backpressure. The write-back D-cache
-serializes acceptance, lookup and response consumption. Stores allocate on a
+accepts one request at a time. A resident access returns its response during
+lookup. Backpressure holds the result without replaying a write. Only read
+responses have a defined data payload. Stores allocate on a
 miss; replacing a dirty victim first writes its complete line.
 Each cache uses a third DPB for complete metadata. Both pack tag and valid into
 each way's 16-bit word, with the set's victim bit in way zero; D-cache also stores
@@ -336,9 +346,10 @@ An error response may terminate the stream before all four beats are consumed.
 | Operation class | Execute-to-retire cycles | Active phases |
 |---|---:|---|
 | Pipelineable ALU, immediate, compare, major-2 shifts, non-control major-6 operations, non-halting `SIGNAL`, prefix, and store with an empty async buffer | 1 | `Execute`, optionally accepting the next queued instruction in the same cycle |
-| Branch/jump, device, `SIGNAL` type 0 (halt), and other single-cycle barriers | 1 | `Execute`, then restart through the fetch path |
+| Taken branch, jump, device, `SIGNAL` type 0 (halt), and other single-cycle barriers | 1 | `Execute`, then restart through the fetch path |
+| Untaken conditional branch or conditional move with a valid test | 1 | `Execute`, with sequential fetch eligible |
 | Integer `MUL0`/`MUL8`/`MUL16`/`MULI` | 3 | `Execute -> MultiplyWait -> MultiplyCommit` |
-| Integer `LOAD`, minimum | 3 | `Execute -> DataRequest -> DataResponse` |
+| Integer `LOAD`, minimum | 2 | Execute issues the request if the port is free. A hit returns on the next edge. A busy port inserts a request phase, and older stores drain first. |
 | Integer `STORE` with an empty async buffer | 1 to retire | The buffered data request/response continues in the background; a later memory operation waits for it |
 | `LCOPY`, D-cache ready | 1 to retire | The 16-word copy continues in the D-cache; only a later D-cache operation waits |
 | `DCLEANL`, D-cache ready | 1 to retire | The clean continues in the D-cache; only a later D-cache operation or `DWAIT` waits |

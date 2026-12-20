@@ -38,6 +38,7 @@ pub struct CpuV3FpuInput {
 #[derive(Clone, ModuleIo)]
 pub struct CpuV3FpuOutput {
     pub busy: Wire,
+    pub ordinary_tail: Wire,
     pub flag_lt: Wire,
     pub flag_eq: Wire,
     pub flag_gt: Wire,

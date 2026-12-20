@@ -45,7 +45,7 @@ reg active_rcp = 0, active_sincos = 0;
 
 wire [31:0] x0 = rf_read_a_data;
 wire x0_negative = x0[31];
-wire [31:0] x0_magnitude = x0_negative ? (~x0 + 32'd1) : x0;
+wire [31:0] x0_magnitude = (x0 ^ {32{x0_negative}}) + x0_negative;
 
 wire p0_valid = load_now && !is_sincos;
 wire p0_rcp = is_rcp;
@@ -181,21 +181,15 @@ wire sc_write = sc_valid && sc_return && !abort;
 // the existing magnitude/sign and zero/invalid overrides consume this result.
 wire [32:0] scale_result = {s2_interpolated,16'd0} >> s1_scale_distance;
 wire rcp_left_overflow = |scale_result[32:31];
-wire [31:0] scaled = active_rcp && rcp_left_overflow
-    ? 32'h7FFFFFFF : scale_result[31:0];
-// Select the final architectural magnitude/sign before a single 32-bit
-// conditional negation. A 17-bit SINCOS magnitude fits signed18, so zero
-// extension followed by negation is exactly its old sign-extended result.
-// Reciprocal right-shift/saturation precede sign; zero/invalid RSQRT overrides
-// still have priority over the signed result, except for a live SINCOS write.
-wire [31:0] result_magnitude = sc_write ? {15'd0,sc_interp_mag} : scaled;
+// RCP zero and overflow share the saturation magnitude before sign.
+wire saturated = active_rcp && (s1_zero || rcp_left_overflow);
+wire select_scaled = !sc_write && !s1_zero && !saturated;
+wire [31:0] result_magnitude =
+    ({32{sc_write}} & {15'd0, sc_interp_mag}) |
+    ({32{!sc_write && saturated}} & 32'h7fffffff) |
+    ({32{select_scaled}} & scale_result[31:0]);
 wire result_negative = sc_write ? meta_flags[0] : (active_rcp && p0_negative);
-wire [31:0] signed_result = result_negative ? (~result_magnitude + 32'd1) : result_magnitude;
-wire [31:0] zero_result = active_rcp ?
-    (p0_negative ? 32'h80000001 : 32'h7FFFFFFF) : 32'd0;
-
-
-
+wire [31:0] signed_result = (result_magnitude ^ {32{result_negative}}) + result_negative;
 assign rf_read_a_address = (p0_valid && p0_rcp) ? table_address
                          : (sc_valid && (sc_stage == 3'd1
                              || (!sc_single && (sc_stage == 3'd2))))
@@ -229,7 +223,7 @@ end
 
 assign rf_write_enable = (rcp_return || sc_write) && !abort;
 assign rf_write_address = {8'd0,sc_write && phase == 4};
-assign rf_write_data = !sc_write && s1_zero ? zero_result : signed_result;
+assign rf_write_data = signed_result;
 
 assign busy = (load_now || phase != 0) && !abort;
 

@@ -215,7 +215,6 @@ wire execute_pipelineable = state == ST_EXECUTE &&
      (opcode == 4'h9 && !async_store_valid) ||
      shift_pipelineable || immediate_pipelineable || control_alu_pipelineable ||
      opcode == 4'hf);
-wire execute_fetch_accepted = execute_pipelineable && instruction_request_ready;
 // PFX12 consumer closed set: LOAD/STORE, MULI, every defined major-A
 // operation except LDC/ADDC, and the major-B relative forms 0..7.
 wire prefix_consumer = opcode == 4'h8 || opcode == 4'h9 ||
@@ -363,36 +362,33 @@ reg integer_subtract;
 always @(*) begin
     integer_left = gpr_read_a_data;
     integer_right = gpr_read_b_data;
-    integer_subtract = opcode == 4'h1;
-    if (opcode == 4'h6 && field_d == 4'h2) begin
-        integer_left = 16'd0;
-        integer_right = gpr_read_b_data;
-        integer_subtract = 1'b1;
-    end
-    if (opcode == 4'hA) begin
-        integer_right = field_d == 4'hB ? constant_table(instruction[3:0]) : immediate_unsigned(instruction);
-        integer_subtract = field_d == 4'h1;
-    end
-    if (opcode == 4'h8 || opcode == 4'h9) begin
-        integer_right = immediate_unsigned(instruction);
-        integer_subtract = 1'b0;
-    end
-    if (opcode == 4'hB) begin
-        integer_left = pc_register;
-        integer_right = prefix_valid ? {prefix_high[7:0],instruction[7:0]} : sign_extend8(instruction[7:0]);
-        integer_subtract = 1'b0;
-    end
-    if (opcode == 4'h6 && (field_d == 4'h6 || (field_d >= 4'h8 && field_d <= 4'hB)))
-        integer_subtract = 1'b1;
-    if (opcode == 4'hA && (field_d >= 4'h8 && field_d <= 4'hD) && field_d != 4'hB) begin
-        integer_right = field_d == 4'hA || field_d == 4'hD ? immediate_unsigned(instruction) : immediate_signed(instruction);
-        integer_subtract = 1'b1;
-    end
+    integer_subtract = 0;
+    case (opcode)
+        4'h1: integer_subtract = 1;
+        4'h6: begin
+            if(field_d==2) integer_left=0;
+            integer_subtract = field_d==2 || field_d==6 || field_d[3:2]==2'b10;
+        end
+        4'h8, 4'h9: integer_right = immediate_unsigned(instruction);
+        4'ha: begin
+            case (field_d)
+             7,11: integer_right = constant_table(instruction[3:0]);
+             2,8,9,12: integer_right = immediate_signed(instruction);
+             default: integer_right = immediate_unsigned(instruction);
+            endcase
+            if(field_d==2 || field_d==3 || field_d==7) integer_left = 0;
+            integer_subtract = field_d==1 || field_d==8 || field_d==9 || field_d==10 || field_d==12 || field_d==13;
+        end
+        4'hb: begin
+            integer_left = pc_register;
+            integer_right = prefix_valid ? {prefix_high[7:0],instruction[7:0]} : sign_extend8(instruction[7:0]);
+        end
+    endcase
 end
 wire [15:0] integer_rhs = integer_subtract ? ~integer_right : integer_right;
 wire [16:0] integer_wide_result = {1'b0,integer_left} + {1'b0,integer_rhs} + {16'd0,integer_subtract};
 wire [15:0] integer_result = integer_wide_result[15:0];
-wire integer_equal = integer_left == integer_right;
+wire integer_equal = integer_result == 0;
 wire integer_unsigned_less = !integer_wide_result[16];
 wire integer_signed_less = integer_left[15] != integer_right[15] ? integer_left[15] : integer_result[15];
 wire [15:0] integer_and = integer_left & integer_right;
@@ -425,7 +421,7 @@ CpuV3GprRam u_gpr_ram (
 // FPU v2 unit (fpu-design-v2 section 26). The core streams both instruction
 // words in, and implements FLD/FST itself through the ext_* channel while
 // the unit is idle.
-wire fpu2_busy;
+wire fpu2_busy, fpu2_tail;
 wire fpu2_flag_lt;
 wire fpu2_flag_eq;
 wire fpu2_flag_gt;
@@ -486,7 +482,7 @@ CpuV3Fpu u_fpu (
     .abort(fpu2_abort),
     .word_valid(fpu2_word_valid),
     .word(fpu2_word),
-    .busy(fpu2_busy),
+    .busy(fpu2_busy), .ordinary_tail(fpu2_tail),
     .flag_lt(fpu2_flag_lt),
     .flag_eq(fpu2_flag_eq),
     .flag_gt(fpu2_flag_gt),
@@ -499,17 +495,31 @@ CpuV3Fpu u_fpu (
     .ext_read_data(fpu2_ext_read_data)
 );
 
-assign instruction_request_valid = !hold &&
-    (state == ST_FETCH_REQUEST || state == ST_FPU2_WORD1 || execute_pipelineable);
+wire async_store_completing = async_store_valid && async_store_issued &&
+                              data_response_valid && !data_error;
+wire async_store_free = !async_store_valid || async_store_completing;
+reg gpr_condition;
+// A completing memory response may retire and release its port on this edge.
+// FST capture deliberately waits a cycle so its first word enters the slot.
+wire data_ok = data_response_valid && !data_error;
+wire access_ready = async_store_free && fpu2_pending == 0;
+wire retire_fetch = execute_pipelineable ||
+    (state == ST_EXECUTE && opcode == 4'hb && pending_test_valid &&
+     field_d[2:0] <= 5 && (field_d[3] || !gpr_condition)) ||
+    (data_ok && (state == ST_DATA_RESPONSE ||
+     (state == ST_FPU2_MEM_RESPONSE && fpu2_beat == fpu2_last_beat))) ||
+    (state == ST_ASYNC_STORE_WAIT && pending_write && access_ready) ||
+    state == ST_MULTIPLY_COMMIT || state == ST_FPU2_AUX_APPLY ||
+    (state == ST_FPU2_EXEC && !fpu2_is_memory && (fpu2_tail || (fpu2_seen_complete && !fpu2_busy)));
+wire sequential_request = state == ST_FETCH_REQUEST || retire_fetch;
+wire fetch_accepted = (sequential_request && instruction_request_ready) ||
+                      state == ST_FETCH_RESPONSE;
+assign instruction_request_valid = !hold && (sequential_request || state == ST_FPU2_WORD1);
 assign instruction_address = {code_segment_register, pc_register};
-// A queued instruction may be returned in the same cycle that its request is
-// accepted. The legacy split request/response path remains valid for slower
-// instruction memories.
-assign instruction_response_ready = !hold && (state == ST_FETCH_REQUEST ||
-                                    state == ST_FETCH_RESPONSE ||
-                                    state == ST_FPU2_WORD1 ||
-                                    execute_pipelineable);
-assign data_request_valid = !hold && ((async_store_valid && !async_store_issued) ||
+assign instruction_response_ready = instruction_request_valid ||
+                                    (!hold && state == ST_FETCH_RESPONSE);
+wire early_load = state == ST_EXECUTE && opcode == 4'h8 && !async_store_valid && fpu2_pending == 0;
+assign data_request_valid = !hold && (early_load || (async_store_valid && !async_store_issued) ||
                             state == ST_DATA_REQUEST ||
                             state == ST_FPU2_MEM_REQUEST);
 // FPU memory beats never overlap the async store buffer: the core only enters
@@ -527,9 +537,6 @@ wire fpu2_mem_active = state == ST_FPU2_MEM_REQUEST ||
 wire cpu_mem_active = state == ST_DATA_REQUEST || state == ST_DATA_RESPONSE;
 wire cpu_store_enqueue = state == ST_EXECUTE && opcode == 4'h9 &&
                          !async_store_valid;
-wire async_store_completing = async_store_valid && async_store_issued &&
-                              data_response_valid && !data_error;
-wire async_store_free = !async_store_valid || async_store_completing;
 wire fpu2_refill = fpu2_pending != 0 && async_store_free &&
                    !cpu_store_enqueue && !cpu_mem_active &&
                    !fpu2_mem_active;
@@ -544,8 +551,9 @@ CpuV3StoreBuffer u_store_buffer (
 wire [15:0] fpu2_word_half =
     fpu2_pending_index[0] ? fpu2_word_data[31:16] : fpu2_word_data[15:0];
 assign data_write = async_store_valid ? 1'b1 :
-                    fpu2_mem_active ? fpu2_write_back : pending_write;
-assign data_address = async_store_valid ? async_store_address :
+                    fpu2_mem_active ? fpu2_write_back : pending_write && !early_load;
+assign data_address = early_load ? {10'b0, data_physical_address(integer_result)} :
+                      async_store_valid ? async_store_address :
                       fpu2_mem_active ? fpu2_address + {29'b0, fpu2_beat} :
                       pending_address;
 assign data_write_data = async_store_valid ? async_store_data :
@@ -602,7 +610,7 @@ localparam GPR_ALU = 0, GPR_AND = 1, GPR_OR = 2, GPR_XOR = 3,
            GPR_AUX_HIGH = 22, GPR_CLEAR = 23;
 reg [23:0] gpr_result_select;
 reg [3:0] gpr_commit_address;
-reg gpr_condition;
+
 always @* begin
     case (field_d[2:0])
         0: gpr_condition = pending_test_result == TEST_EQUAL;
@@ -656,12 +664,12 @@ always @* begin
                 4'ha: begin
                     case (field_d)
                         0, 1, 11: gpr_result_select[GPR_ALU] = 1;
-                        2: gpr_result_select[GPR_SIMM] = 1;
-                        3: gpr_result_select[GPR_UIMM] = 1;
+                        2: gpr_result_select[GPR_ALU] = 1;
+                        3: gpr_result_select[GPR_ALU] = 1;
                         4: gpr_result_select[GPR_AND] = 1;
                         5: gpr_result_select[GPR_OR] = 1;
                         6: gpr_result_select[GPR_XOR] = 1;
-                        7: gpr_result_select[GPR_CONST] = 1;
+                        7: gpr_result_select[GPR_ALU] = 1;
                         8: gpr_result_select[GPR_EQ] = 1;
                         9: gpr_result_select[GPR_SLT] = 1;
                         10: gpr_result_select[GPR_ULT] = 1;
@@ -731,9 +739,6 @@ wire [15:0] gpr_commit_data =
     {15'd0, ((gpr_result_select[GPR_EQ] && integer_equal) |
              (gpr_result_select[GPR_SLT] && integer_signed_less) |
              (gpr_result_select[GPR_ULT] && integer_unsigned_less))} |
-    ({16{gpr_result_select[GPR_SIMM]}} & immediate_signed(instruction)) |
-    ({16{gpr_result_select[GPR_UIMM]}} & immediate_unsigned(instruction)) |
-    ({16{gpr_result_select[GPR_CONST]}} & constant_table(instruction[3:0])) |
     ({16{gpr_result_select[GPR_SEGMENT]}} & gpr_segment_result) |
     ({16{gpr_result_select[GPR_DEVICE]}} & device_read_data) |
     ({16{gpr_result_select[GPR_LINK]}} & pc_register) |
@@ -808,40 +813,6 @@ always @(posedge clk) begin
             async_store_issued <= 0;
         end
         case (state)
-            ST_FETCH_REQUEST: begin
-                if (instruction_request_ready) begin
-                    if (instruction_response_valid) begin
-                        if (instruction_error) begin
-                            fault_code <= FAULT_INSTRUCTION_MEMORY;
-                            fault_pc <= pc_register;
-                            state <= ST_FAULT;
-                        end else begin
-                            instruction <= instruction_data;
-                            instruction_gpr_b <= accepted_gpr_b;
-                            instruction_pc <= pc_register;
-                            pc_register <= pc_register + 1'b1;
-                            state <= ST_EXECUTE;
-                        end
-                    end else begin
-                        state <= ST_FETCH_RESPONSE;
-                    end
-                end
-            end
-            ST_FETCH_RESPONSE: begin
-                if (instruction_response_valid) begin
-                    if (instruction_error) begin
-                        fault_code <= FAULT_INSTRUCTION_MEMORY;
-                        fault_pc <= pc_register;
-                        state <= ST_FAULT;
-                    end else begin
-                        instruction <= instruction_data;
-                        instruction_gpr_b <= accepted_gpr_b;
-                        instruction_pc <= pc_register;
-                        pc_register <= pc_register + 1'b1;
-                        state <= ST_EXECUTE;
-                    end
-                end
-            end
             ST_EXECUTE: begin
                 if (opcode == 4'hf) begin
                     if (prefix_valid)
@@ -1079,6 +1050,7 @@ always @(posedge clk) begin
                                 pending_retire_words <= success_retire_words;
                                 pending_fault_pc <= current_fault_pc;
                                 state <= async_store_valid ? ST_ASYNC_STORE_WAIT :
+                                         (early_load && data_request_ready) ? ST_DATA_RESPONSE :
                                          ST_DATA_REQUEST;
                             end
                         end
@@ -1186,28 +1158,6 @@ always @(posedge clk) begin
                         end
                     endcase
                 end
-                // A queue hit can provide the next sequential instruction in
-                // the same cycle that the current one retires. These
-                // assignments intentionally follow the opcode case so they
-                // replace its ST_FETCH_REQUEST transition only for the
-                // explicitly pipelineable subset above.
-                if (execute_fetch_accepted) begin
-                    if (instruction_response_valid) begin
-                        if (instruction_error) begin
-                            fault_code <= FAULT_INSTRUCTION_MEMORY;
-                            fault_pc <= pc_register;
-                            state <= ST_FAULT;
-                        end else begin
-                            instruction <= instruction_data;
-                            instruction_gpr_b <= accepted_gpr_b;
-                            instruction_pc <= pc_register;
-                            pc_register <= pc_register + 1'b1;
-                            state <= ST_EXECUTE;
-                        end
-                    end else begin
-                        state <= ST_FETCH_RESPONSE;
-                    end
-                end
             end
             ST_DATA_REQUEST: begin
                 if (data_request_ready)
@@ -1217,7 +1167,7 @@ always @(posedge clk) begin
                 // Wait until the channel is free and, when an FST drain is in
                 // flight, until every pending FST word has been issued: a CPU
                 // store or load must never overtake an earlier FPU store.
-                if (!async_store_valid && fpu2_pending == 0) begin
+                if (access_ready) begin
                     if (pending_write) begin
                         async_store_valid <= 1;
                         async_store_issued <= 0;
@@ -1307,7 +1257,7 @@ always @(posedge clk) begin
                         state <= fpu2_write_back ? ST_FPU2_CAPTURE :
                                                    ST_FPU2_MEM_REQUEST;
                     end
-                end else if (fpu2_seen_complete && !fpu2_busy) begin
+                end else if ((fpu2_tail || (fpu2_seen_complete && !fpu2_busy))) begin
                     // A scalar CMP publishes its signed Q16.16 ordering into
                     // the pending test; the following branch/move consumes it.
                     if (fpu2_scalar_cmp) begin
@@ -1326,9 +1276,7 @@ always @(posedge clk) begin
                 // value for the apply state. Keep the captured base register
                 // selected for the apply beat's F-writing bridges.
                 fpu2_gpr_x_valid <= 1;
-                if (fpu2_instr_complete)
-                    fpu2_seen_complete <= 1;
-                if (fpu2_seen_complete) begin
+                if (fpu2_instr_complete || fpu2_seen_complete) begin
                     fpu2_aux_data <= fpu2_ext_read_data;
                     state <= ST_FPU2_AUX_APPLY;
                 end
@@ -1396,6 +1344,25 @@ always @(posedge clk) begin
             end
             default: state <= state;
         endcase
+        // Share the same accept path for a queue hit at retirement, a
+        // standalone fetch and a delayed response. Faults above have priority.
+        if (fetch_accepted) begin
+            if (instruction_response_valid) begin
+                if (instruction_error) begin
+                    fault_code <= FAULT_INSTRUCTION_MEMORY;
+                    fault_pc <= pc_register;
+                    state <= ST_FAULT;
+                end else begin
+                    instruction <= instruction_data;
+                    instruction_gpr_b <= accepted_gpr_b;
+                    instruction_pc <= pc_register;
+                    pc_register <= pc_register + 1'b1;
+                    state <= ST_EXECUTE;
+                end
+            end else begin
+                state <= ST_FETCH_RESPONSE;
+            end
+        end
         // FST early-release drain: move the next pending word into the async
         // store channel when it is free. This assignment deliberately follows
         // the phase case (and the async-store completion above), so a drain

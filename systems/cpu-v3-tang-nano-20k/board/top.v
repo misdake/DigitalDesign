@@ -225,7 +225,7 @@ wire memory_write;
 wire memory_line;
 wire [21:0] memory_address;
 wire [1:0] memory_line_count_minus_1;
-wire [63:0] memory_write_data;
+(* syn_keep = 1 *) wire [63:0] memory_write_data;
 wire memory_request_ready;
 wire memory_write_data_ready;
 wire memory_response_valid;
@@ -506,6 +506,50 @@ __CPU_V3_CORE__ #(.INITIAL_CODE_SEGMENT(16'd7)) u_core (
     .data_segment(data_segment),
     .retired_words(retired_words)
 );
+__GPU__ u_gpu (
+    .clk(clk),
+    // GPU state uses synchronous initialization, unlike declaration-initialized CPU state.
+    // Reuse the monotonic cold gate; buttons/lock loss never reassert this reset.
+    .reset(!cold_ready),
+    .device_index(device_query_index),
+    .device_channel(device_query_channel),
+    .device_read_enable(device_query_read_enable),
+    .device_write_enable(device_query_write_enable),
+    .device_write_data(device_write_data),
+    .gpu_ro_request_ready(gpu_ro_memory_request_ready),
+    .gpu_ro_write_data_ready(gpu_ro_memory_write_data_ready),
+    .gpu_ro_response_valid(gpu_ro_memory_response_valid),
+    .gpu_ro_read_data(gpu_ro_memory_read_data),
+    .gpu_ro_response_last(gpu_ro_memory_response_last),
+    .gpu_ro_error(gpu_ro_memory_error),
+    .gpu_fb_w_request_ready(gpu_fb_w_memory_request_ready),
+    .gpu_fb_w_write_data_ready(gpu_fb_w_memory_write_data_ready),
+    .gpu_fb_w_response_valid(gpu_fb_w_memory_response_valid),
+    .gpu_fb_w_response_last(gpu_fb_w_memory_response_last),
+    .gpu_fb_w_error(gpu_fb_w_memory_error),
+    .gpu_fb_r_request_ready(gpu_fb_r_memory_request_ready),
+    .gpu_fb_r_write_data_ready(gpu_fb_r_memory_write_data_ready),
+    .gpu_fb_r_response_valid(gpu_fb_r_memory_response_valid),
+    .gpu_fb_r_read_data(gpu_fb_r_memory_read_data),
+    .gpu_fb_r_response_last(gpu_fb_r_memory_response_last),
+    .gpu_fb_r_error(gpu_fb_r_memory_error),
+    .device_read_data(gpu_read_data),
+    .gpu_ro_request_valid(gpu_ro_memory_request_valid),
+    .gpu_ro_write(gpu_ro_memory_write),
+    .gpu_ro_address(gpu_ro_memory_address),
+    .gpu_ro_line_count_minus_1(gpu_ro_memory_line_count_minus_1),
+    .gpu_ro_write_data(gpu_ro_memory_write_data),
+    .gpu_fb_w_request_valid(gpu_fb_w_memory_request_valid),
+    .gpu_fb_w_write(gpu_fb_w_memory_write),
+    .gpu_fb_w_address(gpu_fb_w_memory_address),
+    .gpu_fb_w_line_count_minus_1(gpu_fb_w_memory_line_count_minus_1),
+    .gpu_fb_w_write_data(gpu_fb_w_memory_write_data),
+    .gpu_fb_r_request_valid(gpu_fb_r_memory_request_valid),
+    .gpu_fb_r_write(gpu_fb_r_memory_write),
+    .gpu_fb_r_address(gpu_fb_r_memory_address),
+    .gpu_fb_r_line_count_minus_1(gpu_fb_r_memory_line_count_minus_1),
+    .gpu_fb_r_write_data(gpu_fb_r_memory_write_data)
+);
 __ARBITER__ u_memory_arbiter (
     .lookahead_enable(sdram_lookahead_window),
     .clk(clk),
@@ -656,50 +700,6 @@ __FRAMEBUFFER_HDMI__ u_display (
     .tmds_clk_n(tmds_clk_n),
     .tmds_data_p(tmds_data_p),
     .tmds_data_n(tmds_data_n)
-);
-__GPU__ u_gpu (
-    .clk(clk),
-    // GPU state uses synchronous initialization, unlike declaration-initialized CPU state.
-    // Reuse the monotonic cold gate; buttons/lock loss never reassert this reset.
-    .reset(!cold_ready),
-    .device_index(device_query_index),
-    .device_channel(device_query_channel),
-    .device_read_enable(device_query_read_enable),
-    .device_write_enable(device_query_write_enable),
-    .device_write_data(device_write_data),
-    .gpu_ro_request_ready(gpu_ro_memory_request_ready),
-    .gpu_ro_write_data_ready(gpu_ro_memory_write_data_ready),
-    .gpu_ro_response_valid(gpu_ro_memory_response_valid),
-    .gpu_ro_read_data(gpu_ro_memory_read_data),
-    .gpu_ro_response_last(gpu_ro_memory_response_last),
-    .gpu_ro_error(gpu_ro_memory_error),
-    .gpu_fb_w_request_ready(gpu_fb_w_memory_request_ready),
-    .gpu_fb_w_write_data_ready(gpu_fb_w_memory_write_data_ready),
-    .gpu_fb_w_response_valid(gpu_fb_w_memory_response_valid),
-    .gpu_fb_w_response_last(gpu_fb_w_memory_response_last),
-    .gpu_fb_w_error(gpu_fb_w_memory_error),
-    .gpu_fb_r_request_ready(gpu_fb_r_memory_request_ready),
-    .gpu_fb_r_write_data_ready(gpu_fb_r_memory_write_data_ready),
-    .gpu_fb_r_response_valid(gpu_fb_r_memory_response_valid),
-    .gpu_fb_r_read_data(gpu_fb_r_memory_read_data),
-    .gpu_fb_r_response_last(gpu_fb_r_memory_response_last),
-    .gpu_fb_r_error(gpu_fb_r_memory_error),
-    .device_read_data(gpu_read_data),
-    .gpu_ro_request_valid(gpu_ro_memory_request_valid),
-    .gpu_ro_write(gpu_ro_memory_write),
-    .gpu_ro_address(gpu_ro_memory_address),
-    .gpu_ro_line_count_minus_1(gpu_ro_memory_line_count_minus_1),
-    .gpu_ro_write_data(gpu_ro_memory_write_data),
-    .gpu_fb_w_request_valid(gpu_fb_w_memory_request_valid),
-    .gpu_fb_w_write(gpu_fb_w_memory_write),
-    .gpu_fb_w_address(gpu_fb_w_memory_address),
-    .gpu_fb_w_line_count_minus_1(gpu_fb_w_memory_line_count_minus_1),
-    .gpu_fb_w_write_data(gpu_fb_w_memory_write_data),
-    .gpu_fb_r_request_valid(gpu_fb_r_memory_request_valid),
-    .gpu_fb_r_write(gpu_fb_r_memory_write),
-    .gpu_fb_r_address(gpu_fb_r_memory_address),
-    .gpu_fb_r_line_count_minus_1(gpu_fb_r_memory_line_count_minus_1),
-    .gpu_fb_r_write_data(gpu_fb_r_memory_write_data)
 );
 endmodule
 

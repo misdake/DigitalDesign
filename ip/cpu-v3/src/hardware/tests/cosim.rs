@@ -669,7 +669,7 @@ fn core_fpu_word_and_completion_survive_hold() {
             .collect::<Vec<_>>()
     };
     let expected = writes(&reference);
-    for state in [9, 10, 13] {
+    for state in [9, 10, 13, 14] {
         let monitor = format!(
             "reg[15:0] paused_pc=16'hffff;integer pause_left=0;\n\
              always @(negedge clk)begin\n\
@@ -701,10 +701,6 @@ fn core_fpu_word_and_completion_survive_hold() {
         held_tb = held_tb.replace(
             "cycles = cycles + 1;\n",
             "cycles = cycles + 1; if(started)hold_cycle=hold_cycle+1;\n",
-        );
-        held_tb = held_tb.replace(
-            "always @(posedge clk) begin\n",
-            "always @(posedge clk) if(!hold) begin\n",
         );
         let rtl = run_core_rtl_trace(&held_tb);
         for (index, (e, r)) in emu.iter().zip(&rtl).enumerate() {
@@ -765,6 +761,62 @@ fn core_emu_matches_rtl_dual_address_copy_commands() {
             assert_eq!(rtl.last().unwrap().fault_code, CPU_V3_FAULT_DATA_MEMORY);
         } else {
             assert_eq!(rtl.last().unwrap().halt_signal, source ^ destination);
+        }
+    }
+}
+
+#[test]
+#[ignore = "bounded zero-wait fetch, same-address FST drain and asynchronous fault"]
+fn fst_orders_the_first_younger_access_on_a_queue_hit() {
+    for younger in [cpu_v3::load(2, 1, 0), cpu_v3::store(1, 1, 0)] {
+        let mut p = cpu_v3::load_immediate16(1, 0x100).to_vec();
+        let store_pc = p.len() as u16;
+        p.extend(cpu_v3::fpu_aux_raw(
+            cpu_v3::FpuAuxKind::IntegerRegister,
+            1,
+            0,
+            0,
+            1,
+            0,
+        ));
+        p.extend([younger, cpu_v3::halt()]);
+        let tb = core_tb(&p, &CpuV3Core::verilog_identity().module_name(), 300, true);
+        let trace = run_core_rtl_trace(&tb);
+        let requests = |t: &[CoreCosimOut]| {
+            t.iter()
+                .filter(|s| s.data_request_valid)
+                .map(|s| (s.data_address, s.data_write))
+                .collect::<Vec<_>>()
+        };
+        assert!(trace.last().unwrap().halted);
+        assert_eq!(
+            requests(&trace),
+            [(256, true), (257, true), (256, younger >> 12 == 9)]
+        );
+        let failed = run_core_rtl_trace(&tb.replace("reg data_error = 0;", "reg data_error = 1;"));
+        let last = failed.last().unwrap();
+        assert!(last.fault);
+        assert_eq!(last.fault_pc, store_pc);
+        assert_eq!(requests(&failed), [(256, true)]);
+    }
+}
+
+#[test]
+#[ignore = "second-word fetch faults on a hit and on a delayed response"]
+fn faulting_second_word_cannot_commit_an_fpu_result() {
+    for queue_hit in [false, true] {
+        for opcode in [0xc000, 0xd000, 0xe000] {
+            let tb = core_tb_with_fetch_fault(
+                &[opcode, 0, cpu_v3::halt()],
+                &CpuV3Core::verilog_identity().module_name(),
+                250,
+                queue_hit,
+                true,
+            );
+            let trace = run_core_rtl_trace(&tb);
+            let end = trace.last().unwrap();
+            assert!(end.fault && !end.halted);
+            assert_eq!((end.fault_code, end.fault_pc, end.retired_words), (3, 1, 0));
         }
     }
 }

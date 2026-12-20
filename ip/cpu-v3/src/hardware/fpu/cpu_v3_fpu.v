@@ -1,7 +1,7 @@
 // One-cycle compute units with one ordinary return calendar.
 module CpuV3Fpu (
  input wire clk, abort, word_valid, input wire [15:0] word,
- output wire busy, flag_lt, flag_eq, flag_gt, instr_complete,
+ output wire busy, ordinary_tail, flag_lt, flag_eq, flag_gt, instr_complete,
  input wire ext_access, ext_write_enable, input wire [8:0] ext_write_address,
  input wire [31:0] ext_write_data, input wire [8:0] ext_read_address,
  output wire [31:0] ext_read_data, input wire integer_in_valid,
@@ -64,7 +64,7 @@ wire own_return = return_valid && product_r && !abort;
 wire [31:0] rf_read_a_data, rf_read_b_data;
 wire sf_busy, sf_write_enable;
 wire [8:0] sf_read_a_address, sf_read_b_address, sf_write_address;
-wire [31:0] sf_write_data;
+(* syn_keep = 1 *) wire [31:0] sf_write_data;
 wire sf_mul_in_valid;
 wire signed [35:0] sf_mul_in_a, sf_mul_in_b;
 wire [8:0] sf_mul_in_tag;
@@ -85,7 +85,7 @@ function [3:0] vector_alu_op;
  endcase end
 endfunction
 wire [3:0] alu_request_op = vector_op ? vector_alu_op(vector_subop) : scalar_subop[3:0];
-wire [31:0] shared_alu_result;
+(* syn_keep = 1 *) wire [31:0] shared_alu_result;
 wire shared_alu_lt, shared_alu_eq, shared_alu_gt;
 CpuV3FpuScalarAlu shared_alu (
  .a(rf_read_a_data), .b(rf_read_b_data), .op(alu_request_op),
@@ -182,6 +182,7 @@ CpuV3FpuExecSpecial special_path (
  .mul_in_valid(sf_mul_in_valid), .mul_in_a(sf_mul_in_a), .mul_in_b(sf_mul_in_b), .mul_in_tag(sf_mul_in_tag),
  .mul_out_valid(mul_out_valid), .mul_out_product(mul_out_product), .mul_out_tag(9'd0)
 );
+assign ordinary_tail = (write_alu && issue_last) || (own_return && return_last);
 assign busy = (normal_load || run_r || return_valid || sf_busy) && !abort;
 assign flag_lt = flag_lt_r; assign flag_eq = flag_eq_r; assign flag_gt = flag_gt_r;
 assign instr_complete = fe_instr_complete; assign ext_read_data = rf_read_b_data;

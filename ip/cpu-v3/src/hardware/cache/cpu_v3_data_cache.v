@@ -47,14 +47,15 @@ localparam [4:0] ST_IDLE=0, ST_LOOKUP=1, ST_LINE_REQUEST=2,
 
 reg [4:0] state = ST_IDLE;
 reg pending_write = 0;
-reg [31:0] pending_address = 0;
+reg [21:0] pending_address = 0;
+reg pending_address_valid = 1;
 reg [15:0] pending_write_data = 0;
 reg pending_way = 0;
 reg [2:0] refill_beat = 0;
 reg [2:0] wb_beat = 0;
 reg wb_way = 0;
 reg [5:0] wb_set = 0;
-reg [21:0] wb_address = 0;
+
 reg wb_for_maintenance = 0;
 reg maintenance_active = 0;
 reg maintenance_invalidate = 0;
@@ -117,7 +118,7 @@ wire [21:0] copy_destination_address =
 wire [5:0] copy_destination_set = pending_write_data[5:0];
 wire [21:0] refill_request_address = {pending_address[21:4],4'b0};
 wire [3:0] pending_word = pending_address[3:0];
-wire pending_address_valid = pending_address[31:22] == 0;
+
 // Synchronous metadata launches alongside data on CPU acceptance. Maintenance
 // sources share that stage; write-back assembles its address in CAPTURE after
 // PRIME has read the selected tag, without adding a transaction cycle.
@@ -133,8 +134,22 @@ wire [11:0] way_1_tag;
 wire way_0_valid_read;
 wire way_1_valid_read;
 wire victim_read;
-wire way_0_hit = !sweep_active && way_0_valid_read && way_0_tag == pending_tag;
-wire way_1_hit = !sweep_active && way_1_valid_read && way_1_tag == pending_tag;
+(* syn_keep = 1 *) wire [5:0] eq_way0;
+assign eq_way0[0] = way_0_tag[1:0] == pending_tag[1:0];
+assign eq_way0[1] = way_0_tag[3:2] == pending_tag[3:2];
+assign eq_way0[2] = way_0_tag[5:4] == pending_tag[5:4];
+assign eq_way0[3] = way_0_tag[7:6] == pending_tag[7:6];
+assign eq_way0[4] = way_0_tag[9:8] == pending_tag[9:8];
+assign eq_way0[5] = way_0_tag[11:10] == pending_tag[11:10];
+wire way_0_hit = !sweep_active && way_0_valid_read && (&eq_way0);
+(* syn_keep = 1 *) wire [5:0] eq_way1;
+assign eq_way1[0] = way_1_tag[1:0] == pending_tag[1:0];
+assign eq_way1[1] = way_1_tag[3:2] == pending_tag[3:2];
+assign eq_way1[2] = way_1_tag[5:4] == pending_tag[5:4];
+assign eq_way1[3] = way_1_tag[7:6] == pending_tag[7:6];
+assign eq_way1[4] = way_1_tag[9:8] == pending_tag[9:8];
+assign eq_way1[5] = way_1_tag[11:10] == pending_tag[11:10];
+wire way_1_hit = !sweep_active && way_1_valid_read && (&eq_way1);
 wire pending_hit = way_0_hit || way_1_hit;
 wire hit_way = !way_0_hit && way_1_hit;
 wire selected_victim = !way_0_valid_read ? 1'b0 :
@@ -251,13 +266,16 @@ assign maintenance_ready = state == ST_IDLE && !response_valid &&
     !maintenance_active && !sweep_active;
 assign cpu_request_ready = maintenance_ready && !clean_all && !invalidate_all;
 assign line_copy_ready = cpu_request_ready;
-assign cpu_response_valid = response_valid;
-assign cpu_read_data = response_data;
+wire direct_response = state == ST_LOOKUP && !line_copy_active && !line_clean_active && pending_address_valid && pending_hit;
+assign cpu_response_valid = response_valid || direct_response;
+assign cpu_read_data = state == ST_LOOKUP && !pending_write ? hit_read_data : response_data;
 assign cpu_error = response_valid && response_error;
 assign memory_request_valid = state == ST_LINE_REQUEST || state == ST_WB_REQUEST || next_request;
 assign memory_write = state == ST_WB_REQUEST || state == ST_WB_STREAM ||
     state == ST_WB_RESPONSE || state == ST_COPY_RESPONSE;
 assign memory_line = state != ST_IDLE && state != ST_LOOKUP;
+wire [21:0] wb_address = copy_writeback ? copy_destination_address :
+    {wb_metadata[11:0],wb_set,4'b0};
 assign memory_address = next_request ? {found_metadata[11:0],found_index[5:0],4'b0} :
     memory_write ? wb_address : refill_request_address;
 assign memory_write_data = wb_read_data;
@@ -369,7 +387,8 @@ always @(posedge clk) begin
                         wb_for_maintenance <= 0;
                         wb_for_line_clean <= 0;
                         pending_write <= 0;
-                        pending_address <= {10'b0, line_copy_start ? line_copy_source : line_clean_address};
+                        pending_address <= line_copy_start ? line_copy_source : line_clean_address;
+                        pending_address_valid <= 1;
                         line_copy_destination_high <= line_clean_address[21:14];
                         pending_write_data <= {6'b0,line_clean_address[13:4]};
                         state <= ST_SCAN_PRIME;
@@ -381,7 +400,8 @@ always @(posedge clk) begin
                     line_clean_active <= 0;
                     wb_for_line_clean <= 0;
                     pending_write <= cpu_write;
-                    pending_address <= cpu_address;
+                    pending_address <= cpu_address[21:0];
+                    pending_address_valid <= cpu_address[31:22] == 0;
                     pending_write_data <= cpu_write_data;
                     response_error <= 0;
                     state <= ST_LOOKUP;
@@ -416,7 +436,7 @@ always @(posedge clk) begin
                     end else begin
                         response_data <= pending_write ? 16'b0 : hit_read_data;
                         response_error <= 0;
-                        response_valid <= 1;
+                        response_valid <= !cpu_response_ready;
                         state <= ST_IDLE;
                     end
                 end else begin
@@ -465,9 +485,6 @@ always @(posedge clk) begin
                         bg_pipe_set<=wb_set+1'b1;
                     end
                 end
-                wb_address <= copy_writeback ?
-                    copy_destination_address :
-                    {(wb_way ? way_1_tag : way_0_tag), wb_set, 4'b0};
                 state <= ST_WB_REQUEST;
             end
             ST_WB_REQUEST: if (memory_request_ready) begin
@@ -638,7 +655,7 @@ always @(posedge clk) begin
             end
             wb_way<=found_index[6];wb_set<=found_index[5:0];
             wb_metadata<=found_metadata;
-            wb_address<={found_metadata[11:0],found_index[5:0],4'b0};
+
             scan_set<=found_index[5:0];wb_beat<=0;
             state<=found_granted || next_accept?ST_WB_STREAM:ST_WB_REQUEST;
             found_valid<=0;found_granted<=0;bg_valid<=0;bg_done<=0;

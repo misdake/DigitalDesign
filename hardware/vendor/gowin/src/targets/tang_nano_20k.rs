@@ -718,12 +718,60 @@ impl TangNano20K {
                 // Keep the existing address-register I/O packing and clocks.
                 .add_cst_constraint(
                     "INS_LOC \"u_sdram_bridge/u_controller/state_2_s0\" R[8:12]C[45:49];",
-                )
-                // Keep the prepare-wait/address cone near the registered pads
-                // with the full-alpha depth-write gate in the shared ROP.
-                .add_cst_constraint(
-                    "INS_LOC \"u_sdram_bridge/u_controller/prep_wait_1_s4\" R[12:16]C[44:48];",
                 );
+            // Preserve the qualified full-system RAM placement and the
+            // SDRAM read-pair region. Keep pad and setup constraints intact.
+            for location in [
+                "INS_LOC \"u_logic/u_instruction_cache/u_cache/u_metadata/ram\" BSRAM_R28[10];",
+                "INS_LOC \"u_logic/u_instruction_cache/u_cache/u_data_banks/bank_0_memory_bank_0_memory_0_0_s\" BSRAM_R28[9];",
+                "INS_LOC \"u_logic/u_instruction_cache/u_cache/u_data_banks/bank_0_memory_bank_0_memory_0_1_s\" BSRAM_R28[11];",
+                "INS_LOC \"u_logic/u_data_cache/u_data_banks/bank_0_memory_bank_0_memory_0_0_s\" BSRAM_R10[13];",
+                "INS_LOC \"u_logic/u_data_cache/u_data_banks/bank_1_memory_bank_1_memory_0_0_s\" BSRAM_R28[12];",
+                "INS_LOC \"u_logic/u_data_cache/u_metadata/ram\" BSRAM_R28[13];",
+                "INS_LOC \"u_logic/u_core/u_fpu/rf/mirror_0_mirror_0_0_0_s\" BSRAM_R46[14];",
+                "INS_LOC \"u_logic/u_core/u_fpu/rf/mirror_1_mirror_1_0_0_s\" BSRAM_R46[15];",
+                "INS_LOC \"u_logic/u_display/u_line_buffer/memory_a_memory_a_0_0_s\" BSRAM_R10[15];",
+                "INS_LOC \"u_logic/u_display/u_line_buffer/memory_b_memory_b_0_0_s\" BSRAM_R10[14];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/quad/ndc/rom\" BSRAM_R28[1];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/quad/normal_bank/ram\" BSRAM_R46[1];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/quad/uv_bank/ram\" BSRAM_R46[2];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/quad/basic_bank/ram\" BSRAM_R28[0];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/quad/depth_bank/ram\" BSRAM_R28[2];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/light/core/power_h9_power_h9_0_0_s\" BSRAM_R46[0];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/light/core/bank0/ram\" BSRAM_R46[3];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/light/core/bank1/ram\" BSRAM_R46[4];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/backend/coefficient/metadata_bank[0].bank\" BSRAM_R28[4];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/backend/packets/u_pool/payload_hardware.bank\" BSRAM_R28[3];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/weights_native.bank\" BSRAM_R28[5];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/tags_native.tag_pair[0].bank\" BSRAM_R28[6];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/tags_native.tag_pair[1].bank\" BSRAM_R28[7];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/data_bank[0].native_bank.bank\" BSRAM_R46[7];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/data_bank[1].native_bank.bank\" BSRAM_R46[6];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/data_bank[2].native_bank.bank\" BSRAM_R46[5];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/front/demand/data_bank[3].native_bank.bank\" BSRAM_R28[8];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/light_bank/payload\" BSRAM_R46[9];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/sample_bank/payload\" BSRAM_R46[8];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/sink/cache/banks[0].ram/ram\" BSRAM_R46[10];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/sink/cache/banks[1].ram/ram\" BSRAM_R46[13];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/sink/cache/banks[2].ram/ram\" BSRAM_R46[11];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/back/sink/cache/banks[3].ram/ram\" BSRAM_R46[12];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/rom/bank0\" BSRAM_R10[11];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/rom/bank1\" BSRAM_R10[12];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/sp/left_input/ram\" BSRAM_R10[5];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/sp/right_input/ram\" BSRAM_R10[7];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/results/positions/ram\" BSRAM_R10[6];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/results/exported/ram\" BSRAM_R10[3];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/meshlet/core/coefficient_high/ram\" BSRAM_R10[4];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/raster/program_store/rom\" BSRAM_R10[10];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/raster/step_store/lanes[0].ram\" BSRAM_R10[8];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/raster/step_store/lanes[1].ram\" BSRAM_R10[9];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/prepare_operand/ram\" BSRAM_R10[1];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/prepare/core/program_store/rom\" BSRAM_R10[2];",
+                "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/compute/reciprocal_ram/ram\" BSRAM_R10[0];",
+                "INS_LOC \"u_sdram_bridge/pair_read_s1\" R[4:7]C[49:52];",
+            ] {
+                extension = extension.add_cst_constraint(location);
+            }
             for report in [
                 "\nreport_timing -setup -from [get_clocks {controller_clk}] -to [get_clocks {controller_clk}] -max_paths 12 -max_common_paths 1",
                 "report_timing -setup -from [get_clocks {cpu_clk}] -to [get_clocks {cpu_clk}] -max_paths 12 -max_common_paths 1",

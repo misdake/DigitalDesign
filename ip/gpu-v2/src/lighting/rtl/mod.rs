@@ -280,6 +280,9 @@ struct LoweredSchedule {
     nodes: Vec<resource_scheduler::ModuloNode>,
 }
 struct LoweredProgram {
+    // In the floor kernel only the top set bit crosses the normalization cone.
+    magnitude_masks: BTreeSet<usize>,
+    prescale_shifts: BTreeSet<usize>,
     aliases: BTreeMap<usize, usize>,
     duplicate_roots: BTreeSet<usize>,
     shared_events: BTreeSet<usize>,
@@ -314,6 +317,8 @@ impl LoweredProgram {
             return Err("unified modes must use one identical calendar".into());
         }
         let mut s = Self {
+            magnitude_masks: BTreeSet::new(),
+            prescale_shifts: BTreeSet::new(),
             aliases: BTreeMap::new(),
             duplicate_roots: BTreeSet::new(),
             shared_events: BTreeSet::new(),
@@ -358,6 +363,24 @@ impl LoweredProgram {
             s.latencies[mode] = p.latency;
             s.output_values[mode] = p.output_values.map(|v| v + value_base);
             for v in p.frame.values {
+                // The weighted-view kernel compares against a variable threshold.
+                // RNE can also round 32767/2 up across a power of two. Neither
+                // variant can use the floor kernel's exponent-only lowering.
+                if options.unified_lit
+                    && !options.weighted_view
+                    && !options.block_prescale
+                    && options.quantization == super::LightingQuantization::CompensatedFloor
+                {
+                    match v.name.as_deref() {
+                        Some("normal.max_magnitude" | "halfway.max_magnitude") => {
+                            s.magnitude_masks.insert(s.frame.values.len());
+                        }
+                        Some("normal.prescale_shift") => {
+                            s.prescale_shifts.insert(s.frame.values.len());
+                        }
+                        _ => {}
+                    }
+                }
                 s.frame.values.push(LoweredValue {
                     format: v.format,
                     raw: v.raw,
@@ -974,6 +997,34 @@ impl Emitter {
             )
             .unwrap();
         }
+        let q14 = Format {
+            bits: 16,
+            fraction: 14,
+            signed: true,
+        };
+        if outputs.len() == 1
+            && self.program.magnitude_masks.contains(&outputs[0])
+            && ins
+                .inputs
+                .get(..3)
+                .is_some_and(|xyz| xyz.iter().all(|&v| self.interface_format(v) == q14))
+        {
+            // OR of unsigned magnitudes preserves CLZ and both power-of-two
+            // threshold tests (<4 and <64). abs(-32768) fits in unsigned 16.
+            writeln!(
+                self.body,
+                "reg [15:0] ax,ay,az;
+begin
+ ax = (a0 ^ {{16{{a0[15]}}}}) + a0[15];
+ ay = (a1 ^ {{16{{a1[15]}}}}) + a1[15];
+ az = (a2 ^ {{16{{a2[15]}}}}) + a2[15];
+ {name} = {{1'b0, ax | ay | az}};
+end
+endfunction"
+            )
+            .unwrap();
+            return Ok(());
+        }
         for &id in &ins.members {
             let v = frame.events[id].output.unwrap();
             writeln!(self.body, "reg {} t{v};", decl(frame.values[v].format)).unwrap();
@@ -1218,6 +1269,16 @@ impl Emitter {
                 _ => return Err(format!("function operation {:?}", e.operation)),
             };
             writeln!(self.body, "{}", assign(expr)).unwrap();
+            // CLZ(m)-3 places the top bit at bit 13. Floor cannot carry
+            // into bit 14, so the post-shift overflow correction is dead.
+            if outputs.len() == 1
+                && self.program.prescale_shifts.contains(&v)
+                && frame.events[ins.root].operation == Operation::Select
+                && frame.events[ins.root].inputs[1] == v
+            {
+                writeln!(self.body, "{name} = t{v};\nend\nendfunction").unwrap();
+                return Ok(());
+            }
         }
         let names = outputs
             .iter()

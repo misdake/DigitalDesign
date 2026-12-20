@@ -20,7 +20,7 @@ module CpuV3FpuScalarAlu (
     input wire [31:0] a,
     input wire [31:0] b,
     input wire [3:0] op,
-    output reg [31:0] result,
+    output wire [31:0] result,
     output wire flag_lt,
     output wire flag_eq,
     output wire flag_gt
@@ -66,7 +66,7 @@ wire [31:0] floor_a = {a[31:16], 16'h0000};
 // produces CEIL, half-up ROUND and toward-zero TRUNC directly, including wrap
 // at the signed integer boundary; no full-width rounded temporary is needed.
 wire integer_increment = op == 4'h9 ? a[15] :
-    (frac_nonzero && (op == 4'h8 || a[31]));
+    (frac_nonzero && (op == 4'h8 || (op == 4'ha && a[31])));
 wire [15:0] rounded_integer = a[31:16] + integer_increment;
 wire [31:0] rounded_a = {rounded_integer, 16'h0000};
 
@@ -74,23 +74,12 @@ assign flag_lt = signed_lt;
 assign flag_eq = signed_eq;
 assign flag_gt = signed_gt;
 
-// Unlisted op codes fall into the default arm and produce a defined zero, so an
-// unknown op can never propagate X into result.
-always @(*) begin
-    case (op)
-        4'h0: result = arithmetic_result;
-        4'h1: result = arithmetic_result;
-        4'h3, 4'h4: result = minmax_result;
-        4'h5: result = abs_a;
-        4'h6: result = arithmetic_result;
-        4'h7: result = floor_a;
-        4'h8: result = rounded_a;
-        4'h9: result = rounded_a;
-        4'hA: result = rounded_a;
-        4'hB: result = 32'h00000000;
-        4'hF: result = a;
-        default: result = 32'h00000000;
-    endcase
-end
-
+// Decode sources once, before the word-wide selection.
+wire minmax = op == 3 || op == 4;
+wire pass_a = op == 15 || (op == 5 && !a[31]) || (minmax && select_a);
+wire pass_b = minmax && !select_a;
+wire use_sum = op == 0 || op == 1 || op == 6 || (op == 5 && a[31]);
+wire round_int = op == 7 || op == 8 || op == 9 || op == 10;
+assign result = ({32{pass_a}} & a) | ({32{pass_b}} & b) |
+    ({32{use_sum}} & arithmetic_result) | ({32{round_int}} & rounded_a);
 endmodule

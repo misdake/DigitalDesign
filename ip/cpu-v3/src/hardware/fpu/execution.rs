@@ -412,6 +412,13 @@ impl CpuV3FpuState {
     pub(crate) fn comb(&self, input: &CpuV3FpuInputValue) -> CpuV3FpuOutputValue {
         let d = self.decoded(input);
         CpuV3FpuOutputValue {
+            ordinary_tail: !input.abort
+                && (((d.normal_load || self.run)
+                    && !d.product
+                    && !d.cmp
+                    && !input.ext_access
+                    && self.lane == self.last)
+                    || (self.returned && d.product && self.returned_last)),
             busy: (d.normal_load || self.run || self.returned || self.special(input).busy)
                 && !input.abort,
             flag_lt: self.flags[0],

@@ -310,6 +310,37 @@ fn trace_tb(trace: &[(CpuV3DataCacheInputValue, CpuV3DataCacheOutputValue)]) -> 
 }
 
 #[test]
+#[ignore = "lookup bypass and backpressure replay under portable and official DPB models"]
+fn hit_response_is_immediate_and_survives_backpressure() {
+    let mut h = Harness::new(true);
+    // The lookup itself can acknowledge a hit. A stalled reader must
+    // instead see the same value held until handshake, with no new request.
+    let expected = h.access(false, 0x21, 0);
+    for write in [false, true] {
+        let mut input = idle();
+        input.cpu_request_valid = true;
+        input.cpu_address = 0x21;
+        input.cpu_write = write;
+        input.cpu_write_data = 0x7654;
+        assert!(h.step(input).cpu_request_ready);
+        for ready in [false, false, true] {
+            let mut input = idle();
+            input.cpu_response_ready = ready;
+            let out = h.step(input);
+            assert!(out.cpu_response_valid && !out.cpu_error && !out.cpu_request_ready);
+            if !write {
+                assert_eq!(out.cpu_read_data, u64::from(expected));
+            }
+        }
+    }
+    assert_eq!(h.access(false, 0x21, 0), 0x7654);
+    let tb = trace_tb(&h.trace);
+    for vendor in [false, true] {
+        run_rtl_golden(&tb, vendor);
+    }
+}
+
+#[test]
 #[ignore = "independent cache cycle model replay under portable and official DPB models"]
 fn metadata_cycle_model_matches_rtl() {
     let mut h = Harness::new(true);

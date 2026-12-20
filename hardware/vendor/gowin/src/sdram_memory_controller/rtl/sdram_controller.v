@@ -164,7 +164,10 @@ module SdramController #(
     reg [5:0] saved_last = 0;
     reg saved_write = 0;
     reg [3:0] saved_mask = 0;
-    reg [3:0] prep_wait = 0, prep_rp = 0;
+    localparam RCD_WIDTH = RCD_CYCLES > 1 ? RCD_CYCLES - 1 : 1;
+    localparam RP_WIDTH = RP_CYCLES > 1 ? RP_CYCLES - 1 : 1;
+    reg [RCD_WIDTH-1:0] prep_wait = 0;
+    reg [RP_WIDTH-1:0] prep_rp = 0;
     reg prep_needed = 0, prep_open = 0;
     reg [20:0] prep_address = 0;
     wire next_other_bank = mapped_next_address[20:19] != saved_address[20:19];
@@ -208,7 +211,7 @@ module SdramController #(
     // Query/consume are separated by one native edge. Never turn an unknown
     // (changed-address) result into a miss. RCD covers the row-table ACT update.
     wire next_needs_prepare = (NEXT_TAGGED && RCD_CYCLES >= 2) ?
-        (next_lookup_current && !next_matches_q && prep_wait == 0) : !next_matches;
+        (next_lookup_current && !next_matches_q && !prep_wait[0]) : !next_matches;
     reg read_chain_slot_q = 0;
     (* syn_keep=1, syn_preserve=1 *) reg read_prepare_window = 0;
     (* syn_keep=1, syn_preserve=1 *) reg write_prepare_window = 0;
@@ -220,7 +223,7 @@ module SdramController #(
     wire prepare_chain = (prepare_write && CHAIN) || (prepare_read && READ_CHAIN);
 `endif // GOWIN_SDRAM_SHARED_PREPARE
     wire read_chain_issue = READ_CHAIN && read_chain_slot_q && next_valid && (!CONTINUE||next_chainable) && qualified_next_match &&
-        !prep_needed && prep_wait == 0;
+        !prep_needed && !prep_wait[0];
     assign read_chain_accept = read_chain_issue;
     reg [7:0] launch_age = 0;
     reg observed_chain = 0;
@@ -230,14 +233,14 @@ module SdramController #(
 `else // GOWIN_SDRAM_SHARED_PREPARE
         write_index == saved_last && write_chain_eligible && next_valid && (!CONTINUE||(next_chainable&&next_write_ready)) && qualified_next_match &&
 `endif // GOWIN_SDRAM_SHARED_PREPARE
-        !prep_needed && prep_wait == 0 && chain_refresh_ok && (CONTINUE||group_extra_segments != 3);
+        !prep_needed && !prep_wait[0] && chain_refresh_ok && (CONTINUE||group_extra_segments != 3);
     // Address has no ownership on NOP/STOP. Stage the potential next column
     // independently of the final payload-credit decision; only command issue
     // commits it. A PRE/ACT preparation retains exclusive pin ownership.
     wire column_candidate = CONTINUE && READ_CHAIN && read_chain_slot_q &&
-        next_valid && !prep_needed && prep_wait == 0;
+        next_valid && !prep_needed && !prep_wait[0];
     assign ready = state == ST_IDLE && initialized && !refresh_due_q &&
-        prep_wait == 0 && prep_rp == 0;
+        !prep_wait[0] && !prep_rp[0];
     // Capture validity gates ownership; free-running data may be meaningless.
     generate
         if (CAPTURE_FALLING) begin : falling
@@ -341,8 +344,8 @@ module SdramController #(
         if (read_active) read_age <= read_age + 1'b1;
         if (read_active) command_age <= command_age + 1'b1;
         if (read_boundary) read_chain_pending <= 0;
-        if (prep_wait != 0) prep_wait <= prep_wait - 1'b1;
-        if (prep_rp != 0) prep_rp <= prep_rp - 1'b1;
+        prep_wait <= prep_wait >> 1;
+        prep_rp <= prep_rp >> 1;
         capture_window <= capture_valid;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
         // READ and WRITE use the same spare command port to prepare another
@@ -354,20 +357,20 @@ module SdramController #(
                 prep_open <= row_valid[mapped_next_address[20:19]];
                 prep_address <= mapped_next_address;
             end
-            if (prep_needed && prep_rp == 0) begin
+            if (prep_needed && !prep_rp[0]) begin
                 O_sdram_ba <= prep_address[20:19];
                 if (prep_open) begin
                     command <= 2;
                     address_write = 1; address_next = 0;
                     row_valid[prep_address[20:19]] <= 0;
-                    prep_rp <= RP_CYCLES - 1;
+                    prep_rp <= {RP_WIDTH{RP_CYCLES > 1}};
                     prep_open <= 0;
                 end else begin
                     command <= 3;
                     address_write = 1; address_next = prep_address[18:8];
                     row_valid[prep_address[20:19]] <= 1;
                     row[prep_address[20:19]] <= prep_address[18:8];
-                    prep_wait <= RCD_CYCLES - 1;
+                    prep_wait <= {RCD_WIDTH{RCD_CYCLES > 1}};
                     prep_needed <= 0;
                 end
             end
@@ -423,7 +426,7 @@ module SdramController #(
                 state <= ST_IDLE;
             end
             ST_IDLE:
-            if (prep_wait != 0 || prep_rp != 0) begin
+            if (prep_wait[0] || prep_rp[0]) begin
                 // A prepared bank must satisfy tRCD/tRP before a new column
                 // command or an all-bank refresh can consume its row state.
             end else if (refresh_due_q) begin
@@ -543,21 +546,21 @@ module SdramController #(
                     prep_open <= row_valid[mapped_next_address[20:19]];
                     prep_address <= mapped_next_address;
                 end
-                if ((CHAIN || PREPARE_NEXT) && prep_needed && prep_rp == 0 &&
+                if ((CHAIN || PREPARE_NEXT) && prep_needed && !prep_rp[0] &&
                     write_prepare_window) begin
                     O_sdram_ba <= prep_address[20:19];
                     if (prep_open) begin
                         command <= 2;
                         O_sdram_addr <= 0;
                         row_valid[prep_address[20:19]] <= 0;
-                        prep_rp <= RP_CYCLES - 1;
+                        prep_rp <= {RP_WIDTH{RP_CYCLES > 1}};
                         prep_open <= 0;
                     end else begin
                         command <= 3;
                         O_sdram_addr <= prep_address[18:8];
                         row_valid[prep_address[20:19]] <= 1;
                         row[prep_address[20:19]] <= prep_address[18:8];
-                        prep_wait <= RCD_CYCLES - 1;
+                        prep_wait <= {RCD_WIDTH{RCD_CYCLES > 1}};
                         prep_needed <= 0;
                     end
                 end
@@ -631,21 +634,21 @@ module SdramController #(
                 // Never update bank state for a PRE/ACT that that tail would
                 // overwrite. An unfinished preparation closes or stays pending
                 // until normal request resolution; it is not a chainable row.
-                if ((READ_CHAIN || PREPARE_NEXT) && prep_needed && prep_rp == 0 &&
+                if ((READ_CHAIN || PREPARE_NEXT) && prep_needed && !prep_rp[0] &&
                     read_prepare_window) begin
                     O_sdram_ba <= prep_address[20:19];
                     if (prep_open) begin
                         command <= 2;
                         O_sdram_addr <= 0;
                         row_valid[prep_address[20:19]] <= 0;
-                        prep_rp <= RP_CYCLES - 1;
+                        prep_rp <= {RP_WIDTH{RP_CYCLES > 1}};
                         prep_open <= 0;
                     end else begin
                         command <= 3;
                         O_sdram_addr <= prep_address[18:8];
                         row_valid[prep_address[20:19]] <= 1;
                         row[prep_address[20:19]] <= prep_address[18:8];
-                        prep_wait <= RCD_CYCLES - 1;
+                        prep_wait <= {RCD_WIDTH{RCD_CYCLES > 1}};
                         prep_needed <= 0;
                     end
                 end

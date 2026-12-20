@@ -775,14 +775,7 @@ impl CpuV3CoreState {
                             self.fault(CPU_V3_FAULT_INVALID_INSTRUCTION, fault_pc);
                             return;
                         };
-                        let taken = match function & 7 {
-                            0 => test == Ordering::Equal,
-                            1 => test != Ordering::Equal,
-                            2 => test == Ordering::Less,
-                            3 => test != Ordering::Less,
-                            4 => test == Ordering::Greater,
-                            _ => test != Ordering::Greater,
-                        };
+                        let taken = test_matches(test, function);
                         if function <= 5 {
                             if taken {
                                 self.pc = self.pc.wrapping_add(offset);
@@ -1029,10 +1022,36 @@ impl CpuV3CoreState {
         self.retire(retire_words);
     }
 
-    fn execute_pipelineable(&self) -> bool {
-        if self.phase != Phase::Execute {
-            return false;
+    // Consume a sequential instruction only when this edge retires the
+    // current one. FST must first feed its snapshot into the async store slot.
+    // A busy data port falls back to the normal request phase. The load
+    // remains blocking until a successful response, even on an early issue.
+    fn issue_load_in_execute(&self) -> bool {
+        self.phase == Phase::Execute
+            && encoding::opcode(self.instruction) == 8
+            && !self.async_store.valid
+            && self.fpu2_pending == 0
+    }
+
+    fn can_fetch_next(&self, data_ok: bool, fpu_busy: bool, tail: bool) -> bool {
+        match self.phase {
+            Phase::Execute => self.execute_pipelineable(),
+            Phase::DataResponse => data_ok,
+            Phase::AsyncStoreWait => {
+                self.pending_data.write
+                    && self.fpu2_pending == 0
+                    && (!self.async_store.valid || (self.async_store.issued && data_ok))
+            }
+            Phase::MultiplyCommit | Phase::Fpu2AuxApply => true,
+            Phase::Fpu2Exec => {
+                !self.fpu2_is_memory && (tail || (self.fpu2_seen_complete && !fpu_busy))
+            }
+            Phase::Fpu2MemResponse => data_ok && self.fpu2_beat + 1 == self.fpu2_len * 2,
+            _ => false,
         }
+    }
+
+    fn execute_pipelineable(&self) -> bool {
         let opcode = field(self.instruction, 12);
         let function = field(self.instruction, 8);
         let a = field(self.instruction, 4);
@@ -1053,8 +1072,24 @@ impl CpuV3CoreState {
             }
             9 => !self.async_store.valid,
             10 => function != 14 && function != 15,
+            11 => self.pending_test.is_some_and(|test| match function {
+                0..=5 => !test_matches(test, function),
+                8..=13 => true,
+                _ => false,
+            }),
             _ => false,
         }
+    }
+}
+
+fn test_matches(test: Ordering, function: u8) -> bool {
+    match function & 7 {
+        0 => test == Ordering::Equal,
+        1 => test != Ordering::Equal,
+        2 => test == Ordering::Less,
+        3 => test != Ordering::Less,
+        4 => test == Ordering::Greater,
+        _ => test != Ordering::Greater,
     }
 }
 
@@ -1077,8 +1112,8 @@ impl Module for CpuV3Core {
     ) {
         let input = input.sample(circuit);
         let pending = state.pending_data;
+        let early_load = state.issue_load_in_execute();
         let store = state.async_store;
-        let execute_pipelineable = state.execute_pipelineable();
         // FPU v2: the unit's combinational read data feeds FST write beats.
         let fpu_input = state.fpu_input(
             !input.hold,
@@ -1088,6 +1123,11 @@ impl Module for CpuV3Core {
         );
         let fpu_out = state.fpu.comb(&fpu_input);
         let fpu_mem_active = matches!(state.phase, Phase::Fpu2MemRequest | Phase::Fpu2MemResponse);
+        let can_fetch_next = state.can_fetch_next(
+            input.data_response_valid && !input.data_error,
+            fpu_out.busy,
+            fpu_out.ordinary_tail,
+        );
         let device_instruction = state.phase == Phase::Execute && state.instruction >> 12 == 0x7;
         let device_field = field(state.instruction, 8);
         let device_register = field(state.instruction, 0);
@@ -1118,24 +1158,31 @@ impl Module for CpuV3Core {
                 instruction_request_valid: !input.hold
                     && (state.phase == Phase::FetchRequest
                         || state.phase == Phase::Fpu2Word1
-                        || execute_pipelineable),
+                        || can_fetch_next),
                 instruction_address: u64::from(physical_address(state.code_segment, state.pc)),
                 instruction_response_ready: !input.hold
                     && (matches!(
                         state.phase,
                         Phase::FetchRequest | Phase::FetchResponse | Phase::Fpu2Word1
-                    ) || execute_pipelineable),
+                    ) || can_fetch_next),
                 data_request_valid: !input.hold
                     && ((store.valid && !store.issued)
+                        || early_load
                         || state.phase == Phase::DataRequest
                         || state.phase == Phase::Fpu2MemRequest),
                 data_write: store.valid
                     || if fpu_mem_active {
                         state.fpu2_write_back
                     } else {
-                        pending.write
+                        pending.write && !early_load
                     },
-                data_address: u64::from(if store.valid {
+                data_address: u64::from(if early_load {
+                    let offset = immediate4(state.instruction, state.prefix, false);
+                    physical_data_address(
+                        state.data_segments,
+                        read_gpr(field(state.instruction, 4)).wrapping_add(offset),
+                    )
+                } else if store.valid {
                     store.address
                 } else if fpu_mem_active {
                     state.fpu2_address + u32::from(state.fpu2_beat)
@@ -1245,11 +1292,9 @@ impl Module for CpuV3Core {
             state.registers[usize::from(state.gpr_write_address)] = state.gpr_write_data;
             state.gpr_write_enable = false;
         }
-        let execute_pipelineable = state.execute_pipelineable();
         // Snapshot the pre-clock buffer state to preserve the RTL's
-        // nonblocking semantics: a waiter observes completion one cycle after
-        // the response handshake, and a newly enqueued store cannot issue on
-        // the same edge that created it.
+        // nonblocking semantics. A waiter can reuse the slot at completion,
+        // but its newly enqueued store cannot issue on this edge.
         let async_store_was_valid = state.async_store.valid;
         let async_store_was_issued = state.async_store.issued;
         // Pre-edge FST drain state for the same nonblocking reason: the capture
@@ -1288,14 +1333,6 @@ impl Module for CpuV3Core {
             state.fault(CPU_V3_FAULT_DATA_MEMORY, fault_pc);
             return;
         }
-        if async_store_was_valid && !async_store_was_issued && input.data_request_ready {
-            state.async_store.issued = true;
-        }
-        // The buffer drain is applied only after the phase logic below: an
-        // instruction that retires on the same edge must still observe the
-        // pre-edge `async_store.valid` (the RTL reads the nonblocking
-        // `async_store_valid`), otherwise a store behind a draining buffer
-        // would enqueue a beat early instead of waiting in AsyncStoreWait.
         // Drive the FPU v2 unit with this cycle's inputs and clock it. The
         // combinational outputs seen by the phase logic below are pre-edge,
         // mirroring the RTL's nonblocking semantics.
@@ -1305,64 +1342,39 @@ impl Module for CpuV3Core {
             input.data_error,
             input.data_read_data as u16,
         );
+        let accept_fetch = state.phase == Phase::FetchResponse
+            || (input.instruction_request_ready
+                && (state.phase == Phase::FetchRequest
+                    || state.can_fetch_next(
+                        input.data_response_valid && !input.data_error,
+                        fpu_out.busy,
+                        fpu_out.ordinary_tail,
+                    )));
+        if async_store_was_valid && !async_store_was_issued && input.data_request_ready {
+            state.async_store.issued = true;
+        }
         match state.phase {
-            Phase::FetchRequest if input.instruction_request_ready => {
-                if input.instruction_response_valid {
-                    if input.instruction_error {
-                        state.fault(CPU_V3_FAULT_INSTRUCTION_MEMORY, state.pc);
-                    } else {
-                        state.instruction = input.instruction_data as u16;
-                        state.instruction_pc = state.pc;
-                        state.pc = state.pc.wrapping_add(1);
-                        state.phase = Phase::Execute;
-                    }
-                } else {
-                    state.phase = Phase::FetchResponse;
-                }
-            }
-            Phase::FetchResponse if input.instruction_response_valid => {
-                if input.instruction_error {
-                    state.fault(CPU_V3_FAULT_INSTRUCTION_MEMORY, state.pc);
-                } else {
-                    state.instruction = input.instruction_data as u16;
-                    state.instruction_pc = state.pc;
-                    state.pc = state.pc.wrapping_add(1);
-                    state.phase = Phase::Execute;
-                }
-            }
             Phase::Execute => {
                 // The waiting instruction still expires an unused prefix/test
                 // just like other Execute waiters. Drain gating uses old owners.
                 let cache_wait = full_cache_command(state.instruction)
                     && (async_store_was_valid || fpu2_pending_was != 0);
+                let issued_load = state.issue_load_in_execute() && input.data_request_ready;
                 state.execute(
                     input.device_read_data as u16,
                     input.data_line_copy_ready,
                     input.data_cache_command_error,
                     cache_wait,
                 );
-                if execute_pipelineable
-                    && input.instruction_request_ready
-                    && state.phase == Phase::FetchRequest
-                {
-                    if input.instruction_response_valid {
-                        if input.instruction_error {
-                            state.fault(CPU_V3_FAULT_INSTRUCTION_MEMORY, state.pc);
-                        } else {
-                            state.instruction = input.instruction_data as u16;
-                            state.instruction_pc = state.pc;
-                            state.pc = state.pc.wrapping_add(1);
-                            state.phase = Phase::Execute;
-                        }
-                    } else {
-                        state.phase = Phase::FetchResponse;
-                    }
+                if issued_load {
+                    debug_assert_eq!(state.phase, Phase::DataRequest);
+                    state.phase = Phase::DataResponse;
                 }
             }
             Phase::DataRequest if input.data_request_ready => {
                 state.phase = Phase::DataResponse;
             }
-            Phase::AsyncStoreWait if !async_store_was_valid && fpu2_pending_was == 0 => {
+            Phase::AsyncStoreWait if async_store_free && fpu2_pending_was == 0 => {
                 let pending = state.pending_data;
                 if pending.write {
                     state.async_store = AsyncStore {
@@ -1449,7 +1461,7 @@ impl Module for CpuV3Core {
                             Phase::Fpu2MemRequest
                         };
                     }
-                } else if seen_complete && !fpu_out.busy {
+                } else if fpu_out.ordinary_tail || (seen_complete && !fpu_out.busy) {
                     // A scalar `CMP` publishes its signed Q16.16 ordering into
                     // the core's pending test, exactly like CMPS/CMPU. The
                     // flags were registered by the scalar path when the ALU
@@ -1471,16 +1483,9 @@ impl Module for CpuV3Core {
                 }
             }
             Phase::Fpu2AuxRead => {
-                // The F register was addressed through the ext read port this
-                // cycle; the synchronous RF data lands next cycle. Wait for the
-                // unit's `instr_complete` strobe (sampled pre-edge, like the
-                // RTL's registered `fpu2_seen_complete`), then latch the read
-                // value.
-                let seen_complete = state.fpu2_seen_complete;
-                if fpu_out.instr_complete {
-                    state.fpu2_seen_complete = true;
-                }
-                if seen_complete {
+                // The synchronous read was issued when word 1 entered the unit.
+                // A hold may have consumed its completion pulse already.
+                if fpu_out.instr_complete || state.fpu2_seen_complete {
                     state.fpu2_aux_data = fpu_out.ext_read_data as u32;
                     state.phase = Phase::Fpu2AuxApply;
                 }
@@ -1559,10 +1564,24 @@ impl Module for CpuV3Core {
             }
             _ => {}
         }
-        // Apply the completed-async-store drain after the phase logic, exactly
-        // like the RTL's nonblocking `async_store_valid <= 0` assignment: a
-        // store or load retiring on this edge saw the pre-edge valid bit.
-        if async_store_was_valid && async_store_was_issued && input.data_response_valid {
+        if accept_fetch {
+            debug_assert!(matches!(
+                state.phase,
+                Phase::FetchRequest | Phase::FetchResponse
+            ));
+            if !input.instruction_response_valid {
+                state.phase = Phase::FetchResponse;
+            } else if input.instruction_error {
+                state.fault(CPU_V3_FAULT_INSTRUCTION_MEMORY, state.pc);
+            } else {
+                state.instruction = input.instruction_data as u16;
+                state.instruction_pc = state.pc;
+                state.pc = state.pc.wrapping_add(1);
+                state.phase = Phase::Execute;
+            }
+        }
+        // A replacement enqueued on this edge has issued=false.
+        if async_store_completing && state.async_store.issued {
             state.async_store = AsyncStore::default();
         }
         // FST early-release drain refill, mirroring the RTL's assignment that

@@ -28,7 +28,8 @@ localparam integer PAYLOAD_WORDS = 16;
 
 reg stream_valid = 0;
 reg [31:0] expected_core_address = 0;
-reg [31:0] next_memory_address = 0;
+reg [15:0] next_memory_pc = 0;
+wire [31:0] next_memory_address = {expected_core_address[31:16], next_memory_pc};
 
 // Full stream ownership is checked against expected_core_address. Redirects
 // invalidate old request slots before responses can enter the new stream.
@@ -106,20 +107,21 @@ endfunction
 
 wire core_address_matches = stream_valid && core_address == expected_core_address;
 wire restart = core_request_valid && !core_address_matches;
-reg btc_hit;
+reg target_match;
+wire btc_hit = restart && target_match;
 reg [BTC_INDEX_BITS-1:0] hit_entry;
 reg [BTC_INDEX_BITS-1:0] victim_entry;
 reg victim_found;
 integer lookup_index;
 always @* begin
-    btc_hit = 0;
+    target_match = 0;
     hit_entry = 0;
     victim_entry = 0;
     victim_found = 0;
     for (lookup_index = 0; lookup_index < BTC_ENTRIES; lookup_index = lookup_index + 1) begin
-        if (restart && !flush && !reset && core_address[31:22] == 0 &&
+        if (!flush && !reset && core_address[31:22] == 0 &&
             btc_valid[lookup_index] && btc_tag[lookup_index] == core_address[21:0]) begin
-            btc_hit = 1;
+            target_match = 1;
             hit_entry = lookup_index[BTC_INDEX_BITS-1:0];
         end
         if (btc_oldest[lookup_index])
@@ -134,30 +136,31 @@ always @* begin
     end
 end
 
-wire btc_response = !reset && !flush && core_request_valid &&
-    (btc_hit || (!restart && core_address_matches && replay_remaining != 0));
 wire response_is_current = metadata_count != 0 && metadata_current[metadata_head];
-wire response_bypass = !reset && !flush && !restart && !btc_response &&
-    core_request_valid && core_address_matches && queue_count == 0 &&
+wire use_target = core_address_matches ? replay_remaining != 0 : target_match;
+wire use_memory = core_address_matches && replay_remaining == 0 && queue_count == 0 &&
     memory_response_valid && response_is_current;
-assign core_response_valid = !reset && !flush && core_request_valid &&
-    (btc_response || (!restart && core_address_matches && (queue_count != 0 || response_bypass)));
+wire btc_response = !reset && !flush && core_request_valid && use_target;
+wire response_bypass = !reset && !flush && core_request_valid && use_memory;
+wire has_word = core_address_matches ? (replay_remaining != 0 || queue_count != 0 ||
+    (memory_response_valid && response_is_current)) : target_match;
+assign core_response_valid = !reset && !flush && core_request_valid && has_word;
 wire core_pop = core_response_valid && core_response_ready;
 wire queue_pop = core_pop && !btc_response && !response_bypass;
 wire bypass_pop = core_pop && response_bypass;
-wire [BTC_INDEX_BITS-1:0] response_entry = btc_hit ? hit_entry : replay_entry;
-wire first_btc_word = btc_hit || replay_remaining == 2;
+wire [BTC_INDEX_BITS-1:0] response_entry = core_address_matches ? replay_entry : hit_entry;
+wire first_btc_word = !core_address_matches || replay_remaining == 2;
 // A live spare reference can only name the first or second target word.
 // Its half is derived from the matched core/head address, including PC wrap.
 wire [PAIR_BITS:0] queue_payload_address = queue_from_fill[queue_head[0]] ?
     {spare_pair, core_address[0] ^ fill_tag[0]} :
     {{(PAIR_BITS-1){1'b1}}, queue_head};
-wire [PAIR_BITS:0] payload_read_address = btc_response ?
+wire [PAIR_BITS:0] payload_read_address = use_target ?
     {entry_pair[response_entry], !first_btc_word} : queue_payload_address;
 assign core_request_ready = core_pop;
-assign core_read_data = response_bypass ? memory_read_data : payload[payload_read_address];
-assign core_error = btc_response ? 1'b0 :
-    (response_bypass ? memory_error : queue_error[queue_head[0]]);
+assign core_read_data = use_memory ? memory_read_data : payload[payload_read_address];
+assign core_error = use_target ? 1'b0 :
+    (use_memory ? memory_error : queue_error[queue_head[0]]);
 
 // Full pop/push uses distinct physical rows: tail is two positions ahead of
 // head modulo four. Metadata still uses two FF slots, indexed by bit zero.
@@ -170,8 +173,7 @@ assign memory_address = restart ? next_word(core_address, btc_hit ? 2'd2 : 2'd0)
 wire memory_request_fire = memory_request_valid && memory_request_ready;
 wire enqueue_response = memory_response_fire && response_is_current && !flush && !restart && !bypass_pop;
 
-wire install = !reset && !flush && !restart && core_pop && !core_error && fill_phase == 2 &&
-    core_address == next_word({10'b0, fill_tag}, 2'd1);
+wire install = !reset && !flush && !restart && core_pop && !core_error && fill_phase == 2;
 // Every payload is written once, when its live memory response is accepted.
 // A CPU pop never copies data into BTC, avoiding a second simultaneous writer.
 wire response_fills_pair = fill_responses_left != 0;
@@ -196,7 +198,7 @@ always @(posedge clk) begin
     if (reset) begin
         stream_valid <= 0;
         expected_core_address <= 0;
-        next_memory_address <= 0;
+        next_memory_pc <= 0;
         queue_head <= 0;
         queue_tail <= 0;
         queue_count <= 0;
@@ -232,7 +234,7 @@ always @(posedge clk) begin
                 if (core_pop) begin
                     if (btc_response) replay_remaining <= replay_remaining - 1'b1;
                     if (fill_phase != 0 && core_error) fill_phase <= 0;
-                    else if (fill_phase == 1 && core_address == {10'b0, fill_tag}) begin
+                    else if (fill_phase == 1) begin
                         fill_phase <= 2;
                     end else if (install) fill_phase <= 0;
                 end
@@ -263,8 +265,8 @@ always @(posedge clk) begin
             stream_valid <= core_request_valid;
             if (core_request_valid) begin
                 expected_core_address <= core_pop ? core_successor : core_address;
-                if (flush) next_memory_address <= core_address;
-                else next_memory_address <= memory_request_fire ? memory_successor : memory_address;
+                if (flush) next_memory_pc <= core_address[15:0];
+                else next_memory_pc <= memory_request_fire ? memory_successor[15:0] : memory_address[15:0];
             end
         end else begin
             if (core_pop) expected_core_address <= core_successor;
@@ -279,7 +281,7 @@ always @(posedge clk) begin
                 2'b01: queue_count <= queue_count - 1'b1;
                 default: queue_count <= queue_count;
             endcase
-            if (memory_request_fire) next_memory_address <= memory_successor;
+            if (memory_request_fire) next_memory_pc <= memory_successor[15:0];
         end
         if (memory_response_fire) begin
             metadata_current[metadata_head] <= 0;

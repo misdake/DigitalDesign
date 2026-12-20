@@ -491,6 +491,17 @@ impl Module for CpuV3DataCache {
                 .unwrap()
                 .get();
         }
+        // A speculative lookup is side-effect free. Apply the request once
+        // on the edge, retaining the response only if it was not consumed.
+        let hit = match state.pending_cpu_request {
+            Some(crate::CpuMemoryRequest::Read { address }) => state.cached_word(address),
+            Some(crate::CpuMemoryRequest::Write { address, .. }) => {
+                // Write acknowledgements carry no read payload. The bypass
+                // exposes the last registered data until this edge clears it.
+                state.cached_word(address).map(|_| state.response_data)
+            }
+            None => None,
+        };
         output.drive(
             circuit,
             &CpuV3DataCacheOutputValue {
@@ -506,8 +517,8 @@ impl Module for CpuV3DataCache {
                     && !input.clean_all
                     && !input.invalidate_all
                     && !state.sweep_active,
-                cpu_response_valid: state.response_valid,
-                cpu_read_data: u64::from(state.response_data),
+                cpu_response_valid: state.response_valid || hit.is_some(),
+                cpu_read_data: u64::from(hit.unwrap_or(state.response_data)),
                 cpu_error: state.response_valid && state.response_error,
                 memory_request_valid: state.phase == DataMemoryPhase::Request
                     || state.next_request_valid(),
@@ -703,6 +714,9 @@ impl Module for CpuV3DataCache {
                         .request(request)
                         .expect("idle data cache must accept a CPU request");
                     state.apply_action(action);
+                    if input.cpu_response_ready {
+                        state.response_valid = false;
+                    }
                 }
             }
             return;

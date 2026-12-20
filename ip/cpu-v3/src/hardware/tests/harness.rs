@@ -19,7 +19,7 @@ pub(super) fn drive(
         &CpuV3CoreInputValue {
             reset: false,
             hold: false,
-            instruction_request_ready: true,
+            instruction_request_ready: instruction_response.is_none(),
             instruction_response_valid: instruction_response.is_some(),
             instruction_data: u64::from(instruction_response.unwrap_or(0)),
             instruction_error: false,
@@ -42,10 +42,12 @@ pub(super) fn run_core(mut memory: HashMap<u32, u16>, maximum_cycles: usize) -> 
     });
     let mut instruction_response = None;
     let mut data_response = None;
-    drive(&mut circuit, &input, None, None, 0);
+
     let mut devices = [0u16; 128];
 
     for _cycle in 0..maximum_cycles {
+        // Drive and settle this edge's responses before sampling its requests.
+        drive(&mut circuit, &input, instruction_response, data_response, 0);
         circuit.execute_gates();
         let value = output.sample(&circuit);
         if value.fault {
@@ -63,12 +65,13 @@ pub(super) fn run_core(mut memory: HashMap<u32, u16>, maximum_cycles: usize) -> 
             };
         }
 
-        let next_instruction_response = value.instruction_request_valid.then(|| {
-            memory
-                .get(&(value.instruction_address as u32))
-                .copied()
-                .unwrap_or(0)
-        });
+        let next_instruction_response =
+            (instruction_response.is_none() && value.instruction_request_valid).then(|| {
+                memory
+                    .get(&(value.instruction_address as u32))
+                    .copied()
+                    .unwrap_or(0)
+            });
         let next_data_response = if value.data_request_valid {
             let address = value.data_address as u32;
             if value.data_write {
@@ -91,6 +94,7 @@ pub(super) fn run_core(mut memory: HashMap<u32, u16>, maximum_cycles: usize) -> 
             data_response.take(),
             devices[device_address],
         );
+        circuit.execute_gates();
         circuit.clock_tick();
         instruction_response = next_instruction_response;
         data_response = next_data_response;
@@ -414,7 +418,7 @@ pub(super) fn run_core_emu_trace_with_hold(
     for cycle in 0..max_cycles {
         let cin = CoreCosimIn {
             reset: false,
-            instruction_request_ready: true,
+            instruction_request_ready: !prev_instr_req,
             instruction_response_valid: prev_instr_req,
             instruction_data: prev_instr_word,
             data_request_ready: true,
@@ -435,8 +439,8 @@ pub(super) fn run_core_emu_trace_with_hold(
             }
         }
         if !cin.hold {
-            prev_instr_req = value.instruction_request_valid;
-            if value.instruction_request_valid {
+            prev_instr_req = value.instruction_request_valid && cin.instruction_request_ready;
+            if prev_instr_req {
                 prev_instr_word = memory[(value.instruction_address as usize) & 0xffff];
             }
             prev_data_req = value.data_request_valid;
@@ -459,16 +463,63 @@ pub(super) fn run_core_emu_trace_with_hold(
 /// instruction/data memory semantics used by `run_core_emu_trace`, resets,
 /// then records the same curated output set each cycle from the first
 /// emitted instruction request until halt/fault.
+// Only one request may be outstanding. WORD1 holds its request until data
+// arrives; do not queue a duplicate response. Retain memory responses
+// while the core deasserts ready. A paused FPU instruction can overlap FST drain.
 pub(super) fn build_core_cosim_tb(program: &[u16], module_name: &str, max_cycles: usize) -> String {
+    core_tb(program, module_name, max_cycles, false)
+}
+
+pub(super) fn core_tb(
+    program: &[u16],
+    module_name: &str,
+    max_cycles: usize,
+    queue_hit: bool,
+) -> String {
+    core_tb_with_fetch_fault(program, module_name, max_cycles, queue_hit, false)
+}
+
+pub(super) fn core_tb_with_fetch_fault(
+    program: &[u16],
+    module_name: &str,
+    max_cycles: usize,
+    queue_hit: bool,
+    fault_second_word: bool,
+) -> String {
+    let fault = if fault_second_word {
+        r#"wire instruction_error = (instruction_address[15:0] == 1) && instruction_response_valid;
+           always @(posedge clk)
+             if (!reset && (dut.u_fpu.rf_write_enable || dut.fpu2_tail))
+               $fatal(1, "faulting instruction reached FPU commit");"#
+    } else {
+        "reg instruction_error = 0;"
+    };
+    let (ready, fetch) = if queue_hit {
+        (
+            "1'b1",
+            "always @(instruction_request_valid or instruction_address or reset) begin
+            instruction_response_valid = instruction_request_valid;
+            instruction_data = memory[instruction_address[15:0]];
+        end",
+        )
+    } else {
+        (
+            "!instruction_response_valid",
+            "always @(posedge clk) if (!hold) begin
+            instruction_response_valid <= instruction_request_valid && instruction_request_ready;
+            if (instruction_request_valid && instruction_request_ready)
+                instruction_data <= memory[instruction_address[15:0]];
+        end",
+        )
+    };
     let mut t = format!(
         "module tb;\n\
              reg clk = 0;\n\
              reg reset = 1;\n\
              reg hold = 0;\n\
-             reg instruction_request_ready = 1;\n\
              reg instruction_response_valid = 0;\n\
+             wire instruction_request_ready = {ready};\n\
              reg [15:0] instruction_data = 0;\n\
-             reg instruction_error = 0;\n\
              reg data_request_ready = 1;\n\
              reg data_response_valid = 0;\n\
              reg [15:0] data_read_data = 0;\n\
@@ -478,6 +529,7 @@ pub(super) fn build_core_cosim_tb(program: &[u16], module_name: &str, max_cycles
              wire [15:0] device_read_data;\n\
              wire instruction_request_valid;\n\
              wire [31:0] instruction_address;\n\
+             {fault}\n\
              wire instruction_response_ready;\n\
              wire data_request_valid;\n\
              wire data_write;\n\
@@ -511,10 +563,8 @@ pub(super) fn build_core_cosim_tb(program: &[u16], module_name: &str, max_cycles
              integer cycles;\n\
              reg started;\n\
              reg end_flag;\n\n\
-             always @(posedge clk) begin\n\
-                 instruction_response_valid <= instruction_request_valid;\n\
-                 if (instruction_request_valid)\n\
-                     instruction_data <= memory[instruction_address[15:0]];\n\
+             {fetch}\n\
+             always @(posedge clk) if (!hold) begin\n\
                  data_response_valid <= data_request_valid;\n\
                  if (data_request_valid && data_write)\n\
                      memory[data_address[15:0]] <= data_write_data;\n\

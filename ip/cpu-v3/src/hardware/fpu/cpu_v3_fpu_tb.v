@@ -24,7 +24,7 @@ reg [8:0] ext_write_address = 0;
 reg [31:0] ext_write_data = 0;
 reg [8:0] ext_read_address = 0;
 
-wire busy;
+wire busy, ordinary_tail;
 wire flag_lt;
 wire flag_eq;
 wire flag_gt;
