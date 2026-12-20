@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
-const PAYLOAD_SLOTS: u8 = 2;
-const REQUEST_SLOTS: u8 = 2;
+const PAYLOAD_SLOTS: u8 = QUEUE_DEPTH as u8;
+const REQUEST_SLOTS: u8 = super::REQUEST_SLOTS as u8;
 
 fn pattern(address: u32, version: u16) -> u16 {
     (address as u16) ^ ((address >> 16) as u16).rotate_left(7) ^ 0x6a95 ^ version
@@ -511,7 +511,7 @@ fn btc_protocol_fixture() -> (String, usize) {
             writeln!(tb, "if (core_read_data !== 16'h{:04x} || core_error !== 1'b{}) $fatal(1, \"BTC data cycle {cycle}\");",o.core_read_data,u8::from(o.core_error)).unwrap();
             tb.push_str("if (dut.btc_response) source_address = dut.next_word({10'b0,dut.btc_tag[dut.response_entry]},dut.first_btc_word ? 2'd0 : 2'd1); else source_address=dut.expected_core_address;\nif (source_address !== core_address) $fatal(1, \"BTC provenance\");\n");
         }
-        writeln!(tb, "if (memory_address !== 32'h{:08x}) $fatal(1, \"BTC request address cycle {cycle}\");\n@(negedge clk);\nif (dut.queue_count > 2 || dut.metadata_count > 2 || dut.queue_count + dut.metadata_count > 4) $fatal(1, \"BTC reservation overflow\");",o.memory_address).unwrap();
+        writeln!(tb, "if (memory_address !== 32'h{:08x}) $fatal(1, \"BTC request address cycle {cycle}\");\n@(negedge clk);\nif (dut.queue_count > 3 || dut.metadata_count > 2 || dut.queue_count + dut.metadata_count > 5) $fatal(1, \"BTC reservation overflow\");",o.memory_address).unwrap();
     }
     tb.push_str("$display(\"BTC_PASS\"); $finish; end\ninitial begin repeat(20000) @(posedge clk); $fatal(1,\"BTC timeout\"); end\nendmodule\n");
     (tb, rig.trace.len())
@@ -598,7 +598,7 @@ always @(posedge clk) if(!reset && !flush) begin
  if(dut.core_pop && !dut.response_bypass && dut.payload_write &&
     dut.payload_read_address==dut.payload_write_address)
   ram_collision_events=ram_collision_events+1;
- if(dut.queue_count==2 && dut.queue_pop && dut.enqueue_response)
+ if(dut.queue_count==3 && dut.queue_pop && dut.enqueue_response)
   full_pop_push_events=full_pop_push_events+1;
  if(dut.install && dut.enqueue_response)
   install_enqueue_events=install_enqueue_events+1;

@@ -93,16 +93,16 @@ fn sled_start() -> usize {
     program(0, 0).len() - 1
 }
 
-/// The checkpoint signal the program retires at: `SIGNAL r0, 0` never happens
-/// here, so alignment uses the retired-word count, but the halt signal is
-/// compared too.
-/// Runs the naive architectural simulator to completion and returns the final
-/// machine plus the halt signal it stopped with.
-fn run_sim(words: &[u16], maximum_steps: usize) -> (CpuV3Sim, Word) {
+fn loaded_sim(words: &[u16]) -> CpuV3Sim {
     let mut machine = CpuV3Sim::with_physical_memory_words(WORDS);
     machine
         .load_physical(cpu_v3::PhysicalWordAddress::new(0), words)
         .expect("program image must fit");
+    machine
+}
+
+fn run_sim(words: &[u16], maximum_steps: usize) -> (CpuV3Sim, Word) {
+    let mut machine = loaded_sim(words);
     let outcome = machine.run(maximum_steps).expect("sim must not fault");
     match outcome {
         RunOutcome::Halted { signal, .. } => (machine, signal),
@@ -124,6 +124,23 @@ fn emu_register_dump(memory: &[u16]) -> Vec<Word> {
         dump.push(memory[(DUMP_BASE + register) as usize]);
     }
     dump
+}
+
+#[test]
+fn hot_loop_counts_only_taken_redirects_and_includes_same_edge_hits() {
+    use cpu_v3::{branch, immediate_unsigned, ImmediateOp, TestCondition};
+
+    let words = [
+        immediate_unsigned(ImmediateOp::LoadUnsigned, 1, 8),
+        immediate_unsigned(ImmediateOp::Sub, 1, 1),
+        immediate_unsigned(ImmediateOp::CompareUnsigned, 1, 0),
+        branch(TestCondition::NotEqual, -3),
+        halt(),
+    ];
+    let (emu, _) = run_system_paused_memory(&words, 10_000, |_, _| false);
+    assert_eq!(emu.redirect_count, 7);
+    assert_eq!(emu.redirect_wait_histogram.iter().sum::<u32>(), 7);
+    assert!(emu.redirect_wait_histogram[0] > 0);
 }
 
 /// One cycle-by-cycle `(cycle, retired_words)` timeline from a no-pause run.
@@ -615,28 +632,35 @@ fn snapshot_round_trip_matches_the_reference_at_several_points() {
 /// multiply/subtract, `frsqrt`, `fsqrt`-free normalize construction, `frcp` and
 /// `fsincos`).
 ///
-/// Each case pauses the cycle model after the FPU work has retired, takes a
+/// Each case pauses between the words of the last FPU instruction, takes a
 /// checkpoint, and then compares the **complete architectural view** - 16 GPRs,
 /// all 64 F registers, the accumulator, PC and both segment registers - against
-/// the naive simulator's final state. It also resumes from that checkpoint and
+/// the simulator at the same retirement boundary. It also resumes and
 /// requires the architectural memory to match, which covers side effects the
 /// registers do not.
 fn check_fpu_program(name: &str, source: &str) {
     let words = compile_cpu_v3_source(source);
-    let (sim, sim_halt) = run_sim(&words, 500_000);
+    // Compiled images may contain unreachable words after HALT. Follow the
+    // actual instruction stream, not the image length or a fixed epilogue.
+    let mut sim = loaded_sim(&words);
+    let mut last_fpu = None;
+    let sim_halt = (0..500_000)
+        .find_map(|_| {
+            if matches!(
+                cpu_v3::decode(sim.memory(sim.pc())),
+                cpu_v3::Instruction::FpuWord0 { .. }
+            ) {
+                last_fpu = Some(sim.retired_words() as u32);
+            }
+            match sim.step().expect("sim must not fault") {
+                cpu_v3::StepOutcome::Halted { signal } => Some(signal),
+                cpu_v3::StepOutcome::Running | cpu_v3::StepOutcome::Signaled(_) => None,
+            }
+        })
+        .expect("sim must reach HALT");
+    let pause_before = last_fpu.expect("expected at least one FPU instruction");
     let sim_retired = sim.retired_words();
-
-    // A second simulator run, stopped at the same retired-word count as the
-    // cycle model's frozen point, so the two states are compared at the same
-    // instruction rather than at the end of the program.
-    let mut sim_at_point = CpuV3Sim::with_physical_memory_words(WORDS);
-    sim_at_point
-        .load_physical(cpu_v3::PhysicalWordAddress::new(0), &words)
-        .expect("program image must fit");
-
-    // All FPU work is done before the final spin, so pausing anywhere in the
-    // halt loop is a point where the architectural FPU state is final.
-    let spin_start = words.len().saturating_sub(3) as u32;
+    let mut sim_at_point = loaded_sim(&words);
 
     let release = std::rc::Rc::new(std::cell::Cell::new(false));
     let release_from_observer = release.clone();
@@ -650,16 +674,17 @@ fn check_fpu_program(name: &str, source: &str) {
     let (emu, _emu_memory, checkpoint) = run_from_checkpoint(
         &words,
         500_000,
-        move |_, retired| retired >= spin_start && !release_from_hook.get(),
+        move |_, retired| retired >= pause_before && !release_from_hook.get(),
         None,
         Some(&mut take),
     );
     let observed = observed.unwrap_or_else(|| panic!("{name}: no architectural view taken"));
     let checkpoint = checkpoint.unwrap_or_else(|| panic!("{name}: no checkpoint taken"));
+    assert_eq!(observed.retired_words, pause_before);
     assert_eq!(
         checkpoint.pending_accepted_words(),
         1,
-        "{name}: checkpoint did not exercise restoration of an accepted prefix word"
+        "{name}: checkpoint did not preserve FPU word zero"
     );
 
     // 1. Retirement agreement.

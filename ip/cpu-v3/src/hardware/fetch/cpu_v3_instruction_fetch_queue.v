@@ -18,7 +18,7 @@ module CpuV3InstructionFetchQueue (
     output wire memory_response_ready
 );
 
-localparam [1:0] QUEUE_DEPTH = 2;
+localparam [1:0] QUEUE_DEPTH = 3;
 localparam [1:0] REQUEST_SLOTS = 2;
 localparam integer BTC_ENTRIES = 4;
 localparam integer BTC_STORAGE = BTC_ENTRIES;
@@ -34,12 +34,12 @@ wire [31:0] next_memory_address = {expected_core_address[31:16], next_memory_pc}
 // Full stream ownership is checked against expected_core_address. Redirects
 // invalidate old request slots before responses can enter the new stream.
 // BTC tags remain full physical addresses because entries survive redirects.
-// Two logical ordinary slots rotate through the high 4 payload addresses.
+// Three logical ordinary slots rotate through the high 4 payload addresses.
 // The extra pointer bit separates a full FIFO's old head from its new tail.
 // A target word instead references the uninstalled spare pair. That reference
 // expires before installation can exchange the pair with a victim.
-(* syn_ramstyle = "registers" *) reg queue_from_fill [0:1];
-(* syn_ramstyle = "registers" *) reg queue_error [0:1];
+(* syn_ramstyle = "registers" *) reg queue_from_fill [0:3];
+(* syn_ramstyle = "registers" *) reg queue_error [0:3];
 // Current responses are ordered; queue order follows the expected core cursor.
 // Old-path requests are drained using their current bits.
 reg [1:0] queue_head = 0;
@@ -152,7 +152,7 @@ wire [BTC_INDEX_BITS-1:0] response_entry = core_address_matches ? replay_entry :
 wire first_btc_word = !core_address_matches || replay_remaining == 2;
 // A live spare reference can only name the first or second target word.
 // Its half is derived from the matched core/head address, including PC wrap.
-wire [PAIR_BITS:0] queue_payload_address = queue_from_fill[queue_head[0]] ?
+wire [PAIR_BITS:0] queue_payload_address = queue_from_fill[queue_head] ?
     {spare_pair, core_address[0] ^ fill_tag[0]} :
     {{(PAIR_BITS-1){1'b1}}, queue_head};
 wire [PAIR_BITS:0] payload_read_address = use_target ?
@@ -160,10 +160,10 @@ wire [PAIR_BITS:0] payload_read_address = use_target ?
 assign core_request_ready = core_pop;
 assign core_read_data = use_memory ? memory_read_data : payload[payload_read_address];
 assign core_error = use_target ? 1'b0 :
-    (use_memory ? memory_error : queue_error[queue_head[0]]);
+    (use_memory ? memory_error : queue_error[queue_head]);
 
-// Full pop/push uses distinct physical rows: tail is two positions ahead of
-// head modulo four. Metadata still uses two FF slots, indexed by bit zero.
+// Full pop/push uses distinct physical rows: tail is three positions ahead
+// of head modulo four. Each row has its own source and error bits.
 assign memory_response_ready = !reset && metadata_count != 0 &&
     (flush || restart || !response_is_current || queue_count < QUEUE_DEPTH || queue_pop);
 wire memory_response_fire = memory_response_valid && memory_response_ready;
@@ -272,8 +272,8 @@ always @(posedge clk) begin
             if (core_pop) expected_core_address <= core_successor;
             if (queue_pop) queue_head <= queue_head + 1'b1;
             if (enqueue_response) begin
-                queue_from_fill[queue_tail[0]] <= response_fills_pair;
-                queue_error[queue_tail[0]] <= memory_error;
+                queue_from_fill[queue_tail] <= response_fills_pair;
+                queue_error[queue_tail] <= memory_error;
                 queue_tail <= queue_tail + 1'b1;
             end
             case ({enqueue_response, queue_pop})

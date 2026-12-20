@@ -769,6 +769,7 @@ impl TangNano20K {
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/prepare/core/program_store/rom\" BSRAM_R10[2];",
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/compute/reciprocal_ram/ram\" BSRAM_R10[0];",
                 "INS_LOC \"u_sdram_bridge/pair_read_s1\" R[4:7]C[49:52];",
+                "INS_LOC \"u_logic/u_core/instruction_10_s0\" R[34:37]C[48:52];",
             ] {
                 extension = extension.add_cst_constraint(location);
             }

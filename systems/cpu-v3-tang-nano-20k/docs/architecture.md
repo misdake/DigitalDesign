@@ -38,7 +38,7 @@ module namespaces and generated source paths retain their established identity.
 `CpuV3System` is the final composition boundary for the Tang Nano 20K target. It connects:
 
 - the revision 0.11 `CpuV3Core` at the Stage 12 microarchitecture level;
-- a two-slot instruction payload queue with two request slots and a four-entry, two-word resolved-target BTC;
+- a three-slot instruction payload queue with two request slots and a four-entry, two-word resolved-target BTC;
 - separate 4-KiB I-cache and D-cache with initialized invalid metadata;
 - the seven-owner CPU V3 memory arbiter, fixed boot loader, and reserved GPU ports;
 - the related-clock SDRAM/display port and native controller boundary;
@@ -100,13 +100,13 @@ the SDRAM bus. Only real terminal responses release in-flight GPU resources.
 
 ## Processor and instruction path
 
-The core is precise and in order. Stage 12 adds a conservative two-stage frontend: eligible
-single-cycle sequential integer instructions accept the next queued word during Execute and can
-retire at one instruction per cycle. Loads, multiply, FPU, control transfers, device operations,
-invalid cases, and stores while the one-entry asynchronous store buffer is busy remain barriers.
+The core retires in order. The frontend can supply an instruction on the
+retirement edge, including a resolved branch target or a register jump without a
+pending target write. A load or multiply can accept the next instruction at
+completion. FLD skips the drain check when both store owners are already idle.
 The full rules are in [`hardware-architecture.md`](../../../ip/cpu-v3/docs/hardware-architecture.md).
 
-The instruction path has two frontend payload slots and two request-provenance slots.
+The instruction path has three frontend payload slots and two request-provenance slots.
 Its independent capacity checks use the I-cache's existing response/lookup holding slots;
 same-edge dequeue/enqueue and response/request slot reuse preserve direct throughput.
 The instruction path has no boot overlay or source router. Per-slot current bits

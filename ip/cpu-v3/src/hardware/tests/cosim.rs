@@ -820,3 +820,54 @@ fn faulting_second_word_cannot_commit_an_fpu_result() {
         }
     }
 }
+
+#[test]
+#[ignore = "bounded target fetch on a queue hit and a delayed response"]
+fn branch_retirement_uses_target_pc_and_waits_for_a_pending_link() {
+    let module = CpuV3Core::verilog_identity().module_name();
+    // JALREL writes r14=1. The immediately following return needs that write;
+    // inserting one jump gives the RAM time to commit it.
+    for gap in [false, true] {
+        let mut program = vec![cpu_v3::jump_and_link_relative(1), cpu_v3::halt()];
+        if gap {
+            program.push(cpu_v3::jump_relative(0));
+        }
+        program.push(cpu_v3::jump_register(14));
+        let rtl = run_core_rtl_trace(&core_tb(&program, &module, 100, true));
+        assert!(rtl.last().unwrap().halted);
+        let call = rtl
+            .iter()
+            .find(|s| s.pc == 1 && s.retired_words == 0)
+            .unwrap();
+        assert!(call.instruction_request_valid);
+        assert_eq!(call.instruction_address, 2);
+        let ret = rtl.iter().find(|s| s.pc == program.len() as u16).unwrap();
+        assert_eq!(ret.instruction_request_valid, gap);
+        if gap {
+            assert_eq!(ret.instruction_address, 1);
+        }
+        let emu = run_core_emu_trace(&program, 100);
+        let delayed = run_core_rtl_trace(&core_tb(&program, &module, 100, false));
+        assert_eq!(emu.len(), delayed.len());
+        for (expected, actual) in emu.iter().zip(&delayed) {
+            assert!(actual.equal_core(expected), "{actual:?} vs {expected:?}");
+        }
+    }
+
+    for hit in [false, true] {
+        let program = [
+            cpu_v3::jump_relative(2),
+            cpu_v3::halt(),
+            cpu_v3::halt(),
+            cpu_v3::halt(),
+        ];
+        let tb = core_tb(&program, &module, 100, hit).replace(
+            "reg instruction_error = 0;",
+            "wire instruction_error = instruction_response_valid && instruction_address[15:0] == 3;",
+        );
+        let trace = run_core_rtl_trace(&tb);
+        let end = trace.last().unwrap();
+        assert!(end.fault);
+        assert_eq!((end.fault_code, end.fault_pc, end.retired_words), (3, 3, 1));
+    }
+}

@@ -173,10 +173,8 @@ impl SystemHandles {
 // keeps being clocked in lockstep with the core - its pop and the core's latch
 // happen on the same edge, so stopping its clock would desynchronise the two -
 // and it keeps seeing the core's request, so the word the core is waiting for
-// stays in the queue and can be re-offered on release. Only the answer the core
-// samples is suppressed, and that is done at the core's own input in the run
-// loop (`instruction_response_valid` / `instruction_request_ready` are forced
-// low while paused), which is the signal the core actually reads.
+// stays in the queue and can be re-offered on release. Suppress both the
+// queue pop and the core acceptance for the duration of the pause.
 struct ObservedFetch {
     state: std::rc::Rc<std::cell::RefCell<cpu_v3::CpuV3InstructionFetchQueueState>>,
     input: CpuV3InstructionFetchQueueInput,
@@ -1226,13 +1224,11 @@ fn run_system_profiled_inner(
         let fetch_pause = input();
         fetch_input.core_request_valid = core_output.instruction_request_valid;
         fetch_input.core_address = core_output.instruction_address;
-        fetch_input.core_response_ready = core_output.instruction_response_ready;
+        // This queue returns ready and valid together. Hold both sides,
+        // including the FPU word-one phase which samples valid directly.
+        fetch_input.core_response_ready = core_output.instruction_response_ready & !fetch_pause;
         core_input.instruction_request_ready = fetch_output.core_request_ready & !fetch_pause;
-        // A response for a request accepted before pause must be allowed to
-        // drain. Once the core returns to FetchRequest, request_ready remains
-        // low and no new instruction can enter.
-        core_input.instruction_response_valid = fetch_output.core_response_valid
-            & (!fetch_pause | core_output.instruction_response_ready);
+        core_input.instruction_response_valid = fetch_output.core_response_valid & !fetch_pause;
         core_input.instruction_data = fetch_output.core_read_data;
         core_input.instruction_error = fetch_output.core_error;
 
@@ -1523,6 +1519,11 @@ fn run_system_profiled_inner(
             if retired != previous_retired {
                 retired_instructions = retired_instructions.wrapping_add(1);
                 let retired_words = retired.wrapping_sub(previous_retired);
+                // FPU word one is payload, even when it looks like a branch.
+                let fpu_pair = retired_words == 2
+                    && accepted_instructions
+                        .front()
+                        .is_some_and(|&(_, word)| matches!(word >> 12, 0xc..=0xe));
                 let mut retired_instruction = None;
                 for _ in 0..retired_words {
                     let entry = accepted_instructions
@@ -1531,10 +1532,16 @@ fn run_system_profiled_inner(
                     let (_, instruction) = entry;
                     opcode_retired[usize::from(instruction >> 12)] =
                         opcode_retired[usize::from(instruction >> 12)].wrapping_add(1);
-                    retired_instruction = Some(entry);
+                    if !fpu_pair {
+                        retired_instruction = Some(entry);
+                    }
                 }
                 if let Some((origin, instruction)) = retired_instruction {
-                    let target = physical_pc(core.code_segment as u16, core.pc as u16);
+                    // A same-edge redirect hit already advanced PC past the
+                    // target. The accepted word keeps the real bus address.
+                    let next = accepted_instructions.front().map(|&(address, _)| address);
+                    let target = next
+                        .unwrap_or_else(|| physical_pc(core.code_segment as u16, core.pc as u16));
                     let opcode = instruction >> 12;
                     let function = (instruction >> 8) & 0xfu16;
                     // ISA 0.8: major B relative forms (0..=7) and register
@@ -1558,23 +1565,23 @@ fn run_system_profiled_inner(
                 interface_active = true;
                 if fetch.core_request_ready {
                     instruction_fetches = instruction_fetches.wrapping_add(1);
-                    let address = physical_pc(core.code_segment as u16, core.pc as u16);
+                    let address = core.instruction_address as u32;
                     accepted_instructions.push_back((address, fetch.core_read_data as u16));
-                    if let Some((origin, target, instruction, retired_cycle)) =
-                        pending_redirect.take()
-                    {
-                        debug_assert_eq!(address, target);
-                        let wait = (cycle - retired_cycle) as u32;
-                        redirect_wait_cycles += u64::from(wait);
-                        redirect_max_wait_cycles = redirect_max_wait_cycles.max(wait);
-                        let bucket = usize::try_from(wait.min(31)).unwrap();
-                        redirect_wait_histogram[bucket] =
-                            redirect_wait_histogram[bucket].wrapping_add(1);
-                        trace.redirect(origin, target, instruction, retired_cycle, cycle);
-                    }
                 } else {
                     fetch_wait_cycles += 1;
                 }
+            }
+            if let (Some(&(address, _)), Some((origin, target, instruction, retired_cycle))) =
+                (accepted_instructions.front(), pending_redirect)
+            {
+                pending_redirect = None;
+                debug_assert_eq!(address, target);
+                let wait = (cycle - retired_cycle) as u32;
+                redirect_wait_cycles += u64::from(wait);
+                redirect_max_wait_cycles = redirect_max_wait_cycles.max(wait);
+                let bucket = usize::try_from(wait.min(31)).unwrap();
+                redirect_wait_histogram[bucket] = redirect_wait_histogram[bucket].wrapping_add(1);
+                trace.redirect(origin, target, instruction, retired_cycle, cycle);
             }
             // Stage 11 may issue its buffered store while fetching the next
             // instruction. Count the independent interfaces independently;

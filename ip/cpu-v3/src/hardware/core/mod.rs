@@ -763,10 +763,7 @@ impl CpuV3CoreState {
             10 => self.execute_immediate(instruction, prefix, retire_words, fault_pc),
             11 => {
                 let function = dst;
-                let offset = prefix.map_or_else(
-                    || sign_extend(instruction & 0xff, 8),
-                    |value| ((value.payload & 0xff) << 8) | (instruction & 0xff),
-                );
+                let target = relative_target(self.pc, instruction, prefix);
                 match function {
                     // Conditional branches and conditional moves consume the
                     // pending test result, whether or not the condition holds.
@@ -778,7 +775,7 @@ impl CpuV3CoreState {
                         let taken = test_matches(test, function);
                         if function <= 5 {
                             if taken {
-                                self.pc = self.pc.wrapping_add(offset);
+                                self.pc = target;
                             }
                         } else if taken {
                             // MOVcc rd, rs
@@ -786,11 +783,11 @@ impl CpuV3CoreState {
                         }
                     }
                     // JREL: unconditional relative jump, no link.
-                    6 => self.pc = self.pc.wrapping_add(offset),
+                    6 => self.pc = target,
                     // JALREL: link the fall-through address into r14.
                     7 => {
                         let next = self.pc;
-                        self.pc = next.wrapping_add(offset);
+                        self.pc = target;
                         self.write_gpr(14, next);
                     }
                     // JREG: canonical `B E 0 target`.
@@ -1033,9 +1030,8 @@ impl CpuV3CoreState {
             && self.fpu2_pending == 0
     }
 
-    fn can_fetch_next(&self, data_ok: bool, fpu_busy: bool, tail: bool) -> bool {
+    fn can_fetch_on_completion(&self, data_ok: bool, fpu_busy: bool, tail: bool) -> bool {
         match self.phase {
-            Phase::Execute => self.execute_pipelineable(),
             Phase::DataResponse => data_ok,
             Phase::AsyncStoreWait => {
                 self.pending_data.write
@@ -1051,12 +1047,17 @@ impl CpuV3CoreState {
         }
     }
 
-    fn execute_pipelineable(&self) -> bool {
+    // Sample before the GPR write lands: the fast jump path uses raw RAM,
+    // so a target requiring forwarding must wait for the regular fetch.
+    fn execute_fetch_pc(&self) -> Option<u16> {
+        if self.phase != Phase::Execute {
+            return None;
+        }
         let opcode = field(self.instruction, 12);
         let function = field(self.instruction, 8);
         let a = field(self.instruction, 4);
         let b = field(self.instruction, 0);
-        match opcode {
+        let sequential = match opcode {
             0 | 1 | 3..=5 | 15 => true,
             // Major 2: the single-cycle shifts; multiplies go through the
             // blocking DSP states and reserved functions fault.
@@ -1072,14 +1073,33 @@ impl CpuV3CoreState {
             }
             9 => !self.async_store.valid,
             10 => function != 14 && function != 15,
-            11 => self.pending_test.is_some_and(|test| match function {
-                0..=5 => !test_matches(test, function),
-                8..=13 => true,
+            11 => match function {
+                0..=5 if test_matches(self.pending_test?, function) => {
+                    return Some(relative_target(self.pc, self.instruction, self.prefix));
+                }
+                0..=5 | 8..=13 => self.pending_test.is_some(),
+                6 | 7 => return Some(relative_target(self.pc, self.instruction, self.prefix)),
+                14 if a == 0 => return self.raw_jump_target(b),
+                15 if a == 14 => return self.raw_jump_target(b),
                 _ => false,
-            }),
+            },
             _ => false,
-        }
+        };
+        sequential.then_some(self.pc)
     }
+
+    fn raw_jump_target(&self, register: u8) -> Option<u16> {
+        (!self.gpr_write_enable || self.gpr_write_address != register)
+            .then(|| self.registers[usize::from(register)])
+    }
+}
+
+fn relative_target(pc: u16, instruction: u16, prefix: Option<Prefix>) -> u16 {
+    let offset = prefix.map_or_else(
+        || sign_extend(instruction & 0xff, 8),
+        |value| ((value.payload & 0xff) << 8) | (instruction & 0xff),
+    );
+    pc.wrapping_add(offset)
 }
 
 fn test_matches(test: Ordering, function: u8) -> bool {
@@ -1123,11 +1143,13 @@ impl Module for CpuV3Core {
         );
         let fpu_out = state.fpu.comb(&fpu_input);
         let fpu_mem_active = matches!(state.phase, Phase::Fpu2MemRequest | Phase::Fpu2MemResponse);
-        let can_fetch_next = state.can_fetch_next(
-            input.data_response_valid && !input.data_error,
-            fpu_out.busy,
-            fpu_out.ordinary_tail,
-        );
+        let execute_fetch = state.execute_fetch_pc();
+        let can_fetch_next = execute_fetch.is_some()
+            || state.can_fetch_on_completion(
+                input.data_response_valid && !input.data_error,
+                fpu_out.busy,
+                fpu_out.ordinary_tail,
+            );
         let device_instruction = state.phase == Phase::Execute && state.instruction >> 12 == 0x7;
         let device_field = field(state.instruction, 8);
         let device_register = field(state.instruction, 0);
@@ -1159,7 +1181,10 @@ impl Module for CpuV3Core {
                     && (state.phase == Phase::FetchRequest
                         || state.phase == Phase::Fpu2Word1
                         || can_fetch_next),
-                instruction_address: u64::from(physical_address(state.code_segment, state.pc)),
+                instruction_address: u64::from(physical_address(
+                    state.code_segment,
+                    execute_fetch.unwrap_or(state.pc),
+                )),
                 instruction_response_ready: !input.hold
                     && (matches!(
                         state.phase,
@@ -1285,6 +1310,7 @@ impl Module for CpuV3Core {
             }
             return;
         }
+        let execute_fetch = state.execute_fetch_pc();
         // Land the previous cycle's staged GPR write. The RTL registers the
         // write request at retirement and its synchronous GPR RAM commits one
         // cycle later, during the following fetch cycle.
@@ -1345,7 +1371,8 @@ impl Module for CpuV3Core {
         let accept_fetch = state.phase == Phase::FetchResponse
             || (input.instruction_request_ready
                 && (state.phase == Phase::FetchRequest
-                    || state.can_fetch_next(
+                    || execute_fetch.is_some()
+                    || state.can_fetch_on_completion(
                         input.data_response_valid && !input.data_error,
                         fpu_out.busy,
                         fpu_out.ordinary_tail,
@@ -1439,7 +1466,15 @@ impl Module for CpuV3Core {
                             state.registers[usize::from(encoding::aux_x(state.instruction))],
                         );
                         state.fpu2_beat = 0;
-                        state.phase = if is_aux_bridge {
+                        // FLD can skip the drain check only when both old write
+                        // owners were already empty before this edge.
+                        state.phase = if state.fpu2_is_memory
+                            && !state.fpu2_write_back
+                            && fpu2_pending_was == 0
+                            && !async_store_was_valid
+                        {
+                            Phase::Fpu2MemRequest
+                        } else if is_aux_bridge {
                             Phase::Fpu2AuxRead
                         } else {
                             Phase::Fpu2Exec

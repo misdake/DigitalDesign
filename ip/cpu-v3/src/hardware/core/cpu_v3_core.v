@@ -379,10 +379,6 @@ always @(*) begin
             if(field_d==2 || field_d==3 || field_d==7) integer_left = 0;
             integer_subtract = field_d==1 || field_d==8 || field_d==9 || field_d==10 || field_d==12 || field_d==13;
         end
-        4'hb: begin
-            integer_left = pc_register;
-            integer_right = prefix_valid ? {prefix_high[7:0],instruction[7:0]} : sign_extend8(instruction[7:0]);
-        end
     endcase
 end
 wire [15:0] integer_rhs = integer_subtract ? ~integer_right : integer_right;
@@ -503,9 +499,16 @@ reg gpr_condition;
 // FST capture deliberately waits a cycle so its first word enters the slot.
 wire data_ok = data_response_valid && !data_error;
 wire access_ready = async_store_free && fpu2_pending == 0;
-wire retire_fetch = execute_pipelineable ||
-    (state == ST_EXECUTE && opcode == 4'hb && pending_test_valid &&
-     field_d[2:0] <= 5 && (field_d[3] || !gpr_condition)) ||
+wire branch_op = state == ST_EXECUTE && opcode == 4'hb;
+wire direct_jump = field_d[2:1] == 2'b11;
+wire early_branch = branch_op && (direct_jump ? !field_d[3] : pending_test_valid);
+wire redirect = early_branch && !field_d[3] && (direct_jump || gpr_condition);
+wire [15:0] offset_pc = prefix_valid ? {prefix_high[7:0], instruction[7:0]} : sign_extend8(instruction[7:0]);
+wire [15:0] jump_address = pc_register + offset_pc;
+wire send_reg = branch_op && (!gpr_write_enable || gpr_write_address != gpr_read_b_address) &&
+    ((field_d == 14 && field_a == 0) || (field_d == 15 && field_a == 14));
+wire [15:0] request_pc = send_reg ? gpr_read_b_ram_data : redirect ? jump_address : pc_register;
+wire retire_fetch = execute_pipelineable || early_branch || send_reg ||
     (data_ok && (state == ST_DATA_RESPONSE ||
      (state == ST_FPU2_MEM_RESPONSE && fpu2_beat == fpu2_last_beat))) ||
     (state == ST_ASYNC_STORE_WAIT && pending_write && access_ready) ||
@@ -515,7 +518,7 @@ wire sequential_request = state == ST_FETCH_REQUEST || retire_fetch;
 wire fetch_accepted = (sequential_request && instruction_request_ready) ||
                       state == ST_FETCH_RESPONSE;
 assign instruction_request_valid = !hold && (sequential_request || state == ST_FPU2_WORD1);
-assign instruction_address = {code_segment_register, pc_register};
+assign instruction_address = {code_segment_register, request_pc};
 assign instruction_response_ready = instruction_request_valid ||
                                     (!hold && state == ST_FETCH_RESPONSE);
 wire early_load = state == ST_EXECUTE && opcode == 4'h8 && !async_store_valid && fpu2_pending == 0;
@@ -1097,19 +1100,19 @@ always @(posedge clk) begin
                                     branch_taken = gpr_condition;
                                     if (field_d <= 4'h5) begin
                                         if (branch_taken)
-                                            pc_register <= integer_result;
+                                            pc_register <= jump_address;
                                     end
                                     retired_words <= retired_words + success_retire_words;
                                     state <= ST_FETCH_REQUEST;
                                 end
                             // JREL: unconditional relative jump, no link.
                             end else if (field_d == 4'h6) begin
-                                pc_register <= integer_result;
+                                pc_register <= jump_address;
                                 retired_words <= retired_words + success_retire_words;
                                 state <= ST_FETCH_REQUEST;
                             // JALREL: link the fall-through address into r14.
                             end else if (field_d == 4'h7) begin
-                                pc_register <= integer_result;
+                                pc_register <= jump_address;
                                 retired_words <= retired_words + success_retire_words;
                                 state <= ST_FETCH_REQUEST;
                             // JREG: canonical `B E 0 target`.
@@ -1237,7 +1240,10 @@ always @(posedge clk) begin
                                   fpu2_word0[1:0] == 2'b00 &&
                                   instruction_data[9:4] >= 6'h02 &&
                                   instruction_data[9:4] <= 6'h07) ?
-                                 ST_FPU2_AUX_READ : ST_FPU2_EXEC;
+                                 ST_FPU2_AUX_READ :
+                                 instruction[15:12] == 4'he && fpu2_word0[1:0] == 0 &&
+                                 instruction_data[9:4] == 0 && fpu2_pending == 0 && !async_store_valid ?
+                                 ST_FPU2_MEM_REQUEST : ST_FPU2_EXEC;
                     end
                 end
             end
@@ -1350,13 +1356,13 @@ always @(posedge clk) begin
             if (instruction_response_valid) begin
                 if (instruction_error) begin
                     fault_code <= FAULT_INSTRUCTION_MEMORY;
-                    fault_pc <= pc_register;
+                    fault_pc <= request_pc;
                     state <= ST_FAULT;
                 end else begin
                     instruction <= instruction_data;
                     instruction_gpr_b <= accepted_gpr_b;
-                    instruction_pc <= pc_register;
-                    pc_register <= pc_register + 1'b1;
+                    instruction_pc <= request_pc;
+                    pc_register <= request_pc + 1'b1;
                     state <= ST_EXECUTE;
                 end
             end else begin

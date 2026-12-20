@@ -12,15 +12,20 @@ the fixed cold-boot system selects CSEG7 while retaining the generic default.
 `CpuV3Sim::with_initial_code_segment` constructs the corresponding cold model.
 Independent IP reset remains available even when a board ties it inactive.
 
-The core retires in order, at most one instruction per cycle. A sequential
-queue hit on the retirement edge supplies the next Execute owner. The same
+The core retires in order, at most one instruction per cycle. A fetch
+queue or BTC hit on the retirement edge supplies the next Execute owner. The same
 accept path handles a normal fetch, a delayed response, single-cycle integer
-operations, untaken conditional branches, conditional moves, integer multiply
+operations, conditional branches, conditional moves, integer multiply
 commit, a successful LOAD response, and a waiting STORE entering the free
 slot. Ordinary FPU arithmetic can retire on the last write edge. Comparisons
 and special functions wait for completion and idle. AUX apply and the final
-successful FLD response can also accept the next word. A taken branch still
-redirects through the fetch path. An error in the older operation takes priority
+successful FLD response can also accept the next word. Relative branches and jumps
+form PC + signed offset in parallel with the condition check. A taken branch
+requests the resolved target on its retirement edge. JREG and JALR may use
+the raw register RAM output on that edge only if no pending write targets
+the source register. A collision defers fetch until the forwarded target is
+in PC. An invalid encoding or missing test cannot start a younger fetch.
+An error in the older operation takes priority
 over accepting a younger instruction. A fault fetching the next word uses the
 next PC and preserves the older operation's retirement.
 
@@ -32,7 +37,7 @@ updates neither retirement nor a partially computed FPU destination; the
 documented four-beat store exception still keeps memory writes acknowledged
 before a later beat faults.
 
-The fitted system has two ordinary payload slots and two request-provenance
+The fitted system has three ordinary payload slots and two request-provenance
 slots. The I-cache already holds a response and a lookup while backpressured;
 those slots and the frontend queue have separate capacity checks. A full queue
 can consume its old head and accept its replacement on the same edge. Request
@@ -53,8 +58,8 @@ Accepting a successor must not clear the old error flag. Data/error publish
 together and remain stable until consumption; the Rust model uses the same
 ownership rule. Independent portable/vendor-DPB fixtures assert fault delivery
 after a full frontend queue, including a cold-line continuation error following
-two successful target words. The old four-total-credit reservation masked this
-held-error case in the composed frontend; the shorter queue needs this repair.
+three successful words at the end of a warm line. The held error and its
+successor must arrive in order after all three queued words.
 
 Live queue and request slots store no addresses. Full expected-core-address
 matching, FIFO order and current ownership establish the next ordinary word.
@@ -86,10 +91,10 @@ The ordinary queue and BTC share one asynchronous-read, synchronous-write
 16-bit distributed RAM. Resource reservation follows the physical array depth:
 16 words (256 bits), including unused physical slots. BTC tags own low physical
 pairs through small pointers;
-one extra pair holds incomplete fills. The high four words hold the two logical
-ordinary slots using modulo-four head/tail pointers. Their low bits index the
-two metadata slots; a full FIFO's physical head and tail are two rows apart.
-Head and tail are two-bit registers within the same RAM allocation.
+one extra pair holds incomplete fills. The high four words hold three logical
+ordinary slots using modulo-four head/tail pointers. Both pointer bits select
+the corresponding source and error flags. A full FIFO leaves one free row
+so simultaneous dequeue and enqueue never access the same physical word.
 The first two live responses after a target miss write the spare pair,
 while later responses write their ordinary tail slot. This is the sole payload
 writer: CPU acceptance never copies an instruction word into BTC. Ordinary
@@ -128,7 +133,7 @@ are additional when neither the queue, BTC nor bypass can supply the word.
 |---|---|---|
 | GPR file | Explicit 16 x 16-bit distributed-RAM leaf with dual asynchronous reads and one synchronous write | One 21-bit valid/address/data publication slot feeds the synchronous RAM write and both independent source-forwarding selects |
 | Control state | 16-bit PC, CSEG, four 8-bit DSEG page mappings, one PFX12 prefix, one transient three-way comparison | One instruction decoded; no speculative state |
-| Integer ALU | One common operand pair for register/immediate add/sub/logic/compare; the add/subtract lane also forms effective addresses and relative targets; separate shift, CLZ and popcount paths | One non-multiply integer result; sequential PC increment remains independent for overlapped instruction acceptance |
+| Integer ALU | One common operand pair for register/immediate add/sub/logic/compare; the add/subtract lane also forms effective addresses; relative targets have a separate adder; separate shift, CLZ and popcount paths | One non-multiply integer result; sequential PC increment remains independent for overlapped instruction acceptance |
 | Integer multiplier | Unsigned 16-bit operands zero-extended into the shared signed 36 x 36 CPU/FPU pipe, with integer-owner tag `0x100` | The blocking core retains `Execute -> MultiplyWait -> MultiplyCommit`; the returned low 32 bits supply the selected 16-bit product window |
 | FPU front-end | Two-word instruction latch. Word 0 supplies `Fa`/`Fb` for arithmetic and `X`/`Fa` for AUX. Word 1 supplies `Fd`, subop, and mode, plus length for VECTOR | One `instr_complete` pulse per pair; FPU instructions are fetch barriers and never consume `PFX12` |
 | FPR file | Two 512 x 32 SDPB banks giving 2R1W, with broadcast writes and distinct initialized hidden tables; architectural `F0..F63` are addresses `0..63`, hidden tables occupy `64..511` (A: RCP and SINCOS; B: RSQRT even/odd) | One synchronous read per bank and one broadcast write per cycle; a same-cycle write/read returns the old word on both ports |
@@ -346,8 +351,8 @@ An error response may terminate the stream before all four beats are consumed.
 | Operation class | Execute-to-retire cycles | Active phases |
 |---|---:|---|
 | Pipelineable ALU, immediate, compare, major-2 shifts, non-control major-6 operations, non-halting `SIGNAL`, prefix, and store with an empty async buffer | 1 | `Execute`, optionally accepting the next queued instruction in the same cycle |
-| Taken branch, jump, device, `SIGNAL` type 0 (halt), and other single-cycle barriers | 1 | `Execute`, then restart through the fetch path |
-| Untaken conditional branch or conditional move with a valid test | 1 | `Execute`, with sequential fetch eligible |
+| Register jump with a pending target write, segment jump, device, `SIGNAL` type 0 (halt), and other single-cycle barriers | 1 | `Execute`, then restart through the fetch path |
+| Valid branch, relative jump, register jump without a target hazard, or valid conditional move | 1 | `Execute` can request the resolved target or fall-through word |
 | Integer `MUL0`/`MUL8`/`MUL16`/`MULI` | 3 | `Execute -> MultiplyWait -> MultiplyCommit` |
 | Integer `LOAD`, minimum | 2 | Execute issues the request if the port is free. A hit returns on the next edge. A busy port inserts a request phase, and older stores drain first. |
 | Integer `STORE` with an empty async buffer | 1 to retire | The buffered data request/response continues in the background; a later memory operation waits for it |
@@ -466,8 +471,10 @@ at the shared write port.
   completion is retained until the core can retire. A held core therefore
   neither resubmits a word nor loses a completed pair. The cycle model clocks
   the same independent unit during hold.
-- FLD/FST use the existing variable-latency core data port. Loads remain
-  blocking; stores drain after their early-release source snapshot is captured.
+- FLD/FST use the existing variable-latency core data port. When both the
+  async store and pending FST halves are empty on word 1 acceptance, FLD
+  enters the memory request phase immediately. Otherwise it waits for both
+  owners to drain. Loads remain blocking; stores drain after source capture.
 
 The early-release FST/FSTV snapshot uses a single-write, asynchronous-read
 16x32 distributed RAM, with four live rows and eight physical RAM16 cells.

@@ -66,7 +66,7 @@ always @(posedge clk) begin
     end
 end
 always @(negedge clk) begin
-    if (!reset && (dut.queue_count > 2 || dut.metadata_count > 2 || dut.queue_count + dut.metadata_count > 4)) $fatal(1,"frontend ownership overflow");
+    if (!reset && (dut.queue_count > 3 || dut.metadata_count > 2 || dut.queue_count + dut.metadata_count > 5)) $fatal(1,"frontend ownership overflow");
 end
 
 task consume;
@@ -133,8 +133,8 @@ initial begin
     #1;
     core_request_valid <= 0;
 
-    // Hold the core response path closed until all four reservations contain
-    // fetched words. No fifth downstream lookup may escape while full.
+    // Hold the core response path closed until all five reservations contain
+    // fetched words. No sixth downstream lookup may escape while full.
     flush <= 1;
     @(posedge clk);
     #1;
@@ -144,6 +144,8 @@ initial begin
     core_request_valid <= 1;
     core_response_ready <= 0;
     repeat (12) @(negedge clk);
+    if (dut.queue_count != 3 || dut.metadata_count != 2)
+        $fatal(1, "fetch queue did not fill all five reservations");
     repeat (3) begin
         if (memory_request_valid)
             $fatal(1, "fetch queue issued a lookup with all reservations full");

@@ -59,12 +59,12 @@ always @(posedge clk)begin
 end
 // Independent assertion: a valid unaccepted error must survive accepting
 // another lookup. This does not use the cycle model's response-error state.
-always @(posedge clk)if(!reset && !warm && fetch.queue_count==2 &&
+always @(posedge clk)if(!reset && !warm && fetch.queue_count==3 &&
  cache_response_valid && cache_error && !fetch_response_ready &&
  fetch_request_valid && cache_request_ready)begin
- if(fetch.metadata_count!=1)$fatal(1,"expected independent q2/meta1 exposure");
+ if(fetch.metadata_count!=1)$fatal(1,"expected independent q3/meta1 exposure");
  exposures=exposures+1;
- $display("INTEGRATED_EXPOSURE scenario=%0d q=2 metadata=1 held_error=1 successor=%h",scenario,fetch_address);
+ $display("INTEGRATED_EXPOSURE scenario=%0d q=3 metadata=1 held_error=1 successor=%h",scenario,fetch_address);
  #1;
  if(!cache_response_valid || !cache_error)$fatal(1,"INTEGRATED_HELD_ERROR_CLOBBERED scenario=%0d",scenario);
 end
@@ -90,17 +90,17 @@ initial begin
  for(scenario=scenario;scenario<2;scenario=scenario+1)begin
   @(negedge clk);reset=1;warm=1;warm_valid=0;core_request_valid=0;core_response_ready=0;fail_enabled=0;
   repeat(3)@(negedge clk);reset=0;
-  if(scenario==1)warm_line(32'h100e);
-  core_address=scenario==0?32'h400000:32'h100e;
+  if(scenario==1)warm_line(32'h100d);
+  core_address=scenario==0?32'h400000:32'h100d;
   fail_line=22'h1010;fail_enabled=scenario==1;
   old_exposures=exposures;
   warm=0;core_request_valid=1;
   while(exposures==old_exposures)@(negedge clk);
-  if(fetch.queue_count!=2)$fatal(1,"FIFO was not kept full until exposure");
+  if(fetch.queue_count!=3)$fatal(1,"FIFO was not kept full until exposure");
   core_response_ready=1;
-  for(seen=0;seen<4;seen=seen+1)begin
+  for(seen=0;seen<5;seen=seen+1)begin
    while(!core_response_valid)@(negedge clk);
-   expected_error=scenario==0 || seen==2;
+   expected_error=scenario==0 || seen==3;
    expected_data=expected_error?16'd0:pattern(core_address[21:0]);
    if(core_error!==expected_error || core_read_data!==expected_data)
     $fatal(1,"CORE_LOST_ORIGINAL_ERROR_OR_WORD scenario=%0d word=%0d address=%h error=%b data=%h",scenario,seen,core_address,core_error,core_read_data);
@@ -108,7 +108,7 @@ initial begin
   end
   core_request_valid=0;core_response_ready=0;
   passed=passed+1;
-  $display("INTEGRATED_HELD_ERROR_CASE scenario=%0d refill_error=%0d core_observed_four_ordered_words=1 PASS",scenario,scenario==1);
+  $display("INTEGRATED_HELD_ERROR_CASE scenario=%0d refill_error=%0d core_observed_five_ordered_words=1 PASS",scenario,scenario==1);
  end
 `ifdef HELD_ERROR_REFILL_ONLY
  if(passed!=1)$fatal(1,"integrated coverage incomplete");

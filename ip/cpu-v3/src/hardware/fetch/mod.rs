@@ -1,4 +1,4 @@
-//! 2-slot instruction payload queue with two requests and a two-word BTC.
+//! Three-slot instruction payload queue with two requests and a two-word BTC.
 
 use digital_design_circuit::{CircuitWires, Wire, Wires};
 use digital_design_hardware::{Hardware, Module, ModuleIo, SsramBits, TargetResourceRequest};
@@ -27,7 +27,7 @@ pub struct CpuV3InstructionFetchQueueOutput {
     pub memory_response_ready: Wire,
 }
 
-/// Keeps 2 payload slots and two request-provenance slots. Current bits invalidate
+/// Keeps three payload slots and two request-provenance slots. Current bits invalidate
 /// late responses across arbitrarily many redirects, without epoch wraparound.
 #[derive(Hardware)]
 #[hardware(namespace = "components/cpu/cpu_v3", target_leaf)]
@@ -35,7 +35,9 @@ pub struct CpuV3InstructionFetchQueue;
 
 /// Fixed resolved-target capacity: four entries of two instruction words.
 pub const CPU_V3_BTC_ENTRIES: usize = 4;
-const QUEUE_DEPTH: usize = 2;
+// One spare physical word separates the old head and new tail on a full pop/push.
+const QUEUE_WORDS: usize = 4;
+const QUEUE_DEPTH: usize = QUEUE_WORDS - 1;
 const REQUEST_SLOTS: usize = 2;
 const BTC_STORAGE: usize = CPU_V3_BTC_ENTRIES;
 
@@ -77,8 +79,8 @@ pub struct CpuV3InstructionFetchQueueState {
     stream_valid: bool,
     expected_core_address: u32,
     next_memory_address: u32,
-    queue_data: [u16; QUEUE_DEPTH],
-    queue_error: [bool; QUEUE_DEPTH],
+    queue_data: [u16; QUEUE_WORDS],
+    queue_error: [bool; QUEUE_WORDS],
     queue_head: u8,
     queue_tail: u8,
     queue_count: u8,
@@ -344,12 +346,12 @@ impl CpuV3InstructionFetchQueueState {
                 self.expected_core_address = next_word(self.expected_core_address, 1);
             }
             if sig.queue_pop {
-                self.queue_head = (self.queue_head + 1) & 1;
+                self.queue_head = (self.queue_head + 1) % QUEUE_WORDS as u8;
             }
             if sig.enqueue {
                 self.queue_data[self.queue_tail as usize] = input.memory_read_data as u16;
                 self.queue_error[self.queue_tail as usize] = input.memory_error;
-                self.queue_tail = (self.queue_tail + 1) & 1;
+                self.queue_tail = (self.queue_tail + 1) % QUEUE_WORDS as u8;
             }
             self.queue_count = self.queue_count + u8::from(sig.enqueue) - u8::from(sig.queue_pop);
             if sig.request_fire {
