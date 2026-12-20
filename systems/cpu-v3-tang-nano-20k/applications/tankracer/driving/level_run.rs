@@ -861,7 +861,7 @@ pub fn run(
             host_words(prefix_camera.as_array(), 24);
         } else if DRIVING_LIVE_INPUT {
             read(record, frame_asset, fix32::zero(), 60);
-            let buttons = live_controls.sample(record, serial);
+            let buttons = live_controls.sample(record, serial, frame);
             output.plan(live_controls.deadline());
             let pressed = live_controls.take_pressed();
             if play_input::restart(pressed) {

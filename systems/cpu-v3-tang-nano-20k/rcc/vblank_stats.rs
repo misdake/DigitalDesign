@@ -4,19 +4,17 @@ use crate::dsl_rt::*;
 // Interval, missed edges, visible, primed, work in tenths of a millisecond.
 static VBLANKS: Buf<u16, 5> = Buf::new([0, 0, 1, 0, 65535]);
 
-/// A frame at three VBlanks is exactly the 50 ms budget.
-const TARGET_VBLANKS: u16 = 3;
 /// The missed-frame readout saturates here.
 const MISSED_LIMIT: u16 = 100;
 
-pub fn record(vblanks: u16) {
+pub fn record(vblanks: u16, target: u16) {
     let mut state = VBLANKS.as_array();
     // The first present follows boot, not a previous frame; it is not a miss.
     let first = state[3u16] == 0;
     state[3u16] = 1;
     state[0u16] = if first { 0 } else { vblanks };
-    if !first && vblanks > TARGET_VBLANKS {
-        let missed = state[1u16] + (vblanks - TARGET_VBLANKS);
+    if !first && vblanks > target {
+        let missed = state[1u16] + (vblanks - target);
         state[1u16] = if missed > MISSED_LIMIT { MISSED_LIMIT } else { missed };
     }
 }

@@ -23,6 +23,10 @@ fn list_help_and_invalid_requests_work_without_a_cargo_or_python_process() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--page 0..6 (default 0)"));
     assert!(help.contains("--frames 0..65535 (default 0)"));
+    let race = run(&["build", "bench-tankracer-combined", "--help"]);
+    assert!(String::from_utf8(race.stdout)
+        .unwrap()
+        .contains("--preset 20fps|30fps"));
     let listed = run(&["list"]);
     assert!(listed.status.success());
     assert_eq!(
@@ -63,6 +67,23 @@ fn list_help_and_invalid_requests_work_without_a_cargo_or_python_process() {
         vec!["build", "game-bloxorz", "--scene", "full"],
         vec!["build", "bench-gpu", "--scene", "invalid"],
         vec!["build", "bench-tankracer-static", "--policy", "lod"],
+        vec!["build", "bench-tankracer-combined", "--preset", "60fps"],
+        vec![
+            "build",
+            "bench-tankracer-combined",
+            "--preset",
+            "20fps",
+            "--preset",
+            "30fps",
+        ],
+        vec![
+            "run",
+            "bench-tankracer-combined",
+            "--snapshot",
+            "missing",
+            "--preset",
+            "30fps",
+        ],
         vec!["build", "default"],
         vec!["build", "demo-showcase", "--page", "7"],
         vec!["build", "demo-showcase", "--frames", "65536"],

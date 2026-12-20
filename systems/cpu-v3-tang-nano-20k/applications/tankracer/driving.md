@@ -1523,11 +1523,11 @@ boost is active and eases back to the authored near settings after it ends.
 The asphalt spray uses warm-gray FILTH particles. The surface style for water
 continues to use the SPLASH2 texture.
 Build the world runtime with `--live-input 1 --scope world
---case 4 --steps 1` to read a digital controller and pace updates at 20 Hz.
-Every update advances exactly 50 integer milliseconds. The frame start records
-the current Display frame edge and the present may not stage before the second
-edge after it, so its swap collects the third vblank; work that runs longer
-stages late. Each update schedules its successor from its actual start.
+--case 4 --steps 1` to read a digital controller. The [build preset](tools/README.md)
+selects 50 ms per tick and three VBlanks at 20 fps, or repeating 33, 33, 34 ms
+ticks and two VBlanks at 30 fps. The latter computes pickup flight live and
+omits the fixed 50 ms trajectory table. Each update schedules its successor
+from its actual start.
 A missed display interval keeps the previous picture visible and slows race
 time in wall time. Host Replay supplies the original recording's intervals for
 comparison.

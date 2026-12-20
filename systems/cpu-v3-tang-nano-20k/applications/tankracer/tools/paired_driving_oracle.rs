@@ -473,7 +473,9 @@ fn main() {
     )
     .unwrap();
     let geometry = *authored.objects.components.actors.pickup_geometry();
-    fs::write(out.join("pickup-airborne.bin"), pickup_scene_assets::airborne(authored)).unwrap();
+    if std::env::var("TANKRACER_PRESET").as_deref() != Ok("30fps") {
+        fs::write(out.join("pickup-airborne.bin"), pickup_scene_assets::airborne(authored)).unwrap();
+    }
     let pickup_tuning =
         rcc_car_probe::pickup_tuning(authored, tankracer_game::object_query::TankId(0));
     let mut pickup_config = vec![

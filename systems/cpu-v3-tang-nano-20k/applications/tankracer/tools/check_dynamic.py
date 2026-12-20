@@ -26,6 +26,8 @@ from live_assets import blast_models, build as build_live
 from live_fragment_assets import encode_faces
 from live_sprite_assets import append_pickup_presets, bake_light_tiles, pack_light_tiles
 import pickup_light_assets
+import race_preset
+from driving_assets import projected_band_animation
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/england'
 
@@ -101,16 +103,38 @@ class NativeAssets(unittest.TestCase):
                 ordinary, _ = phase_layout(model, packed, 1, 2)
                 self.assertEqual(words(ordinary)[3], 2)
 
-    def test_pickup_preset_ages_cover_every_fixed_tick_until_release(self):
-        asset = pickup_light_assets
-        self.assertEqual(asset.TICK_MS, (50,))
-        selected = []
-        for life in range(asset.LIFE, 0, -asset.DECAY * asset.TICK_MS[0]):
-            # Mirror live_fx's nearest age in 128-unit buckets.
-            age = 0 if life >> 16 else (((-life & 65535) >> 7) + 37) // 75
-            selected.append(age)
-        self.assertEqual(selected, list(range(asset.FRAME_COUNT)))
-        self.assertEqual(asset.FRAME_COUNT, 7)
+    def test_pickup_preset_ages_cover_every_tick_and_birth_phase(self):
+        ticks = (50,) if race_preset.FPS == 20 else (33, 33, 34)
+        step = pickup_light_assets.LIFE_STEP // 128
+        for phase in range(len(ticks)):
+            life = pickup_light_assets.LIFE
+            selected = []
+            while life > 0:
+                age = 0 if life >> 16 else (((-life & 65535) >> 7) + step // 2) // step
+                selected.append(age)
+                life -= 192 * ticks[phase]
+                phase = (phase + 1) % len(ticks)
+            self.assertEqual(selected, list(range(pickup_light_assets.FRAME_COUNT)))
+            self.assertEqual(len(selected), 7 if len(ticks) == 1 else 11)
+
+    def test_projected_band_uses_one_grid_for_every_birth_phase(self):
+        ticks = (50,) if race_preset.FPS == 20 else (33, 33, 34)
+        sectors = 10 if len(ticks) == 1 else 14
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = projected_band_animation(Path(tmp), [4096] * 20480)
+            payload = (Path(tmp) / 'projected-band-points.bin').read_bytes()
+        self.assertEqual(len(payload), sectors * 128)
+        for phase in range(len(ticks)):
+            radius = 10
+            for index in range(sectors):
+                entry = directory[radius >> 10]
+                self.assertEqual(entry >> 10, index)
+                expected = struct.unpack_from('<h', payload, index * 128)[0]
+                self.assertEqual(expected, 10 + index * 45000 // race_preset.FPS)
+                self.assertEqual(expected & 1023, entry & 1023)
+                self.assertLessEqual(abs(radius - expected), race_preset.BAND_TOLERANCE)
+                radius += 45 * ticks[(phase + index) % len(ticks)]
+            self.assertGreaterEqual(radius, 20480)
 
     def test_pickup_presets_fit_one_atlas_range_without_uv_spill(self):
         with zipfile.ZipFile(ASSETS / 'live-sprites.zip') as package:

@@ -309,16 +309,7 @@ pub fn pickup_tick(
             sine: store.sine,
             angle: components.tables.angle,
         };
-        let mut airborne = store.airborne.as_array();
-        let cursor = airborne[selected];
-        let mut next = 0u16;
-        if cursor != 0 {
-            next = powerup::advance_airborne(
-                DRIVING_PICKUP_AIRBORNE, cursor, &flight, &pose, flags, &motion,
-            );
-            airborne[selected] = next;
-        }
-        let action = if next != 0 {
+        let action = if race_timing::advance(store, selected, &flight, &pose, flags, &motion) {
             fix32::zero()
         } else {
             powerup::phase(&flight, &pose, flags, &motion, &mut state.map)
@@ -339,11 +330,7 @@ pub fn pickup_tick(
             if status != fix32::zero() {
                 return status;
             }
-            if frame.dt == fix32::from_words(50, 0) {
-                airborne[selected] = powerup::start_airborne(
-                    DRIVING_PICKUP_AIRBORNE, selected, object, &flight, &pose, motion.separation,
-                );
-            }
+            race_timing::activate(store, selected, object, &flight, &pose, &motion);
         } else if action == fix32::from_words(2, 0) {
             let status = tick_pickup_fragments(scene, state, world, components, store, frame);
             if status != fix32::zero() {

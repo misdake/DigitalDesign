@@ -15,8 +15,9 @@ Set `$reference` to the reference Tank Racer checkout's `Cargo.toml`.
 
 ```powershell
 $app = 'systems/cpu-v3-tang-nano-20k/applications/tankracer'
-$snapshot = 'target/tankracer-live'
-cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-combined --live-input 1 --scope world --case 4 --steps 1 --reference $reference --static-visibility pvs --out $snapshot
+$preset = '30fps'
+$snapshot = "target/tankracer-$preset"
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-combined --live-input 1 --scope world --case 4 --steps 1 --reference $reference --static-visibility pvs --preset $preset --out $snapshot
 ```
 
 The catalog entry in [driving_application.rs](../driving_application.rs) runs
@@ -24,9 +25,16 @@ The catalog entry in [driving_application.rs](../driving_application.rs) runs
 from [runtime_assets.py](runtime_assets.py) and [driving_assets.py](driving_assets.py),
 then packs the map, visibility tables, and render resources with
 [static_assets.py](static_assets.py). Use the complete snapshot directory for
-play and diagnostics. The current game's 20 Hz timing is in the image.
+play and diagnostics.
 
-## Play and record with the 20 Hz image
+Choose `20fps` (default) or `30fps`. Each invocation builds one CB06 image.
+[The preset selector](race_preset.py) takes one timing module from
+[`presets/`](../presets/) and derives the display target and effect tables
+from the same clock. Both builds read the shared ENGLAND assets. The selected
+name is recorded in `tankracer-driving-assets/assets.json`. Use a fresh output
+directory for each build and keep recordings with the exact image they used.
+
+## Play and record with the selected image
 
 [Run20.ps1](Run20.ps1) takes `-Snapshot` and `-Tooling`. Tooling contains
 `cpu-v3-display-sim.exe`, plus `artifact/application_artifact.py` and

@@ -667,14 +667,11 @@ zero. Use the same replay step and View when choosing the rectangle.
 
 ## Fixed-tick effect preparation
 
-The board path advances game time by a fixed 50 ms per tick. The present does
-not stage before the second Display frame edge after the frame start, so its
-swap collects the third VBlank. Counting edges rather than milliseconds keeps
-the frame at three VBlanks while the millisecond counter drifts against the
-pixel clock. An overrun delays the next tick and keeps the 50 ms step. Each
-effect's authored
-update owns its lifetime and RNG calls. Host Replay carries the original
-elapsed time.
+The [build preset](../applications/tankracer/tools/README.md) fixes the live
+clock. The 20 fps build advances 50 ms every third VBlank. The 30 fps build
+advances 33, 33, 34 ms on successive pairs of VBlanks. Overruns delay the
+next update. Host Replay keeps recorded intervals. Each effect still owns
+its lifetime and RNG calls.
 
 | Effect | Resident data | Per-view work |
 | --- | --- | --- |
@@ -684,16 +681,21 @@ elapsed time.
 | A_EXP02 and smoke | The sprite shape and the baked tile variants can stay resident. | Select the cell, place and sort the live card, and use the clipping path at the near plane. |
 | Random blast rays and shield | Reuse local face templates, baked shield atlases and the tint lookup. | Retain live ray parameters, shield color, visibility and transparent order. |
 
-The expanding band starts at radius 10 and adds 45 units per game
-millisecond. The two authored limits are 15,360 and 20,480 units. Over
-the three possible birth phases, the larger limit admits 23 distinct
-radius pairs, including the initial pair. Its 26 pairs of signed local
-coordinates take 104 bytes per shape. Each shape occupies one 128-byte
-sector, for 2,944 bytes in the asset. A 40-word directory selects the
-sector by exact radius. The combined renderer applies the authored
-fixed-point view transform to the selected local shape.
-A radius outside the table uses the original projection. Face clipping
-and depth ordering run for the current view.
+The expanding band starts at radius 10 and grows by 45 units per game
+millisecond. Up to the larger authored limit of 20,480 units, the 20 fps
+grid uses 10 sectors (1,280 bytes) and the 30 fps grid uses 14 (1,792 bytes).
+Each sector contains 26 signed XY pairs. The 20-word directory stores one
+sector number and the low ten radius bits per 1,024-unit bucket.
+
+Visual samples use exact rational ages. A 30 fps birth can shift the physical
+age by at most 2/3 ms, or 30 radius units. All three phases stay in the same
+bucket. The 20 fps lookup requires an exact match. Other radii fall back to
+live projection. Clipping and depth ordering use the current view.
+
+Pickup lights decay by 192 units/ms. The renderer rounds the elapsed life
+to the nearest baked age, using 7 samples at 20 fps or 11 at 30 fps. Both
+use the existing sprite atlas. Pickup motion affects contact and remains
+separate from these visual samples.
 
 ## Frame storage and display cadence
 
@@ -715,18 +717,24 @@ The two color buffers follow display ownership. After recording the map
 prefix, the CPU can retire a completed GPU list and queue its color buffer
 while recording the rest of the next list. The frame pacer saves the VBlank
 targeted at queue time, including when recording finishes after a later edge.
-It queues the flip once the next
-VBlank can be at least two edges after the previous flip. If either condition
-is still pending, the CPU retires the previous list and queues the flip after
-sealing the next list. A late frame can use any subsequent edge, including
-the third edge. The CPU submits the sealed list after the display applies
-the flip and releases the old scanout reads. The game still advances in fixed
-50 ms steps.
+Both the early queue and the ordinary present path wait until one edge
+before the selected target. If the list is still busy, the CPU retires it
+after sealing the next list. The CPU submits the sealed list after the
+display applies the flip and releases the old scanout reads.
 
 ## Build and checks
 
 ```powershell
-python -B systems/cpu-v3-tang-nano-20k/applications/tankracer/tools/check_dynamic.py
+$previous = $env:TANKRACER_PRESET
+try {
+    foreach ($fps in '20fps', '30fps') {
+        $env:TANKRACER_PRESET = $fps
+        python -B systems/cpu-v3-tang-nano-20k/applications/tankracer/tools/check_dynamic.py
+        if ($LASTEXITCODE) { throw "Asset checks failed for $fps" }
+    }
+} finally {
+    $env:TANKRACER_PRESET = $previous
+}
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build bench-tankracer-static --dynamic scene --replay-frame 130 --out target/tankracer-lights
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- preview bench-tankracer-static --snapshot target/tankracer-lights --presents 2 --max-steps 50000000
 ```

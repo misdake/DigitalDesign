@@ -1250,12 +1250,14 @@ fn pickup_lights(models: &mut Models, sprites: &Sprites) {
     while index < 2 {
         let bank = words_at(banks, index * 816);
         if bank[0u16] != 0 {
-            // One 20 Hz update spends 9600 of the 65536 life units.
-            // Round to the nearest baked age on the fixed 50 ms grid.
+            // Nearest baked age, using the same 128-unit buckets as the producer.
             let life = attitude::get(bank, 6);
+            let step = crate::race_timing::PICKUP_BUCKETS;
             let age = if life.hi_bits() != 0 { 0 }
-                      else { (((0u16 - life.lo_bits()) >> 7) + 37) / 75 };
-            row[0u16] = LIVE_PICKUP_PRESET + age;
+                      else { (((0u16 - life.lo_bits()) >> 7) + (step >> 1)) / step };
+            // Recorded input can reach ages outside the live clock's last bucket.
+            let last = LIVE_PICKUP_PRESET_COUNT - 1;
+            row[0u16] = LIVE_PICKUP_PRESET + if age > last { last } else { age };
             let origin = if bank[4u16] != 0 { 22 } else { 16 };
             vec3::store_words(row, 10, live_pose::part_position(bank, origin));
             models.publish_light_model(row, &sprites.view);
@@ -1333,14 +1335,11 @@ fn project_prepared_band(points: Array<u16>, band: Array<u16>, ctx: &explosion_b
     let radius = fix32::load_words(band, 0);
     let inner = radius.lo_bits();
     if radius.hi_bits() == 0 && inner < 20480 {
-        let bucket = (inner >> 10) * 2;
+        let entry = DRIVING_PROJECTED_BAND_BUCKETS[inner >> 10];
         let key = inner & 1023;
-        // Mask off the five sector bits and keep the empty entry's top bit.
-        let mut entry = DRIVING_PROJECTED_BAND_BUCKETS[bucket];
-        if entry & 0x83ff != key {
-            entry = DRIVING_PROJECTED_BAND_BUCKETS[bucket + 1];
-        }
-        if entry & 0x83ff == key {
+        let expected = entry & 1023;
+        let tolerance = crate::race_timing::BAND_TOLERANCE;
+        if entry != 65535 && key + tolerance >= expected && expected + tolerance >= key {
             // A forward projection expands the local pairs in-place. It
             // consumes the next pair before its destination can overlap it.
             let local = words_at(points, 104);

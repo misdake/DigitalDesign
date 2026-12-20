@@ -4,12 +4,11 @@ import math
 import struct
 
 from mesh_source import PositionEncoding, Vertex
+import race_preset
 
 
 LIFE = 65536
-DECAY = 192
-# The live race advances one fixed 50 ms step per frame.
-TICK_MS = (50,)
+LIFE_STEP = race_preset.PICKUP_STEP
 MAX_FACES = 40
 FACES_PER_MESHLET = 20
 # Camera-space Q10 coordinates from an ordinary ENGLAND pickup witness.
@@ -27,17 +26,7 @@ SECTORS = (
 )
 
 
-def _samples():
-    life = LIFE
-    steps = []
-    while life > 0:
-        yield life, tuple(steps)
-        dt = TICK_MS[len(steps) % len(TICK_MS)]
-        steps.append(dt)
-        life -= DECAY * dt
-
-
-FRAME_COUNT = sum(1 for _ in _samples())
+FRAME_COUNT = (LIFE + LIFE_STEP - 1) // LIFE_STEP
 MESHLET_LIMIT = FRAME_COUNT * ((MAX_FACES + FACES_PER_MESHLET - 1) // FACES_PER_MESHLET)
 
 
@@ -87,16 +76,17 @@ def _tile_key(points, rgb, ring):
     return key
 
 
-def _quads(sine, growth, palette, steps):
-    radii = [1500 + sum((growth[0] * dt) >> 8 for dt in steps),
-             100 + sum((growth[1] * dt) >> 8 for dt in steps),
-             100 + sum((growth[2] * dt) >> 8 for dt in steps)]
-    outer, inner, flare = radii
-    age = len(steps)
-    previous_life = LIFE - DECAY * sum(steps[:-1])
+def _quads(sine, growth, palette, age):
+    def drift(rate):
+        # Preserve the original per-tick signed shift, with a rational timestep.
+        return age * (rate * 1000 // (256 * race_preset.FPS))
+
+    outer, inner, flare = (initial + drift(rate)
+                           for initial, rate in zip((1500, 100, 100), growth, strict=True))
+    previous_life = LIFE - LIFE_STEP * max(0, age - 1)
     for index, (a, b, da, db) in enumerate(SECTORS):
-        a = (a + sum((da * dt) >> 8 for dt in steps)) & 65535
-        b = (b + sum((db * dt) >> 8 for dt in steps)) & 65535
+        a = (a + drift(da)) & 65535
+        b = (b + drift(db)) & 65535
         start = _point(flare, a, sine)
         end = _point(flare, b, sine)
         far_a = _point(_far(a, end[0], False), a, sine)
@@ -132,9 +122,9 @@ def frames(catalog, scale, keys):
     growth = struct.unpack_from('<3i', tuning, 8)
     palette = tuple(struct.iter_unpack('<3H', tuning[20:80]))
     styles = {key: index for index, key in enumerate(keys)}
-    for _, steps in _samples():
+    for age in range(FRAME_COUNT):
         vertices = []
-        for points, key, omit_inner in _quads(sine, growth, palette, steps):
+        for points, key, omit_inner in _quads(sine, growth, palette, age):
             if not key:
                 continue
             for face, indices in enumerate(((0, 2, 3), (0, 1, 2))):

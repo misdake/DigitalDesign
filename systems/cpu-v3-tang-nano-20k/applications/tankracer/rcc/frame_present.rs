@@ -53,7 +53,7 @@ impl FramePresent {
         self.display.wait_vblank();
         // Publish the interval after recording the tail so both HUD rows
         // still refer to the same completed interval during early queuing.
-        crate::vblank_stats::record(target - self.last_flip);
+        crate::vblank_stats::record(target - self.last_flip, crate::race_timing::VBLANKS);
         self.last_flip = target;
     }
 
@@ -65,7 +65,7 @@ impl FramePresent {
         self.display.set_next_swap(color);
         self.display.wait_vblank();
         let now = self.display.frame_index();
-        crate::vblank_stats::record(now - self.last_flip);
+        crate::vblank_stats::record(now - self.last_flip, crate::race_timing::VBLANKS);
         self.last_flip = now;
     }
 }

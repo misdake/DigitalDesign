@@ -9,15 +9,9 @@ use device_abi::*;
 use dualshock2::*;
 use gamepad::*;
 
-/// Fixed 20 Hz frame step. Every frame advances exactly this much game time,
-/// even when the display misses a vblank.
-const FRAME_STEP_MS: u16 = 50;
-/// The present may not stage before this many Display frame edges after the
-/// frame start, so its swap collects the third edge instead of racing the
-/// second one. Work that runs longer is allowed to stage late; the display
-/// then slows the race. Counting edges, not milliseconds, keeps the frame at
-/// three VBlanks even though the millisecond counter and the pixel clock drift.
-const PRESENT_LEAD_VBLANKS: u16 = 2;
+// Stage one edge before the target swap. Missing it slows the game without
+// advancing more simulation time or drifting against the display clock.
+const PRESENT_LEAD_VBLANKS: u16 = crate::race_timing::VBLANKS - 1;
 
 fn horizontal(axis: u16, buttons: u16, left: u16, right: u16) -> u16 {
     let held = buttons & (left | right);
@@ -43,7 +37,7 @@ impl Controls {
         }
     }
 
-    pub fn sample(&mut self, frame: Array<u16>, serial: u16) -> u16 {
+    pub fn sample(&mut self, frame: Array<u16>, serial: u16, tick: u16) -> u16 {
         let edge = dev_recv(DISPLAY_DEVICE, DISPLAY_FRAME_INDEX);
         self.deadline = edge + PRESENT_LEAD_VBLANKS;
         let state = self.buttons.as_array();
@@ -67,7 +61,7 @@ impl Controls {
         if held & DS2_L3 != 0 {
             keys |= 256;
         }
-        attitude::put(frame, 0, fix32::from_words(FRAME_STEP_MS, 0));
+        attitude::put(frame, 0, fix32::from_words(crate::race_timing::step_ms(tick), 0));
         attitude::put(frame, 26, fix32::from_words(serial + 1, 0));
         attitude::put(frame, 29, fix32::from_words(keys, 2));
         held

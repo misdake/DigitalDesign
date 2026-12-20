@@ -1,6 +1,6 @@
 # Tank Racer renderer
 
-The [tool guide](tools/README.md) covers builds, portable 20 Hz playtest recording,
+The [tool guide](tools/README.md) covers builds, portable playtest recording,
 replay comparisons, and CPU/GPU timing.
 
 ## Play the ENGLAND race on the host
@@ -10,7 +10,7 @@ reference checkout and open the same window:
 
 ```powershell
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --snapshot PATH-TO-LIVE-SNAPSHOT
-cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --case 4 --steps 1 --reference PATH-TO-TankRacerCUP/Cargo.toml --static-visibility pvs
+cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- run bench-tankracer-combined --case 4 --steps 1 --reference PATH-TO-TankRacerCUP/Cargo.toml --static-visibility pvs --preset 30fps
 ```
 
 The window accepts the keyboard and Windows XInput slot 0. A held keyboard
@@ -35,13 +35,19 @@ XInput adds separate engagement and release thresholds for triggers and sticks.
 
 Pause and restart are available during the countdown, race and finish drive.
 Restart also works while paused. Escape or closing the window ends the host
-session. The game's fixed 50 ms
-updates target 20 Hz. The frame start records the current Display frame edge
-and the present may not stage before the second edge after it, so its swap
-collects the third 60 Hz VBlank; a slow frame plays late without accelerating
-subsequent game updates to catch up. Counting edges instead of milliseconds
-keeps the frame at three VBlanks although the millisecond counter and the
-pixel clock drift.
+session.
+
+Select the race clock when building a new image. An existing snapshot already
+contains its clock and baked effects. Omit build options when using `--snapshot`.
+
+| Build preset | Simulation step | Target display interval |
+| --- | --- | --- |
+| `20fps` (default) | 50 ms | 3 VBlanks |
+| `30fps` | 33, 33, 34 ms in sequence | 2 VBlanks |
+
+The sequence restarts with the race and stops while paused. The game stages
+a swap one edge before the target. Late frames slow the race without adding
+catch-up ticks.
 
 D-pad Up toggles the timing overlay, initially visible. The top row is work
 time in milliseconds to one decimal place. It measures one overlapped interval
@@ -51,7 +57,7 @@ and swap, including when the swap is queued before the CPU finishes recording.
 The lower row shows the presentation interval in milliseconds (one 1056 × 525
 scan at 33.3 MHz per VBlank) and the cumulative number of extra VBlanks,
 capped at 100. A blank time means no valid sample, timer saturation or a
-value outside the two-digit display range. The simulation step stays at 50 ms.
+value outside the two-digit display range. Missed edges use the selected target.
 
 The host window title shows the number of VBlanks since
 the preceding presentation. `--gpu-mode serial` selects synchronous GPU

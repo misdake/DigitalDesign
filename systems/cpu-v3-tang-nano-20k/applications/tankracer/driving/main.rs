@@ -37,6 +37,7 @@ const IMPACT_LINE_WORDS: u16 = 1600;
 const IMPACT_BATCHES_WORD: u16 = 4608;
 const IMPACT_GUARD_WORD: u16 = 5887;
 mod attitude;
+mod race_timing;
 mod vblank_stats;
 mod body;
 mod bounce;

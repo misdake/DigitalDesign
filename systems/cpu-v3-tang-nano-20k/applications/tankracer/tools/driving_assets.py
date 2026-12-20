@@ -11,6 +11,7 @@ import subprocess
 import sys
 from terrain_map_pack import pack_map
 import route_hint_pack
+import race_preset
 from reference_bridge import prepare
 from reference_player import append_player_probe
 from scene_boot_assets import build as build_scene_boot
@@ -107,33 +108,17 @@ def initial_band_source(source, sine):
 
 
 def projected_band_animation(out, sine):
-    # The original band starts at 10 and grows by 45 units per elapsed ms.
-    # The fixed 20 Hz clock advances 50 ms per frame, so births share one grid.
-    cadence = (50,)
-    ages = {0}
-    elapsed = 0
-    while True:
-        elapsed += cadence[0]
-        if 10 + 45 * elapsed >= 20480:
-            break
-        ages.add(elapsed)
-
-    empty = 65535
+    # 45 units/ms, sampled at exact frame ages regardless of birth phase.
     limit = 20480
-    if len(ages) > 32:
-        raise ValueError('projected band animation exceeds its five-bit sector index')
-    buckets = [empty] * (2 * (limit >> 10))
-    payload = bytearray(128 * len(ages))
-    for sector, elapsed in enumerate(sorted(ages)):
-        inner = 10 + 45 * elapsed
-        if inner >= limit:
-            raise ValueError('projected band radius exceeds the authored limit')
+    radii = range(10, limit, 45000 // race_preset.FPS)
+    empty = 65535
+    buckets = [empty] * (limit >> 10)
+    payload = bytearray(128 * len(radii))
+    for sector, inner in enumerate(radii):
         outer = inner - (inner >> 2)
-        slot = (inner >> 10) * 2
-        if buckets[slot] != empty:
-            slot += 1
-        if buckets[slot] != empty:
-            raise ValueError('projected band animation bucket exceeds two records')
+        slot = inner >> 10
+        if buckets[slot] != empty or sector >= 32:
+            raise ValueError('projected band does not fit the sector directory')
         # The bucket supplies the high radius bits. The entry stores the
         # remaining ten radius bits and the sector in the packed payload.
         buckets[slot] = (inner & 1023) | (sector << 10)
@@ -206,6 +191,10 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     modules = module_directory(out)
+    race_preset.write_module(modules)
+    if not race_preset.AIRBORNE_CACHE:
+        # Cargo can reuse the same build directory after a preset switch.
+        (out / 'pickup-airborne.bin').unlink(missing_ok=True)
     owner = Path(__file__).resolve().parent
     qualification_scope=os.environ.get('TANKRACER_DRIVING_SCOPE','full')
     race_source = os.environ.get('TANKRACER_RACE_SNAPSHOT')
@@ -858,7 +847,8 @@ pub fn scene_changed(object: u16) {}
         resource_specs += [(f'PREFIX_INITIAL_{i}',f'prefix-initial-{i}.bin',128) for i in prefix_cases]
     pickup_cases=[i for i,c in enumerate(data['cases']) if c['name'].startswith('pickup-')]
     resource_specs += [('PICKUP_BINDINGS','pickup-bindings.bin',128),('PLAYER_PICKUP_BINDINGS','player-pickup-bindings.bin',128)]
-    resource_specs.append(('PICKUP_AIRBORNE', 'pickup-airborne.bin', 128))
+    if race_preset.AIRBORNE_CACHE:
+        resource_specs.append(('PICKUP_AIRBORNE', 'pickup-airborne.bin', 128))
     resource_specs += [(f'PICKUP_{i}',f'pickup-{i}.bin',128) for i in pickup_cases]
     resource_specs += [(f'PICKUP_INITIAL_{i}',f'pickup-initial-{i}.bin',128) for i in pickup_cases]
     complete_cases=[i for i,c in enumerate(data['cases']) if c['name'].startswith('complete-')]
@@ -1126,12 +1116,12 @@ pub fn scene_changed(object: u16) {}
     if live_opponents:
         sources += [root / 'crates/game/src' / n for n in ('ai/driving.rs', 'ai/routes.rs',
                     'ai/combat.rs', 'ai/loading.rs', 'vehicle_runtime/opponents.rs', 'session.rs')]
-    sources.append(inverse)
+    sources.extend([inverse, owner / "race_preset.py", race_preset.SOURCE])
     sources += [Path(row['file']) for row in json.loads((catalog_reference / 'mesh-store-sources.json').read_text())['sources']]
     sources += [Path(row['file']) for row in json.loads((player_catalog_reference / 'mesh-store-sources.json').read_text())['sources']]
     sources += [root / 'crates/game/src' / n for n in ['vehicle_runtime/car_objects.rs', 'scene_collision.rs', 'deformable_hit.rs', 'deformation.rs', 'obstacle_collision.rs']]
     sources += [root / 'crates/game/src' / n for n in ['contact_pipeline.rs', 'sampling.rs', 'suspension.rs', 'pose.rs', 'body.rs', 'motion.rs', 'vehicle_model.rs', 'random.rs', 'ground_collision.rs', 'impact_particles.rs', 'effect_pool.rs', 'damage.rs']]
-    manifest = dict(resources=resources, resource_aliases=resource_aliases, sector_relocations=[], steps=steps,
+    manifest = dict(preset=race_preset.NAME, resources=resources, resource_aliases=resource_aliases, sector_relocations=[], steps=steps,
         terrain_map=terrain_map,
         initial_packing=dict(source_words=len(initial), stored_words=len(start_data),
                              row_words=start_words, unique_rows=len(start_images),

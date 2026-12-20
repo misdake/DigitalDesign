@@ -93,6 +93,9 @@ pub const APPLICATION: Definition = Definition {
             (context.watch)(&std::path::PathBuf::from(file));
         }
         context.inputs(&[
+            "applications/tankracer/tools/race_preset.py",
+            "applications/tankracer/presets/20fps/race_timing.rs",
+            "applications/tankracer/presets/30fps/race_timing.rs",
             "applications/tankracer/tools/spark_replay.py",
             "applications/tankracer/driving/recorded_race.rs",
             "applications/tankracer/tools/recorded_frame_pack.py",
@@ -251,6 +254,11 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     name: "bench-tankracer-combined",
     selection: Some("tankracer_combined"),
     options: &[
+        BuildOption::environment(
+            "preset",
+            "TANKRACER_PRESET",
+            OptionValues::Choices(&["20fps", "30fps"]),
+        ),
         BuildOption::environment("reference", "TANKRACER_REFERENCE", OptionValues::InputFile),
         BuildOption::environment(
             "live-input",
