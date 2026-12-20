@@ -101,6 +101,22 @@ impl Hud {
         }
     }
 
+    fn milliseconds(&mut self, y: u16, tenths: u16) {
+        if tenths == 65535 {
+            let mut x = 22u16;
+            while x < 26 {
+                self.grid.write_glyph(x, y, 255);
+                x += 1;
+            }
+            return;
+        }
+        let tens = if tenths >= 100 { tenths / 100 } else { 10 };
+        self.grid.write_glyph(22, y, (HUD_DIGITS + tens) as u8);
+        self.grid.write_glyph(23, y, (HUD_DIGITS + tenths / 10 % 10) as u8);
+        self.grid.write_glyph(24, y, (HUD_HEADING + 9) as u8);
+        self.grid.write_glyph(25, y, (HUD_DIGITS + tenths % 10) as u8);
+    }
+
     fn finish(&mut self, commands: &mut CommandBuffer, rank: u16, elapsed: fix32) {
         if self.signal != FINISH_SIGNAL {
             self.signal = FINISH_SIGNAL;
@@ -186,32 +202,16 @@ impl Hud {
                 write_banner(&mut self.grid, START_X, START_WIDTH, first);
             }
         }
-        // Optional frame-timing readout (D-pad Up): the last present interval
-        // in VBlanks on the first line, the running missed-frame count on the
-        // second. Both are off by default and toggle together.
+        // D-pad Up: work above paced presentation, missed edges on the right.
         let mut pass = commands.continue_list_pass();
         if crate::vblank_stats::enabled() {
-            let count = crate::vblank_stats::last();
-            let shown = if count > 99 { 99 } else { count };
-            self.grid.write_glyph(22, 2, (HUD_DIGITS + shown / 10) as u8);
-            self.grid.write_glyph(23, 2, (HUD_DIGITS + shown % 10) as u8);
+            self.milliseconds(2, crate::vblank_stats::work_tenths());
+            self.milliseconds(3, crate::vblank_stats::present_tenths());
             let missed = crate::vblank_stats::missed();
-            self.grid.write_glyph(22, 3, (HUD_DIGITS + missed / 100) as u8);
-            self.grid.write_glyph(23, 3, (HUD_DIGITS + missed / 10 % 10) as u8);
-            self.grid.write_glyph(24, 3, (HUD_DIGITS + missed % 10) as u8);
-            pass.draw_ui(self.grid.ptr(), CellRect::new(22, 2, 2, 1));
-            pass.draw_ui(self.grid.ptr(), CellRect::new(22, 3, 3, 1));
-        } else {
-            // 255 hides a cell, so turning the readout off leaves no black tile.
-            let mut row = 0u16;
-            while row < 2 {
-                let mut col = 0u16;
-                while col < 3 {
-                    self.grid.write_glyph(22 + col, 2 + row, 255);
-                    col += 1;
-                }
-                row += 1;
-            }
+            self.grid.write_glyph(27, 3, (HUD_DIGITS + missed / 100) as u8);
+            self.grid.write_glyph(28, 3, (HUD_DIGITS + missed / 10 % 10) as u8);
+            self.grid.write_glyph(29, 3, (HUD_DIGITS + missed % 10) as u8);
+            pass.draw_ui(self.grid.ptr(), CellRect::new(22, 2, 8, 2));
         }
         pass.draw_ui(self.grid.ptr(), CellRect::new(1, 0, 48, 1));
         if special_weapon {

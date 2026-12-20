@@ -6,6 +6,8 @@ mod boot_resources;
 mod driving;
 mod dynamic;
 mod frame_present;
+mod device_abi;
+mod time;
 mod gpu_api;
 mod gpu_board;
 mod gpu_window;
@@ -245,7 +247,16 @@ impl Renderer {
         dynamic::record_map_prefix(
             &mut cb, &mut self.world, &self.atlas, &self.props, &targets,
         );
-        let flip_queued = self.try_queue_completed();
+        // The previous GPU list runs in parallel with this CPU recording.
+        // Split the work timer only if we stage its swap before the CPU tail.
+        let flip_queued = self.active && self.present.can_queue() && self.gpu.try_wait_list();
+        let mut before_swap = 0u16;
+        let mut target = 0u16;
+        if flip_queued {
+            before_swap = time::time_microseconds();
+            target = self.present.queue(self.completed);
+            time::time_clear_microseconds();
+        }
         let mut tail = dynamic::record_units(
             cb, &mut self.world, &self.atlas, &mut self.models, &targets, &shadows,
         );
@@ -258,10 +269,14 @@ impl Renderer {
         }
         let list = tail.finish_list();
         if flip_queued {
-            self.finish_flip();
-        } else {
-            self.present_pending();
+            crate::vblank_stats::record_work(before_swap, time::time_microseconds());
+            self.present.finish(target);
+        } else if self.active {
+            self.gpu.wait_list();
+            crate::vblank_stats::record_work(time::time_microseconds(), 0);
+            self.present.present(self.completed);
         }
+        time::time_clear_microseconds();
         self.gpu.submit_list(list);
         self.active = true;
         self.odd = !self.odd;
@@ -481,27 +496,12 @@ impl Renderer {
         }
     }
 
-    // The alternate command slot is already owned by this frame. Reclaiming
-    // the previous list here leaves its color buffer ready for the next flip.
-    fn try_queue_completed(&mut self) -> bool {
-        if self.active && self.present.can_queue() && self.gpu.try_wait_list() {
-            self.present.queue(self.completed);
-            return true;
-        }
-        false
-    }
-
     fn present_pending(&mut self) {
         if self.active {
             self.gpu.wait_list();
             self.present.present(self.completed);
             self.active = false;
         }
-    }
-
-    fn finish_flip(&mut self) {
-        self.present.finish();
-        self.active = false;
     }
 
     pub fn checkpoint(&mut self) {

@@ -43,16 +43,18 @@ impl FramePresent {
         }
     }
 
-    pub fn queue(&mut self, color: ColorBufferPtr) {
+    pub fn queue(&mut self, color: ColorBufferPtr) -> u16 {
         self.wait_target();
         // The recording tail can outlast the swap and another frame edge.
-        let target = self.display.queue_swap_vblank(color);
-        crate::vblank_stats::record(target - self.last_flip);
-        self.last_flip = target;
+        self.display.queue_swap_vblank(color)
     }
 
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self, target: u16) {
         self.display.wait_vblank();
+        // Publish the interval after recording the tail so both HUD rows
+        // still refer to the same completed interval during early queuing.
+        crate::vblank_stats::record(target - self.last_flip);
+        self.last_flip = target;
     }
 
     pub fn present(&mut self, color: ColorBufferPtr) {

@@ -41,11 +41,19 @@ and the present may not stage before the second edge after it, so its swap
 collects the third 60 Hz VBlank; a slow frame plays late without accelerating
 subsequent game updates to catch up. Counting edges instead of milliseconds
 keeps the frame at three VBlanks although the millisecond counter and the
-pixel clock drift. D-pad Up toggles a frame-timing readout: the last present
-interval in VBlanks and, on the next line, the number of missed frames so far
-(each over-budget interval counts its extra VBlanks, saturated at 100). The
-window title shows the
-number of vblanks since
+pixel clock drift.
+
+D-pad Up toggles the timing overlay, initially visible. The top row is work
+time in milliseconds to one decimal place. It measures one overlapped interval
+from GPU submission through preparation of the next list and completion of
+the submitted list. It excludes the explicit wait for the display deadline
+and swap, including when the swap is queued before the CPU finishes recording.
+The lower row shows the presentation interval in milliseconds (one 1056 × 525
+scan at 33.3 MHz per VBlank) and the cumulative number of extra VBlanks,
+capped at 100. A blank time means no valid sample, timer saturation or a
+value outside the two-digit display range. The simulation step stays at 50 ms.
+
+The host window title shows the number of VBlanks since
 the preceding presentation. `--gpu-mode serial` selects synchronous GPU
 submission, and `--raster-threads N` sets the functional raster pool size in
 either mode. The default `parallel` mode lets the instruction CPU overlap
