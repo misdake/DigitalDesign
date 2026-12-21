@@ -234,6 +234,8 @@ fn explicit_enum_values_and_both_conversions_keep_the_one_word_abi() {
     execute(
         "enum-values",
         r#"
+// Generated conversions must still refer to the core Option type.
+#[repr(u16)]enum Option{Off,On}
 #[repr(u16)]#[derive(Copy,Clone,PartialEq)]enum Mode{First=1,Second,High=8,Last,Max=65535,Zero=0}
 const HIGH:u16=Mode::High as u16;
 fn choose(value:u16)->Mode{enum_from_u16::<Mode>(value)}

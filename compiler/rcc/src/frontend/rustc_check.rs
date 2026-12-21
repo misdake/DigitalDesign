@@ -255,10 +255,10 @@ fn projection(
                     let variants: Vec<_> = e.variants.iter().map(|v| &v.ident).collect();
                     let mapping: Item = syn::parse2(quote! {
                         unsafe impl crate::dsl_rt::RccU16Enum for #name {
-                            fn __rcc_from_u16(value:u16)->Option<Self> {
+                            fn __rcc_from_u16(value:u16)->::core::option::Option<Self> {
                                 match value {
-                                    #(v if v == #name::#variants as u16 => Some(#name::#variants),)*
-                                    _ => None,
+                                    #(v if v == #name::#variants as u16 => ::core::option::Option::Some(#name::#variants),)*
+                                    _ => ::core::option::Option::None,
                                 }
                             }
                         }
