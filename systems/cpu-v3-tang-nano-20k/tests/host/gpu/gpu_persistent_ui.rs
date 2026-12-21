@@ -1,7 +1,7 @@
-//! Executed scalar stores are observed independently of the canvas helpers.
+//! Executed scalar and FPU stores are observed independently of the canvas helpers.
 //! GPU/Display are controlled completion peers, not a pixel or timing model.
 use super::*;
-use cpu_v3::StepOutcome;
+use cpu_v3::{fpu_aux_fa, fpu_aux_x, fpu_mode, fpu_scalar_subop_field, FpuAuxSubop, StepOutcome};
 use std::collections::BTreeMap;
 
 const PAGE: usize = 0x7df800 / 2;
@@ -55,31 +55,42 @@ fn execute(globals: &str, body: &str, ranges: Vec<Vec<(u16, u16)>>) -> Trace {
         let pc = (usize::from(cpu.code_segment()) << 16) | usize::from(cpu.pc());
         let instruction = program.words[pc];
         let major = instruction >> 12;
-        // These fixtures deliberately use only scalar instructions. Do not
-        // silently omit a multiword FPU store from the independent journal.
-        assert!(!matches!(major, 0xc..=0xe));
-        if major == 9 {
-            let immediate = prefix.map_or_else(
-                || ((instruction as i16) << 12 >> 12) as u16,
-                |payload| (payload << 4) | (instruction & 15),
-            );
-            let logical =
-                cpu.registers()[usize::from((instruction >> 4) & 15)].wrapping_add(immediate);
+        let mut record = |logical: u16, value: u16| {
             let physical = (usize::from(cpu.data_segments()[usize::from(logical >> 14)]) << 14)
                 | usize::from(logical & 0x3fff);
             if (PAGE..PAGE + 1024).contains(&physical) {
                 let page = (physical - PAGE) / 512;
                 let word = (physical - PAGE) % 512;
-                let memory = cpu.physical_memory_mut();
+                let memory = cpu.physical_memory_slice();
                 assert_eq!(memory[meta + page * 4], 1, "write to non-recording UI page");
                 assert_eq!(memory[pipe], 1, "write after freeze");
                 assert_eq!(usize::from(memory[pipe + 1]), page + 1, "wrong recorder");
                 assert!(word < 400, "unused page tail was touched");
-                stores.push((
-                    page,
-                    word,
-                    cpu.registers()[usize::from((instruction >> 8) & 15)],
-                ));
+                stores.push((page, word, value));
+            }
+        };
+        if major == 9 {
+            // A short STORE uses an unsigned nibble. PFX supplies the high bits.
+            let immediate = (prefix.unwrap_or(0) << 4) | (instruction & 15);
+            let base = cpu.registers()[usize::from((instruction >> 4) & 15)];
+            record(
+                base.wrapping_add(immediate),
+                cpu.registers()[usize::from((instruction >> 8) & 15)],
+            );
+        } else if major == 0xe {
+            // FST and FSTV write low half first. Map each word independently
+            // so that a store crossing a segment boundary is still visible.
+            let next = (pc & !0xffff) | usize::from(cpu.pc().wrapping_add(1));
+            let aux = program.words[next];
+            if FpuAuxSubop::from_field(fpu_scalar_subop_field(aux)) == Some(FpuAuxSubop::Fst) {
+                let base = cpu.registers()[usize::from(fpu_aux_x(instruction))];
+                let first = usize::from(fpu_aux_fa(instruction));
+                for lane in 0..=fpu_mode(aux) {
+                    let address = base.wrapping_add(u16::from(lane) * 2);
+                    let value = cpu.fpu_registers()[first + usize::from(lane)];
+                    record(address, value as u16);
+                    record(address.wrapping_add(1), (value >> 16) as u16);
+                }
             }
         }
         prefix = if major == 15 {
