@@ -264,7 +264,11 @@ fn gpu_bind_plan_fields(
     if !scene_only {
         plan[GPU_BIND_PLAN_MODEL] = model.as_ptr().addr();
         // Entry is a draw field. It never changes the binding residency proof.
-        plan[GPU_BIND_PLAN_DRAW_FLAGS] = (world << 1) | (mode & GPU_DRAW_ENTRY_MASK);
+        plan[GPU_BIND_PLAN_DRAW_FLAGS] = if mode & GPU_BIND_TEMPLATE_MODE != 0 {
+            gpu_unlit_flags()
+        } else {
+            (world << 1) | (mode & GPU_DRAW_ENTRY_MASK)
+        };
     }
     let mut end = c[GPU_RECORD_PUSH_USED];
     let capacity = c[GPU_RECORD_PUSH_CAPACITY];

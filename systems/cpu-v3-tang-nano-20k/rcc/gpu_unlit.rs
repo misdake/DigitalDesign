@@ -262,7 +262,7 @@ fn gpu_unlit_draw(
         }
         let entries = gpu_unlit_array(bank, bank[BANK_DIRECTORY_OFFSET] + first * 2);
         let mode = if binding & BANK_VERTICAL == 0 {
-            2u16
+            gpu_unlit_flags()
         } else {
             6u16
         };
@@ -297,9 +297,9 @@ fn gpu_unlit_draw(
         changes |= 8;
     }
     let mode = if binding & BANK_VERTICAL != 0 {
-        3u16
+        6u16
     } else {
-        1u16
+        gpu_unlit_flags()
     };
     let base = GPU_UNLIT_BASE[slot];
     let world = base + id * 64;
@@ -310,7 +310,7 @@ fn gpu_unlit_draw(
         world,
         c[GPU_RECORD_PUSH_USED],
         0,
-        mode << 1,
+        mode,
     ]);
     let native = gpu_native_scratch();
     let code = gpu_unlit_array(native, GPU_SCRATCH_COMMAND);
@@ -340,13 +340,17 @@ fn gpu_unlit_draw(
         let mut at = words;
         let mut i: u16 = 0;
         let mut code = code;
+        let mut draw = mode;
         while i < total {
             let entry = unsafe { indices.read(i as i16) } * 2;
             code[at] = entries[entry];
             code[at + 1] = entries[entry + 1];
             code[at + 2] = 1;
             code[at + 3] = 0x4000;
-            code[at + 4] = mode << 1;
+            code[at + 4] = draw;
+            if GPU_RESIDENT[0u16] != 0 && draw == mode && i + 1 < total && gpu_mesh_nonempty(entries, entry) {
+                draw |= GPU_DRAW_REUSE;
+            }
             code[at + 5] = 0x3000;
             at += 6;
             i += 1;

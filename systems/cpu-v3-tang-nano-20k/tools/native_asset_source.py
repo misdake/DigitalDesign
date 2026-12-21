@@ -49,8 +49,9 @@ class Sources:
         self._asset(symbol, payload, 'UI_ATLAS_ALIGNMENT',
                     f'UiAtlasDesc=unsafe {{ UiAtlasDesc::from_asset({symbol}_BYTES) }}')
 
-    def bytes(self, symbol, payload):
-        self._asset(symbol, payload, 'GPU_ASSET_ALIGNMENT',
+    def bytes(self, symbol, payload, *, texture=False):
+        # Raw texture pages can contain several independent sampler views.
+        self._asset(symbol, payload, 'GPU_TEXTURE_ALIGNMENT' if texture else 'GPU_ASSET_ALIGNMENT',
                     f'AssetBytes={symbol}_BYTES')
 
     def geometry_program(self, symbol, payload):

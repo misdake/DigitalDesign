@@ -171,7 +171,7 @@ fn gpu_window_write_world_meshlet(
         binding[prefix + 1] = entry[1u16];
         binding[prefix + 2] = 1;
         binding[prefix + 3] = 0x4000;
-        binding[prefix + 4] = 2;
+        binding[prefix + 4] = gpu_unlit_flags();
         binding[prefix + 5] = 0x3000;
         return gpu_window_write_commands(sector, word, binding, count);
     }
@@ -199,7 +199,7 @@ fn gpu_window_write_world_meshlet(
         body.write(1, entry[1u16]);
         body.write(2, 1);
         body.write(3, 0x4000);
-        body.write(4, 2);
+        body.write(4, gpu_unlit_flags());
         body.write(5, 0x3000);
     }
     if saved != page {

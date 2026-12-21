@@ -203,6 +203,14 @@ pub const GPU_BIND_PLAN_PUSH_END: u16 = 4;
 pub const GPU_BIND_PLAN_CODE_WORDS: u16 = 5;
 // Native DRAW bits 8:3 select an optional 16-instruction vertex entry.
 const GPU_DRAW_ENTRY_MASK: u16 = 0x01f8;
+const GPU_DRAW_REUSE: u16 = 0x0200;
+const GPU_DRAW_UNLIT: u16 = 0x100 | (304 >> 1);
+// Zero on the boot image. The resident profile is installed synchronously.
+static GPU_RESIDENT: Buf<u16, 1> = Buf::new([0; 1]);
+#[inline]
+fn gpu_unlit_flags() -> u16 {
+    2 | GPU_RESIDENT[0u16]
+}
 pub const GPU_BIND_PLAN_DRAW_FLAGS: u16 = 6;
 // Command staging may overwrite View192..223 only after payload publication.
 pub const GPU_SCRATCH_COMMAND: u16 = 160;

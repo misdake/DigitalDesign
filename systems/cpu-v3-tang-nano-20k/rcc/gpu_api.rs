@@ -435,8 +435,32 @@ impl Gpu {
         if !gpu_config_init(config) {
             gpu_api_fail(GpuFault::Initialization, 0, 0);
         }
+        GPU_RESIDENT[0u16] = 0;
         Gpu { identity: 1 }
     }
+    /// Install the resident profile before creating any prepared draws.
+    ///
+    /// # Safety
+    /// Requires DRAW reuse hardware and the complete resident_program image.
+    /// Do not replace it while using this context. A mesh range must have
+    /// homogeneous vertex layout and billboard facing.
+    pub unsafe fn install_resident_program(&mut self, program: AssetBytes) {
+        gpu_api_checked(program.byte_len_lo == 4096, GpuCheck::GeometryProgram);
+        let mut commands = self.command_buffer();
+        unsafe { commands.upload_program(0, program); }
+        self.submit(commands);
+        // An ordinary CommandBuffer drop retires the configured slot. Return
+        // this bootstrap recording to the pool just like a completed list.
+        let completed = self.wait();
+        let slot = completed.slot;
+        resource_disarm(completed);
+        if !gpu_record_reset(slot) {
+            gpu_api_fail(GpuFault::RecorderReset, slot, 0);
+        }
+        GPU_EXECUTION.taken_slots &= 65535 ^ (1u16 << slot);
+        GPU_RESIDENT[0u16] = GPU_DRAW_UNLIT;
+    }
+
     pub fn command_buffer(&mut self) -> CommandBuffer {
         let slot = gpu_config_take_buffer();
         if slot == 65535 {
@@ -1022,6 +1046,7 @@ impl CommandBuffer {
     /// Requires writable GP hardware. Supply immutable, placed microcode for
     /// this address and preserve every entry used by subsequent draws.
     pub unsafe fn upload_program(&mut self, pc: u16, asset: AssetBytes) {
+        gpu_api_checked(GPU_RESIDENT[0u16] == 0, GpuCheck::GeometryProgram);
         let bytes = asset.byte_len_lo;
         let blocks = asset.sector_count;
         gpu_api_checked(
@@ -1390,7 +1415,97 @@ impl Drop for CommandBuffer {
         }
     }
 }
+/// CPU scratch copied into the owning CB on every draw.
+pub const PARTICLE_TEMPLATE_WORDS: u16 = 94;
+
+/// # Safety
+/// Supply PARTICLE_TEMPLATE_WORDS writable CPU words and a separate
+/// 52-halfword uniform for the resident quad program.
+pub unsafe fn init_particle_template(mut packet: Array<u16>, params: Array<u16>) {
+    gpu_bind_copy(packet, 0, params, 0, 52);
+    let mut index = 52u16;
+    while index < 80 {
+        packet[index] = 0;
+        index += 1;
+    }
+    packet[60u16] = 65535;
+    packet[62u16] = 3 | ((Shininess::S4 as u16) << 2);
+    packet[68u16] = 0xffe0;
+    let code: Buf<u16, 14> = Buf::new([
+        3, 0x4000, 0, 0, 1, 0x4000, 128 | 83, 0x6000,
+        0, 0, 1, 0x4000, 0x1b0, 0x3000,
+    ]);
+    gpu_bind_copy(packet, 80, code.as_array(), 0, 14);
+}
+
 impl Pass {
+    /// Submit 1..16 consecutive quads to resident entry 352.
+    ///
+    /// # Safety
+    /// Use an initialized template. The caller owns
+    /// sorting, texture compatibility, and 20 words per particle plus index
+    /// rows and a readable final lookahead record.
+    pub unsafe fn draw_particle_quads(
+        &mut self, template: &UnlitMaterial, packet: Array<u16>, payload: Array<u16>,
+        n: u16, ba: u16,
+    ) {
+        let slot = self.slot;
+        gpu_api_checked(GPU_RESIDENT[0u16] != 0 && n > 0 && n <= 16, GpuCheck::GeometryProgram);
+        gpu_api_begin_unlit_draws(slot);
+        if !gpu_bind_scene_current(slot) {
+            let native = gpu_native_scratch();
+            let plan: Buf<u16, 7> = Buf::new([0; 7]);
+            gpu_api_checked(
+                gpu_bind_plan_scene(slot, native, plan.as_array())
+                    && gpu_record_preflight(slot, plan[GPU_BIND_PLAN_CODE_WORDS], plan[GPU_BIND_PLAN_PUSH_END])
+                    && gpu_bind_emit(slot, native, plan.as_array()),
+                GpuCheck::Mesh,
+            );
+        }
+        let material = unsafe { template.words.as_ptr().as_u16_array() };
+        let reads = gpu_api_reserve_unlit_reads(slot, 0, 0, material[0u16], material[1u16], 1);
+        let mut c = gpu_record_data(slot);
+        let indices = ((2*n + 2) / 3) * 4;
+        let words = 20*n + if indices < 20 { 20 } else { indices };
+        let sectors = (words + 63) >> 6;
+        let base = gpu_record_push_offset(slot, 128, 64);
+        let end = base + 128 + sectors * 64;
+        gpu_api_checked(base != 65535 && gpu_record_preflight(slot, 14, end), GpuCheck::Mesh);
+        let mut uniform = packet;
+        uniform[45u16] = ba;
+        let filter = c[GPU_CB_STATE + GPU_STATE_FILTER];
+        uniform[52u16] = material[0u16];
+        uniform[53u16] = material[2u16] | ((filter & 255) << 5);
+        uniform[56u16] = c[GPU_CB_STATE + GPU_STATE_CONTROL] | 32 | (filter & 65280);
+        uniform[61u16] = ba;
+        uniform[64u16] = n | (n << 9);
+        uniform[65u16] = 20 | ((5*n) << 8);
+        let sector = c[GPU_RECORD_PUSH_BASE];
+        gpu_api_checked(gpu_window_write_words(sector, base, uniform, 80), GpuCheck::Mesh);
+        let mut at = 0u16;
+        while at < words {
+            let chunk = if words-at > 128 { 128 } else { words-at };
+            let src = unsafe { payload.as_ptr().add(at as i16).as_u16_array() };
+            gpu_api_checked(gpu_window_write_words(sector, base+128+at, src, chunk), GpuCheck::Mesh);
+            at += chunk;
+        }
+        let mesh = sector + (base >> 6) + 1;
+        let mut code = unsafe { packet.as_ptr().add(80).as_u16_array() };
+        code[8u16] = (mesh << 12) | ((sectors-1) << 1);
+        code[9u16] = 0x2000 | (mesh >> 4);
+        gpu_packet_dma(code, 2, c, base, 80, 2);
+        gpu_api_checked(gpu_record_append_reserved(slot, code, 14, code, 0, end), GpuCheck::Mesh);
+        c[GPU_RECORD_VALID] &= 65535 ^ (6 | GPU_BIND_TEMPLATE_VALID | GPU_BIND_RESPONSE_VALID);
+        c[GPU_RECORD_UI_CLEAN] = 0;
+        GPU_NATIVE_TEMPLATE_READY[0u16] = 0;
+        if reads != 0 {
+            let facts = GPU_DRAW_FACT_WORK.as_array();
+            let fact_plan = unsafe { GPU_DRAW_FACT_WORK.as_ptr().add(8).as_u16_array() };
+            gpu_record_resource_commit(slot, facts, reads, fact_plan);
+            gpu_record_note_draw_read(slot, facts, fact_plan, reads);
+        }
+    }
+
     /// Publish the camera and scene for a linked part when this pass has no draw.
     /// Call after setting camera and render state on the list's target.
     pub fn prepare_list_scene(&mut self) {
@@ -3035,6 +3150,7 @@ impl UnlitAssetRecorder {
     /// Follow the contracts of draw and linked_unlit_assets. Each row must
     /// be one valid meshlet, use the same initialized material, and have a
     /// different tint from the previous row after applying half_color.
+    /// The first meshlet must have vertices to establish World for reuse.
     pub unsafe fn draw_tint_run(
         &mut self,
         materials: Array<UnlitMaterial>,
@@ -3290,6 +3406,12 @@ fn gpu_api_draw_linked_tints(
         packed[target + 1] = unsafe { entry.read(1) };
         packed[target + 2] = rg;
         packed[target + 3] = ba;
+        #[cfg(gpu_debug)]
+        {
+            if row == 0 && count > 1 {
+                gpu_api_checked(gpu_mesh_nonempty(packed, target), GpuCheck::Mesh);
+            }
+        }
         row += 1;
     }
     let material = unsafe { materials[material_id].words.as_ptr().as_u16_array() };

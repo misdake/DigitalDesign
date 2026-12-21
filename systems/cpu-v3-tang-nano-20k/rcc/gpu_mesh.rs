@@ -320,7 +320,7 @@ fn gpu_mesh_draw_template(
     } else {
         let stream = MeshCommandStream {
             prefix,
-            draw: 2,
+            draw: gpu_unlit_flags(),
             push_end: end,
         };
         if !gpu_mesh_stream(slot, code, entries, total, &stream) {
@@ -446,6 +446,10 @@ fn gpu_mesh_linked_tint_words(
 ) {
     let mut next = 0u16;
     let mut row = 0u16;
+    let draw = gpu_unlit_flags();
+    // A linked run owns one nonempty preparation. World[30] is
+    // sampled by the command processor on every DRAW, even on reuse.
+    let next_draw = if GPU_RESIDENT[0u16] != 0 { draw | GPU_DRAW_REUSE } else { draw };
     if raster {
         code[0u16] = 3;
         code[1u16] = 0x4000;
@@ -460,7 +464,7 @@ fn gpu_mesh_linked_tint_words(
         code[9u16] = rows[1u16];
         code[10u16] = 1;
         code[11u16] = 0x4000;
-        code[12u16] = 2;
+        code[12u16] = draw;
         code[13u16] = 0x3000;
         next = 14;
         row = 1;
@@ -475,7 +479,7 @@ fn gpu_mesh_linked_tint_words(
         code[next + 3] = rows[first + 1];
         code[next + 4] = 1;
         code[next + 5] = 0x4000;
-        code[next + 6] = 2;
+        code[next + 6] = if row == 0 { draw } else { next_draw };
         code[next + 7] = 0x3000;
         row += 1;
         sector += 1;
@@ -633,7 +637,7 @@ fn gpu_mesh_draw_published_world(
     } else {
         let stream = MeshCommandStream {
             prefix,
-            draw: 2,
+            draw: gpu_unlit_flags(),
             push_end: c[GPU_RECORD_PUSH_USED],
         };
         if !gpu_mesh_stream(slot, code, entries, total, &stream) {
@@ -740,6 +744,15 @@ struct MeshCommandStream {
     push_end: u16,
 }
 
+// The DMA directory does not contain a vertex count. Inspect the first
+// header only until a nonempty DRAW has actually prepared U22. Culling
+// is later than World, so a bounds reject still makes the result usable.
+fn gpu_mesh_nonempty(entries: Array<u16>, at: u16) -> bool {
+    let sector = (entries[at] >> 12) | (entries[at + 1] << 4);
+    let header: Buf<u16, 1> = Buf::new([0]);
+    gpu_window_read_words(sector, 0, header.as_array(), 1) && header[0u16] & 127 != 0
+}
+
 fn gpu_mesh_stream(
     slot: u16,
     mut code: Array<u16>,
@@ -748,7 +761,7 @@ fn gpu_mesh_stream(
     stream: &MeshCommandStream,
 ) -> bool {
     let mut at = stream.prefix;
-    let draw = stream.draw;
+    let mut draw = stream.draw;
     let end = stream.push_end;
     if total == 1 {
         code[at] = entries[0u16];
@@ -759,6 +772,8 @@ fn gpu_mesh_stream(
         code[at + 5] = 0x3000;
         return gpu_record_append_reserved(slot, code, at + 6, code, 0, end);
     }
+    let mut pending = GPU_RESIDENT[0u16] != 0 && draw & 2 != 0
+        && (draw & GPU_DRAW_ENTRY_MASK == 0 || draw & GPU_DRAW_ENTRY_MASK == GPU_DRAW_UNLIT);
     let mut index: u16 = 0;
     while index < total {
         // Leave two words for the final DRAW after the last batch.
@@ -773,6 +788,10 @@ fn gpu_mesh_stream(
         at += 2;
         if index != 0 {
             code[at] = ((index - 1) & 1) | draw;
+            if pending && gpu_mesh_nonempty(entries, (index - 1) * 2) {
+                draw |= GPU_DRAW_REUSE;
+                pending = false;
+            }
             code[at + 1] = 0x3000;
             at += 2;
         }

@@ -173,7 +173,9 @@ between approved banks changes its pointers and descriptions, not its pixels.
 ## Writable geometry programs
 
 Use a board and cycle EMU built with `geometry-control-upload`. The high-level
-functional renderer does not run microcode. A program is an ordinary placed
+functional renderer recognizes the four complete resident images and models
+their results directly. Custom images and incomplete uploads need cycle
+execution. A program is an ordinary placed
 asset. Supply the final little-endian 64-bit instructions, packed for their
 destination PCs using the [GP encoding](../../../ip/gpu-v2/docs/commands.md#physical-encoding).
 The producer can emit `assets.geometry_program("FX", packed_bytes)`, or
@@ -206,6 +208,24 @@ for untextured geometry or `VertexEntry::billboard(pc, facing)` for a
 billboard basis. Explicit PC 0 is valid. World preparation still runs first.
 A prepared part records the entry, not the program bytes. The application
 owns program residency across replays and uploads again after reconfiguration.
+
+For the optional resident profile, install the complete 4096-byte image with
+`unsafe { gpu.install_resident_program(asset) }` immediately after initialization.
+This synchronously reclaims the bootstrap CB. Record all prepared draws after
+installation. The SDK selects the Unlit entry for its unlit templates and
+reuses World inside a homogeneous mesh or a linked tint run. The latter
+requires a nonempty first meshlet and unchanged pose and light response.
+For sorted quads, allocate `PARTICLE_TEMPLATE_WORDS` writable CPU words
+per layout. Call `init_particle_template` once with its 52-halfword uniform.
+`Pass::draw_particle_quads` copies each batch into the CB before returning,
+so the template can immediately serve the next batch. Keep the stock profile on
+hardware without these extensions. The Tank Racer combined build selects
+`--geometry stock` (default), `resident` (separate bounds) or `shared`
+(requires flow 5). The latter two bake the smoke atlas with Python and NumPy.
+Both require the reuse-capable board profile and include the compact Lit
+tail. Index data must supply at least one initialized row after the vertex
+stream. The two [resident dispatch tables](../../../ip/gpu-v2/docs/commands.md#vertex-entry-in-the-cb)
+share all application entry addresses.
 
 ## Static working buffers
 
