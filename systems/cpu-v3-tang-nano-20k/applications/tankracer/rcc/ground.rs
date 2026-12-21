@@ -209,6 +209,8 @@ impl World {
         mut receivers: Array<terrain::ContactHint>,
     ) -> bool {
         let saved = read_dseg_page(3);
+        // Each height query leaves DSEG3 bound to its receiver cell.
+        let mut bound_cell = 65534u16; // Force a bind for the first query.
         let mut i = 0u16;
         while i < count {
             let at = i * 6;
@@ -218,7 +220,10 @@ impl World {
             let sx = x * scale;
             let sz = z * scale;
             let cell = self.terrain.cell_scaled(sx, sz);
-            self.bind_cell(cell);
+            if cell != bound_cell {
+                self.bind_cell(cell);
+                bound_cell = cell;
+            }
             let mut plane = terrain::Plane {
                 status: 0,
                 height: fix32::zero(),
@@ -544,6 +549,9 @@ fn sample_points(
     let transformed = pair.as_array();
     let scale = fix32::from_words(8192, 0);
     let mut loads = fix32::zero();
+    // Contact queries keep their cell mapped; deformation::sample restores
+    // DSEG3 if it temporarily maps the deformable vertex page.
+    let mut bound_cell = 65534u16; // Force a bind for the first query.
     let mut i = 0u16;
     while i < 4 {
         let rear = i & 1;
@@ -558,7 +566,10 @@ fn sample_points(
         let sx = point.x * scale;
         let sz = point.z * scale;
         let cell = world.terrain.cell_scaled(sx, sz);
-        world.bind_cell(cell);
+        if cell != bound_cell {
+            world.bind_cell(cell);
+            bound_cell = cell;
+        }
         if reuse {
             world
                 .terrain

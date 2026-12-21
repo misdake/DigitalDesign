@@ -165,18 +165,45 @@ pub fn slots(kind: u16) -> u16 {
     }
     MINES_PER_PAGE
 }
-pub fn page(weapons: &Weapons, kind: u16, slot: u16) -> u16 {
-    // Keep each divisor constant so RCC can lower the quotient to MUL16.
+struct WeaponLocation {
+    page: u16,
+    offset: u16,
+}
+
+// Decode the page and in-page word offset with one constant division.
+// The directory stores pool slots, not byte or word addresses.
+fn location(weapons: &Weapons, kind: u16, slot: u16) -> WeaponLocation {
     if kind == 1 {
-        return weapons.projectile_page + slot / PROJECTILES_PER_PAGE;
+        let i = slot / PROJECTILES_PER_PAGE;
+        return WeaponLocation {
+            page: weapons.projectile_page + i,
+            offset: (slot - i * PROJECTILES_PER_PAGE) * PROJECTILE_WORDS,
+        };
     }
     if kind == 3 {
-        return weapons.explosion_page + slot / EXPLOSIONS_PER_PAGE;
+        let i = slot / EXPLOSIONS_PER_PAGE;
+        return WeaponLocation {
+            page: weapons.explosion_page + i,
+            offset: (slot - i * EXPLOSIONS_PER_PAGE) * EXPLOSION_WORDS,
+        };
     }
     if kind == 4 {
-        return weapons.ufo_page + slot / UFOS_PER_PAGE;
+        let i = slot / UFOS_PER_PAGE;
+        return WeaponLocation {
+            page: weapons.ufo_page + i,
+            offset: (slot - i * UFOS_PER_PAGE) * UFO_WORDS,
+        };
     }
-    weapons.mine_page + slot / MINES_PER_PAGE
+    let i = slot / MINES_PER_PAGE;
+    WeaponLocation {
+        page: weapons.mine_page + i,
+        offset: (slot - i * MINES_PER_PAGE) * MINE_WORDS,
+    }
+}
+
+pub fn page(weapons: &Weapons, kind: u16, slot: u16) -> u16 {
+    let row = location(weapons, kind, slot);
+    row.page
 }
 #[inline]
 pub fn component_kind(weapons: &Weapons, id: u16) -> u16 {
@@ -191,20 +218,21 @@ pub fn component_kind(weapons: &Weapons, id: u16) -> u16 {
 pub fn record(weapons: &Weapons, id: u16, segment: u16) -> Array<u16> {
     let kind = component_kind(weapons, id);
     let slot = weapons.directory[id * weapons.directory_stride + 1];
-    let mut base = 0xc000u16;
+    let base = if segment == 2 { 0x8000u16 } else { 0xc000u16 };
+    let row = location(weapons, kind, slot);
+    unsafe { Ptr::from_addr(base + row.offset).as_u16_array() }
+}
+
+// The dispatcher already has a validated kind and slot. The returned view
+// borrows the caller's DSEG window until they restore its previous page.
+pub fn select_record(weapons: &Weapons, kind: u16, slot: u16, segment: u16) -> Array<u16> {
+    let row = location(weapons, kind, slot);
     if segment == 2 {
-        base = 0x8000;
+        unsafe { write_dseg_page(2, row.page) };
+        return unsafe { Ptr::from_addr(0x8000 + row.offset).as_u16_array() };
     }
-    let offset = if kind == 1 {
-        (slot % PROJECTILES_PER_PAGE) * PROJECTILE_WORDS
-    } else if kind == 3 {
-        (slot % EXPLOSIONS_PER_PAGE) * EXPLOSION_WORDS
-    } else if kind == 4 {
-        (slot % UFOS_PER_PAGE) * UFO_WORDS
-    } else {
-        (slot % MINES_PER_PAGE) * MINE_WORDS
-    };
-    unsafe { Ptr::from_addr(base + offset).as_u16_array() }
+    unsafe { write_dseg_page(3, row.page) };
+    unsafe { Ptr::from_addr(0xc000 + row.offset).as_u16_array() }
 }
 // Avoid allocating and evicting full cache lines of a recycled record.
 // The caller keeps the weapon bank selected until the entire clear completes.

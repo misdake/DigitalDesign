@@ -3,7 +3,7 @@ use crate::dsl_rt::*;
 use crate::{
     attitude, collision, deform_contact, effect_pool, explosion, explosion_blasts, integer, ordered,
     particle_sprite,
-    player_world, prefix, projectile, quad_pool, random, scene_creation, scene_parent,
+    player_world, prefix, projectile, projectile_trail, quad_pool, random, scene_creation, scene_parent,
     smoker, trig_lookup, vehicle_pose,
 };
 mod boot_resources;
@@ -285,7 +285,7 @@ fn sprite_mesh(
     models: &mut Models, sprites: &Sprites, source: Array<u16>, position: Array<u16>, model: u16,
     style: u16,
 ) {
-    if model == LIVE_TILED_SPRITE && style & 3 == 0
+    if model == LIVE_TILED_SPRITE && (LIVE_RESIDENT || style & 3 == 0)
         && (source[0u16] == SMKE2 || source[0u16] == SMOKE2)
     {
         smoke_sprite(models, sprites, source, position, false);
@@ -460,6 +460,16 @@ fn sprite_geometry(
     }
 }
 
+// X/Y are retained from the visibility test. Keep the Q12 trig pair
+// packed until the sorted gather, so a particle fits the existing pose.
+fn particle_pose(sprites: &Sprites, source: Array<u16>, pose: Ptr, k: fix32) {
+    let data = unsafe { pose.as_u16_array() };
+    fix32::store_words(data, 0, k);
+    fix32::store_words(data, 2, fix32::load_words(source, 12));
+    fix32::store_words(data, 6, fix32::load_words(source, 14));
+    fix32::store_words(data, 10, sprite_rotation(sprites, source[20u16] >> 2));
+}
+
 fn smoke_sprite(
     models: &mut Models,
     sprites: &Sprites,
@@ -508,6 +518,22 @@ fn smoke_sprite(
         return;
     }
     let output = models.sprite_pose_ptr(pose);
+    if LIVE_RESIDENT {
+        let red = source[18u16] & 255;
+        let gray = if red > 128 { 128 } else { red };
+        let tile = (source[0u16] - SMKE2) * 128 + gray - 1;
+        if biased {
+            // Culling used the pulled center, while GP applies the depth
+            // compensation to the original camera-space coordinates.
+            let axes = unsafe { addr_of(&sprites.view.row0.x).as_u16_array() };
+            let data = unsafe { output.as_u16_array() };
+            fix32::store_words(data, 4, fdot(vec3::load_words(axes, 0), center) + sprites.view.row0.w);
+            fix32::store_words(data, 8, fdot(vec3::load_words(axes, 8), center) + sprites.view.row1.w);
+        }
+        particle_pose(sprites, source, output, wide_scale);
+        models.finish_smoke_quad(pose, tile, shifted, depth - shifted);
+        return;
+    }
     let row = unsafe { output.as_u16_array() };
     vec3::store_words(row, 9, draw_center);
 
@@ -1858,8 +1884,8 @@ fn publish_ufos(models: &mut Models, sprites: &Sprites, frame: &Frame) {
             && scene_creation::component_kind(weapons, id) == 4
         {
             let slot = weapons.directory[id * weapons.directory_stride + 1];
-            unsafe { write_dseg_page(3, scene_creation::page(weapons, 4, slot)) };
-            let source = words_at(scene_creation::record(weapons, id, 3), WEAPON_EFFECT_WORD + 34);
+            let mesh = scene_creation::select_record(weapons, 4, slot, 3);
+            let source = words_at(mesh, WEAPON_EFFECT_WORD + 34);
             ufo_sprite(models, sprites, source, words_at(source, 2));
         }
         index += 1;
@@ -1879,6 +1905,7 @@ fn offset_projectile_sprite(center: Array<u16>, local: Array<u16>, pose: Array<u
 
 fn projectile_trails(models: &mut Models, sprites: &Sprites, state: &projectile::State, table: &TrailRows) {
     let linked = table.ready();
+    let square = crate::LIVE_RACE_EFFECTS && projectile_trail::monochrome(state.core[4u16]);
     let mut first = models.trail_start();
     let mut index = 0u16;
     while index < 15 {
@@ -1888,7 +1915,7 @@ fn projectile_trails(models: &mut Models, sprites: &Sprites, state: &projectile:
             let color = source[18u16];
             let gray = color & 255;
             if linked && source[0u16] == GLOW && source[1u16] == 0 && gray != 0 && gray <= 64
-                && color >> 8 == gray && source[19u16] & 255 == gray
+                && (square || (color >> 8 == gray && source[19u16] & 255 == gray))
             {
                 // emit fixes the full UVs, flags and zero bias. All trails are
                 // square, with even initial sizes and growth of 2 * dt.
@@ -1896,10 +1923,19 @@ fn projectile_trails(models: &mut Models, sprites: &Sprites, state: &projectile:
                 let center = live_pose::sprite_position(words_at(source, 2));
                 let pose = models.trail_pose(table, (gray - 1) >> 5, center, &sprites.view);
                 if pose.addr() != 0 {
-                    let scale = fix32::load_words(source, 12) * fix!(0.5);
-                    card_axes(sprites, source[20u16], pose, scale, scale, true);
+                    if LIVE_RESIDENT {
+                        if square { fix32::store_words(source, 14, fix32::load_words(source, 12)); }
+                        particle_pose(sprites, source, pose, fix32::one());
+                    } else {
+                        let scale = fix32::load_words(source, 12) * fix!(0.5);
+                        card_axes(sprites, source[20u16], pose, scale, scale, true);
+                    }
                 }
             } else {
+                if square {
+                    fix32::store_words(source, 14, fix32::load_words(source, 12));
+                    particle_sprite::rgb(source, gray, gray, gray);
+                }
                 models.append_alpha_range(first);
                 sprite(models, sprites, source, words_at(source, 2));
                 first = models.trail_start();
@@ -1926,7 +1962,6 @@ fn weapons(models: &mut Models, sprites: &Sprites, frame: &Frame, trail_rows: &T
         let kind = scene_creation::component_kind(weapons, id);
         if kind == 1 || kind == 3 {
             let slot = weapons.directory[id * weapons.directory_stride + 1];
-            let page = scene_creation::page(weapons, kind, slot);
             if kind == 1 {
                 let mut bank = frame.world_page;
                 let mut at = id * 60;
@@ -1941,8 +1976,7 @@ fn weapons(models: &mut Models, sprites: &Sprites, frame: &Frame, trail_rows: &T
                     words[axis] = pose[2 + axis];
                     axis += 1;
                 }
-                unsafe { write_dseg_page(3, page) };
-                let mesh = scene_creation::record(weapons, id, 3);
+                let mesh = scene_creation::select_record(weapons, kind, slot, 3);
                 let state = projectile::view(words_at(mesh, WEAPON_EFFECT_WORD));
                 if state.core[8u16] & 1 == 0 {
                     let kind = state.core[4u16];
@@ -1976,10 +2010,8 @@ fn weapons(models: &mut Models, sprites: &Sprites, frame: &Frame, trail_rows: &T
                 }
                 projectile_trails(models, sprites, &state, trail_rows);
             } else {
-                unsafe { write_dseg_page(3, page) };
-                let state = explosion::view(words_at(
-                    scene_creation::record(weapons, id, 3), WEAPON_EFFECT_WORD,
-                ));
+                let mesh = scene_creation::select_record(weapons, kind, slot, 3);
+                let state = explosion::view(words_at(mesh, WEAPON_EFFECT_WORD));
                 if state.core[6u16] != 0 {
                     sprite(models, sprites, state.sprite, words_at(state.sprite, 2));
                 }

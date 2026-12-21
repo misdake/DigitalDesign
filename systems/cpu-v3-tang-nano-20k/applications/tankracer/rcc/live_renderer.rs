@@ -73,6 +73,37 @@ fn leave_render_heap(saved: u16) {
     map_stage::release_scratch(saved);
 }
 
+// Reject the entire opponent before testing its seven parts. Keep a generous
+// horizontal margin for the gun, track offsets and the decal. Never cull
+// lights or particles with their owner, and do not stop track integration.
+#[derive(Copy, Clone, PartialEq, Eq)]
+#[repr(u16)]
+enum VehicleDetail {
+    Hidden,
+    Distant,
+    Full,
+}
+
+fn vehicle_detail(car: &driving::Car, view: &Mat3x4) -> VehicleDetail {
+    if car.slot < 2 {
+        return VehicleDetail::Full;
+    }
+    let point = live_pose::part_position(car.attitude, 36);
+    let position = vec4::new(point.x(), point.y(), point.z(), fix32::one());
+    let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
+    let z = -fdot(vec4::load_words(axes, 16), position);
+    let margin = fix!(16) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    if z <= -margin || fdot(vec4::load_words(axes, 0), position).abs() >= z * fix!(0.8) + margin {
+        return VehicleDetail::Hidden;
+    }
+    // Match the particle cutoff. At 256 px focal length one source unit
+    // covers fewer than four pixels here. Keep the two silhouette parts.
+    if z >= fix!(65) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI) {
+        return VehicleDetail::Distant;
+    }
+    VehicleDetail::Full
+}
+
 fn drawable_cars(scene: &live_fx::Frame) -> u16 {
     let state = &scene.state[0u16];
     let saved = read_dseg_page(3);
@@ -122,7 +153,10 @@ impl Renderer {
         }
         let mut config = board_gpu_config();
         config.object_arena_bytes = arena_bytes;
-        let gpu = Gpu::init(config);
+        let mut gpu = Gpu::init(config);
+        if LIVE_RESIDENT {
+            unsafe { gpu.install_resident_program(LIVE_GEOMETRY); }
+        }
         let color_a = board_color_a();
         let color_b = board_color_b();
         let depth = board_depth();
@@ -222,7 +256,7 @@ impl Renderer {
         let track_parts: Buf<u16, 16> = Buf::new([65535; 16]);
         self.models.clear();
         self.models.select_recording_slot(second_slot);
-        self.publish_cars(scene, &pose_view, car_phases.as_array(), track_parts.as_array(), drawable_cars);
+        let shadow_cars = self.publish_cars(scene, &pose_view, car_phases.as_array(), track_parts.as_array(), drawable_cars);
         self.select_tracks(scene, car_phases.as_array(), track_parts.as_array());
         let flocks = live_scene::publish(
             &mut self.scene, &mut self.models, scene, &pose_view,
@@ -234,7 +268,7 @@ impl Renderer {
         self.models.sort_live_alpha(&pose_view);
         // Publication and sorting have finished with the shared scratch.
         // The owned slot can now receive its mesh and map work in one phase.
-        let shadows = self.shadows.prepare(scene, second_slot, drawable_cars);
+        let shadows = self.shadows.prepare(scene, second_slot, shadow_cars);
         let mesh_scratch = unsafe { map_stage::groups_scratch().as_u16_array() };
         self.update_car_meshes(scene, mesh_scratch, car_phases.as_array(), second_slot);
         let state = &scene.state[0u16];
@@ -305,7 +339,8 @@ impl Renderer {
     fn publish_cars(
         &mut self, scene: &live_fx::Frame, view: &Mat3x4,
         mut phases: Array<u16>, mut track_parts: Array<u16>, drawable_cars: u16,
-    ) {
+    ) -> u16 {
+        let mut shadows = 0u16;
         let state = &scene.state[0u16];
         let cars = state.cars;
         let sine = scene.player[0u16].sine;
@@ -318,6 +353,11 @@ impl Renderer {
             // continues for racers outside this view's visible set.
             self.advance_tracks(car);
             if drawable_cars & (1u16 << owner) != 0 {
+                let detail = vehicle_detail(car, view);
+                if detail == VehicleDetail::Hidden {
+                    owner += 1;
+                    continue;
+                }
                 let special = (car.ground.special.lo_bits() << 8) as i16;
                 let shade = if special > 256 { 0x8000 } else { 0 };
                 let shell = fix32::load_words(scene.prefixes[owner].spin, 16) != fix32::zero();
@@ -328,27 +368,30 @@ impl Renderer {
                 let parts = unsafe { LIVE_CAR_PARTS.as_ptr().add((car.slot * 7) as i16).as_u16_array() };
                 let body = unsafe { car.attitude.as_ptr().add(18).as_u16_array() };
                 let effects = car.effects.as_ptr();
-                let gun = unsafe { effects.add(24).as_u16_array() };
-                let right = unsafe { car.tracks.as_ptr().add(24).as_u16_array() };
-                let attachment0 = unsafe { effects.add(48).as_u16_array() };
-                let attachment1 = unsafe { effects.add(72).as_u16_array() };
                 self.models.publish_vehicle_part(body, parts[0u16] | styling, view);
                 self.models.publish_vehicle_part(car.effects, parts[1u16] | styling, view);
-                self.models.publish_vehicle_part(gun, parts[2u16] | styling, view);
-                track_parts[owner * 2] = self.models.publish_vehicle_part(car.tracks, parts[3u16] | styling, view);
-                track_parts[owner * 2 + 1] = self.models.publish_vehicle_part(right, parts[4u16] | styling, view);
-                self.models.publish_vehicle_part(attachment0, parts[5u16] | styling, view);
-                self.models.publish_vehicle_part(attachment1, parts[6u16] | styling, view);
-                if LIVE_PLAYER_AERIAL != 65535 && car.slot == 0 {
-                    self.publish_player_aerial(car, LIVE_PLAYER_AERIAL | styling, sine, view);
-                }
-                // Keep shared player-slot writes ordered through the finish handoff.
-                // Other racers need these mesh patches only when a part was submitted.
-                if car.slot < 2 || first != self.models.part_count() {
-                    let travel = car.slot * 4;
-                    let left = (self.track_travel[travel + 1] >> 1) % 40;
-                    let right = (self.track_travel[travel + 3] >> 1) % 40;
-                    phases[owner] = left | (right << 6);
+                if detail == VehicleDetail::Full || shell {
+                    let gun = unsafe { effects.add(24).as_u16_array() };
+                    let right = unsafe { car.tracks.as_ptr().add(24).as_u16_array() };
+                    let attachment0 = unsafe { effects.add(48).as_u16_array() };
+                    let attachment1 = unsafe { effects.add(72).as_u16_array() };
+                    self.models.publish_vehicle_part(gun, parts[2u16] | styling, view);
+                    track_parts[owner * 2] = self.models.publish_vehicle_part(car.tracks, parts[3u16] | styling, view);
+                    track_parts[owner * 2 + 1] = self.models.publish_vehicle_part(right, parts[4u16] | styling, view);
+                    self.models.publish_vehicle_part(attachment0, parts[5u16] | styling, view);
+                    self.models.publish_vehicle_part(attachment1, parts[6u16] | styling, view);
+                    if LIVE_PLAYER_AERIAL != 65535 && car.slot == 0 {
+                        self.publish_player_aerial(car, LIVE_PLAYER_AERIAL | styling, sine, view);
+                    }
+                    // Keep shared player-slot writes ordered through the finish handoff.
+                    // Other racers need these mesh patches only when a part was submitted.
+                    if car.slot < 2 || first != self.models.part_count() {
+                        shadows |= 1u16 << owner;
+                        let travel = car.slot * 4;
+                        let left = (self.track_travel[travel + 1] >> 1) % 40;
+                        let right = (self.track_travel[travel + 3] >> 1) % 40;
+                        phases[owner] = left | (right << 6);
+                    }
                 }
                 if shell {
                     self.models.add_vehicle_shell(first, live_pose::part_position(body, 18), view);
@@ -357,6 +400,7 @@ impl Renderer {
             owner += 1;
         }
         unsafe { write_dseg_page(3, saved) };
+        shadows
     }
 
     fn select_tracks(&mut self, scene: &live_fx::Frame, phases: Array<u16>, parts: Array<u16>) {

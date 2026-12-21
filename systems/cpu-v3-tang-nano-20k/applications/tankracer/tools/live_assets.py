@@ -1,5 +1,8 @@
 """Link native ENGLAND models and private vehicle position records."""
 import hashlib
+import os
+import sys
+from pathlib import Path
 import json
 import struct
 import zipfile
@@ -179,6 +182,18 @@ def blast_models(sine_path, meshlets, relocations, models, draws, texture):
 
 def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices=None,
           fragment_catalog=None, track_travel=None, scale=0.125):
+    profile = os.getenv('TANKRACER_GEOMETRY', 'stock')
+    resident = profile in ('resident', 'shared')
+    smoke_pages = 1 if resident else live_sprite_assets.SMOKE_PAGES
+    if resident:
+        assembler = Path(__file__).resolve().parents[5] / 'ip/gpu-v2/src/frontend/vliw/vertex'
+        sys.path.insert(0, str(assembler))
+        import resident_program
+        assets.bytes('LIVE_PARTICLE_TABLES', live_sprite_assets.particle_tables())
+        assets.geometry_program('LIVE_GEOMETRY', resident_program.image(shared=profile == 'shared', tail=True))
+        assets.sources.update(assembler / name for name in (
+            'resident_program.py', 'world_program.py', 'bounds_program.py', 'control64.py',
+            'control_rom.v', 't32_program.py'))
     archive = directory / 'dynamic-scene.zip'
     sprites_path = directory / 'live-sprites.zip'
     sprites = live_sprite_assets.manifest(sprites_path)
@@ -322,7 +337,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             first, count, *_ = original[model]
             directory_size += sum(draw[1] for draw in all_draws[first:first + count])
         directory_size += len(track_slots) - 2
-        directory_size += spark_assets.MESHLET_COUNT + live_sprite_assets.SMOKE_PAGE_PAIRS
+        directory_size += spark_assets.MESHLET_COUNT + (0 if resident else live_sprite_assets.SMOKE_PAGE_PAIRS)
         if pickup_presets:
             directory_size += pickup_light_assets.MESHLET_LIMIT + 65
         if fragment_catalog is not None:
@@ -487,13 +502,14 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             shatter_rows, shatter_models, compact_textures, model_rows, pending, meshlets, relocations)
         meshlet_count, quad_count, abilities, effect_code = live_sprite_assets.append(
             assets, sprites_path, sprites, meshlets, relocations, len(relocations),
-            model_rows, pending, symbols, pickup_presets)
+            model_rows, pending, symbols, pickup_presets, resident)
         sparks = spark_assets.append(meshlets, relocations, model_rows, pending, scale)
         meshlet_count += spark_assets.MESHLET_COUNT
         if pickup_presets:
             symbols.append('LIVE_BLAST_QUAD_ATLAS')
         smoke_meshlet_first = meshlet_count
-        meshlet_count = live_sprite_assets.append_smoke_templates(meshlets, relocations, smoke_meshlet_first)
+        if not resident:
+            meshlet_count = live_sprite_assets.append_smoke_templates(meshlets, relocations, smoke_meshlet_first)
         abilities['band_preset'] = 65535
         if pickup_presets:
             abilities['band_preset'] = blast_models(
@@ -515,6 +531,10 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         if smoke_row[3:] != (0, 0, 1, 448, 16384) or smoke_row[:2] != (smoke_row[2],) * 2:
             raise ValueError('the tiled sprite must have one alpha-only draw')
         abilities['tiled_sprite_draw_word'] = smoke_row[2]
+        # The first meshlet in a tint run must establish a prepared World.
+        # Mutable pose updates change vertex data, never these header counts.
+        if resident and any(not (meshlets[offset] & 127) for _, offset in relocations):
+            raise ValueError('a linked World cannot start with an empty meshlet')
         slot_rows, slot_bytes = split_mutable_meshlets(meshlets, relocations, mutable_meshlets)
         slot_ranges = []
         for index, _, _ in slot_rows:
@@ -585,7 +605,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             f'pub const LIVE_MESH_WRITE_COUNT:u16={write_count};\n'
             f'pub const LIVE_SMOKE_MESHLET_FIRST:u16={smoke_meshlet_first};\n'
             f'pub const LIVE_SMOKE_MATERIAL_FIRST:u16={len(symbols) + 1};\n'
-            f'pub const LIVE_MATERIALS:u16={len(symbols) + 1 + live_sprite_assets.SMOKE_PAGES};\n'
+            f'pub const LIVE_MATERIALS:u16={len(symbols) + 1 + smoke_pages};\n'
             f'pub const LIVE_BLAST_MATERIAL:u16={sprites["blast"]["material"]};\n'
             f'pub const LIVE_UFO_MATERIAL:u16={ufo_material};\n'
             f'pub const LIVE_QUAD_COUNT:u16={quad_count};\n'
@@ -609,11 +629,16 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             'pub const DYN_FRAME_INDEX:AssetBytes=MAP_GROUP_DATA;\n'
             'pub static DYN_FRAME_BLOCKS:Buf<AssetBytes,1>=Buf::new([MAP_CAMERA_DATA]);\n'
             'pub fn dynamic_materials()->Array<UnlitMaterial> { halt(0x7c02); }\n')
+    code += f'pub const LIVE_RESIDENT:bool={str(resident).lower()};\n'
+    table = 'LIVE_PARTICLE_TABLES.first_sector' if resident else '0'
+    code += 'pub fn live_particle_tables()->u16{' + table + '}\n'
+    if not resident:
+        code += 'pub const LIVE_GEOMETRY:AssetBytes=MAP_GROUP_DATA;\n'
     code += 'pub fn init_live_materials(mut output:Array<UnlitMaterial>) {\n'
     code += '    output[0u16] = UnlitMaterial::colored();\n'
     for index, symbol in enumerate(symbols, 1):
         code += f'    output[{index}u16] = UnlitMaterial::textured({symbol},TextureAddressMode::ClampToEdge);\n'
-    for page in range(live_sprite_assets.SMOKE_PAGES):
+    for page in range(smoke_pages):
         code += f'    let memory = unsafe {{ GpuMemory::from_sectors(LIVE_SPRITE_TILES.first_sector + {page * 1024}, 1024) }};\n'
         code += '    let desc = TextureDesc { memory, size_log2:8, full_mip:false, format:TextureFormat::Rgba4444 };\n'
         code += f'    output[{len(symbols) + 1 + page}u16] = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);\n'

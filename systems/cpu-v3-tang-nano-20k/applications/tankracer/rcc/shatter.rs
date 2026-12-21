@@ -1,6 +1,6 @@
 //! Debris activation and motion on persistent integer rows.
 use crate::dsl_rt::*;
-use crate::{attitude, collision, integer, random, trig_lookup};
+use crate::{attitude, collision, integer, random, track_effects, trig_lookup};
 
 pub struct State {
     // flags, retired(u16), ground, gravity, friction, direction, offset XYZ.
@@ -310,7 +310,11 @@ pub fn tick(state: &State, frame: &Frame, seed: Array<u16>) -> fix32 {
     if frame.limit == n(0) {
         return n(-1);
     }
-    let friction = integer::trunc_shift(fmul_lo32(g(state.header, 4), frame.dt), 8);
+    // All pieces share one step. Multiply the integer lanes first, then
+    // truncate the wrapped products toward zero exactly as the scalar path.
+    let scale = fix32::from_words(256, 0);
+    let friction = track_effects::trunc_scale(fmul_lo32(g(state.header, 4), frame.dt), scale);
+    let gravity = track_effects::trunc_scale(fmul_lo32(g(state.header, 3), frame.dt), scale);
     let mut index = 0u16;
     while index < state.count {
         if exhausted(index, frame.limit) {
@@ -324,11 +328,7 @@ pub fn tick(state: &State, frame: &Frame, seed: Array<u16>) -> fix32 {
             continue;
         }
         if flags & 1 != 0 {
-            p(
-                piece,
-                4,
-                g(piece, 4) - integer::trunc_shift(fmul_lo32(g(state.header, 3), frame.dt), 8),
-            );
+            p(piece, 4, g(piece, 4) - gravity);
         } else if flags & 4 == 0 {
             approach(piece, 3, friction);
             approach(piece, 5, friction);
@@ -338,15 +338,8 @@ pub fn tick(state: &State, frame: &Frame, seed: Array<u16>) -> fix32 {
                 i += 1;
             }
         }
-        let mut i = 0u16;
-        while i < 3 {
-            p(
-                piece,
-                i,
-                g(piece, i) + integer::trunc_shift(fmul_lo32(g(piece, 3 + i), frame.dt), 8),
-            );
-            i += 1;
-        }
+        let delta = integer::displacement(vec3::load_words(piece, 6), frame.dt);
+        vec3::store_words(piece, 0, vec3::load_words(piece, 0) + delta);
         let mut radius = fmul_lo32(fix32::from_words(info[2u16], 0), n(8));
         if g(state.header, 0).lo_bits() & 128 != 0 {
             p(
@@ -359,23 +352,16 @@ pub fn tick(state: &State, frame: &Frame, seed: Array<u16>) -> fix32 {
             }
             radius = state.sprite_radius;
         } else {
-            i = 0;
-            while i < 3 {
-                attitude::rotate(
-                    piece,
-                    6,
-                    i,
-                    integer::trunc_shift(fmul_lo32(g(piece, 15 + i), frame.dt), 8),
-                    frame.sine,
-                );
-                i += 1;
-            }
+            let spin_step = integer::displacement(vec3::load_words(piece, 30), frame.dt);
+            attitude::rotate(piece, 6, 0, spin_step.x(), frame.sine);
+            attitude::rotate(piece, 6, 1, spin_step.y(), frame.sine);
+            attitude::rotate(piece, 6, 2, spin_step.z(), frame.sine);
         }
         if flags & 1 != 0 {
             let floor = radius + g(state.header, 2);
             if g(piece, 1) < floor {
                 if flags & 8 != 0 {
-                    i = 0;
+                    let mut i = 0u16;
                     while i < 3 {
                         p(piece, 3 + i, n(0));
                         i += 1;

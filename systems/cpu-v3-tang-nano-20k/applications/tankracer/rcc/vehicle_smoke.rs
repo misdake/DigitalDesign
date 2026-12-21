@@ -155,9 +155,6 @@ pub fn step(
     let life_step = dt.lo_bits() << 1;
     let size_step = fmul_lo32(dt, fix32::from_words(15, 0)).lo_bits();
     let spin_step = fmul_lo32(dt, fix32::from_words(40, 0)).lo_bits();
-    let drag = fix32::from_words(940, 0);
-    let shift10 = fix32::from_words(64, 0);
-    let shift8 = fix32::from_words(256, 0);
     let mut cache = input.live;
     let persistent = cache.as_ptr().addr() != 0;
     let mut live = MASK_UNKNOWN;
@@ -186,19 +183,7 @@ pub fn step(
         if !crate::DRAW_DAMAGE_SMOKE && row[20u16] == 0 {
             continue;
         }
-        let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), drag), shift10);
-        let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), drag), shift10);
-        let vy = fix32::load_words(row, 8) + fix32::from_words(20, 0);
-        vec3::store_words(row, 6, vec3::new(vx, vy, vz));
-        let displacement = if dt == fix32::from_words(50, 0) {
-            crate::track_effects::displacement50(vec3::new(vx, vy, vz))
-        } else {
-            vec3::new(
-                trunc_scale(fmul_lo32(vx, dt), shift8),
-                trunc_scale(fmul_lo32(vy, dt), shift8),
-                trunc_scale(fmul_lo32(vz, dt), shift8),
-            )
-        };
+        let displacement = crate::track_effects::drift(row, dt, fix32::from_words(20, 0));
         vec3::store_words(row, 0, vec3::load_words(row, 0) + displacement);
         if g(row, 10) != fix32::zero() {
             p(row, 7, fix32::from_words(row[14u16] + size_step, 0));

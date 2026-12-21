@@ -74,7 +74,7 @@ class Capture:
     def __init__(self):
         self.rows = []
         self.sources = set()
-    def bytes(self,symbol,data): self.rows.append((symbol,bytes(data)))
+    def bytes(self,symbol,data,*,texture=False): self.rows.append((symbol,bytes(data)))
     def texture(self,symbol,data,size,pixel_format,mipmaps=False):
         self.rows.append((symbol,bytes(data)))
         assert pixel_format in ('Rgb565','Rgba4444') and size>0

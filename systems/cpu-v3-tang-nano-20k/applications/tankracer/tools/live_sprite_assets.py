@@ -54,7 +54,7 @@ def bake_light_tiles(base, bright, weight, *, smoke=False):
 
 
 def append(assets, path, package_assets, meshlets, relocations, meshlet_count, model_rows, draws,
-           symbols, pickup_presets=()):
+           symbols, pickup_presets=(), resident=False):
     assets.sources.add(path)
     entries = [0] * (32 * 4)
     textures = {}
@@ -227,6 +227,8 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
     fireball_tiles = fireball_payload[:1024]
     abilities['tiled_sprite'] = len(model_rows) // 10
     abilities['fireball_tile_pair'] = (len(smoke_tiles) + len(glow_tiles)) // (2 * 512)
+    if resident:
+        smoke_tiles = fit_smoke_atlas(smoke_tiles)
     meshlet_count = append_tiled_sprites(assets, smoke_tiles + glow_tiles + fireball_tiles, meshlets,
                                         relocations, meshlet_count, model_rows, draws)
     abilities['pickup_light'] = len(model_rows) // 10
@@ -295,6 +297,92 @@ def append_smoke_templates(meshlets, relocations, first):
     return first + SMOKE_PAGE_PAIRS
 
 
+def particle_tables():
+    """52 uniform halfwords and 11 packed triangle rows per material."""
+    data = bytearray()
+    for smoke in (True, False):
+        if smoke:
+            scale, left, top, dx, dy, du, dv = 4096, -4096, 4096, 8192, -8192, 3840, 3840 << 16
+        else:
+            # GLOW nontransparent bounds plus one filtering texel.
+            scale, left, top, dx, dy, du, dv = 65536, -61375, 59329, 122752, -120704, 60415, -402718720
+        params = [-scale, left, top, dx, dy, -dx, -top, -dy, du, dv]
+        data += struct.pack('<26i', 0, 65536, *(x for a in params for x in (a, a)), -1, 0, -du, -du)
+        rows = [0] * 11
+        for tri in range(32):
+            order = BILLBOARD_FACES[(tri & 1) ^ int(not smoke)]
+            indices = sum((4 * (tri // 2) + v) << (6 * j) for j, v in enumerate(order))
+            rows[tri // 3] |= indices << (18 * (tri % 3))
+        data += struct.pack('<11Q', *rows)
+    return bytes(data)
+
+
+def fit_smoke_atlas(payload):
+    """Fit two triangular light maps to one bilinear RGBA4444 tile per shade."""
+    import numpy as np
+
+    channels = np.array([12, 8, 4, 0])
+    rgba = np.frombuffer(payload, dtype='<u2').reshape(256, 512, 1)
+    rgba = ((rgba >> channels) & 15).astype(np.float64)
+
+    def taps(x, y, offset=0):
+        p, q = (np.rint(v * 3840).astype(int) for v in (x, y))
+        base = offset + (p >> 8) + 16 * (q >> 8)
+        bottom = (511 * (q & 255)) >> 8
+        top = 511 - bottom
+        tr, br = (w * (p & 255) >> 8 for w in (top, bottom))
+        return [(np.minimum(base + d, offset + 255), w / 511)
+                for d, w in zip((0, 1, 16, 17), (top - tr, tr, bottom - br, br))]
+
+    def sample(data, stencil):
+        return sum(data[:, i] * w[None, :, None] for i, w in stencil)
+
+    def grid(n, inset):
+        y, x = np.indices((n, n)).reshape(2, -1)
+        return [(v + inset) / (n - 1 + 2 * inset) for v in (x, y)]
+
+    def reference(x, y):
+        right = x > y
+        return sample(rgba, taps(np.where(right, x-y, x), np.where(right, y, y-x),
+                                 right.astype(int) * 256))
+
+    tile = np.rint(reference(*grid(16, 0)))
+    points = grid(60, 0.5)
+    target = reference(*points)
+    stencil = taps(*points)
+    current = sample(tile, stencil)
+    weights = np.zeros((256, 3600))
+    for index, w in stencil:
+        weights[index, np.arange(3600)] += w
+    # Alternate scan direction. At fixed alpha the three colors are independent.
+    for scan in range(4):
+        for i in (range(256) if scan % 2 == 0 else reversed(range(256))):
+            at = np.flatnonzero(weights[i])
+            w = weights[i, at][None, :]
+            ref = target[:, at, :]
+            values = current[:, at, :]
+            alpha = values[:, :, 3]
+            color = values[:, :, :3] - 7.5
+            goal = ref[:, :, 3:] * (ref[:, :, :3] - 7.5)
+            residual = goal - alpha[:, :, None] * color
+            num = (residual * color).sum(2) + 36 * (ref[:, :, 3] - alpha)
+            den = (color * color).sum(2) + 36
+            delta = (num * w).sum(1) / ((den * w * w).sum(1) + 0.012)
+            old = tile[:, i, 3]
+            new = np.clip(np.rint(old + delta), 0, 15)
+            alpha += (new - old)[:, None] * w
+            old[:] = new
+            aw = alpha * w
+            delta = ((goal - alpha[:, :, None] * color) * aw[:, :, None]).sum(1)
+            delta /= ((aw * aw).sum(1) + 0.012)[:, None]
+            old = tile[:, i, :3]
+            new = np.clip(np.rint(old + delta), 0, 15)
+            values[:, :, :3] += (new - old)[:, None, :] * w[:, :, None]
+            old[:] = new
+            current[:, at, :] = values
+    return (tile.astype(int) << channels).sum(2).astype('<u2').tobytes()
+
+
 def pack_light_tiles(payload):
     sector_order = [level_offset(4, x, y) for y in range(16) for x in range(16)]
     packed = bytearray(len(payload))
@@ -306,7 +394,7 @@ def pack_light_tiles(payload):
 
 
 def append_tiled_sprites(assets, payload, meshlets, relocations, first, models, draws):
-    assets.bytes('LIVE_SPRITE_TILES', pack_light_tiles(payload))
+    assets.bytes('LIVE_SPRITE_TILES', pack_light_tiles(payload), texture=True)
     models.extend(struct.pack('<5H', len(draws), 1, 4, 448, 16384))
     draws.append((first, 2, 0, 65535, 65535, 2, 0, 0))
     uv = ((.5 / 16, .5 / 16), (15.5 / 16, .5 / 16), (.5 / 16, 15.5 / 16))

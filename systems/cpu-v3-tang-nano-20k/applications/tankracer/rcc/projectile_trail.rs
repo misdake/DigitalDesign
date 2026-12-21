@@ -143,15 +143,19 @@ fn clamp_color(sprite: Array<u16>, channel: u16, fade: u16) {
     }
     particle_sprite::put_color(sprite, channel, next);
 }
+#[inline]
+pub fn monochrome(kind: u16) -> bool {
+    kind != 3 && kind != 5
+}
+
 pub fn fade(state: &projectile::State, dt: fix32) -> fix32 {
     let kind = g(state.core, 2).lo_bits();
     let decrement = FADE[kind];
     let tick = dt.lo_bits();
     let shift8 = fix32::from_words(256, 0);
-    // Q16 multiplication by dt*256 obtains (velocity*dt)>>8. Only its
-    // low 24 bits survive the old wrapping 32-bit product.
-    let dt_high = dt.hi_bits() as i16;
-    if kind != 3 && kind != 5 && dt_high >= -128 && dt_high < 128 {
+    // A signed 16-bit timestep in the high word makes VMULS the exact
+    // wrapping integer product; the second multiply shifts it by eight.
+    if monochrome(kind) && integer::fits_i16(dt) {
         return fade_ordinary(state, dt, decrement);
     }
     let slow = dt * fix32::from_words(16384, 0);
@@ -248,8 +252,8 @@ pub fn fade(state: &projectile::State, dt: fix32) -> fix32 {
 #[inline(never)]
 fn fade_ordinary(state: &projectile::State, dt: fix32, decrement: u16) -> fix32 {
     let elapsed = dt.lo_bits();
-    let scaled_dt = fmul_lo32(dt, fix32::from_words(256, 0));
-    let sign_extend = fix32::from_words(256, 0);
+    let scaled_dt = fix32::from_words(0, dt.lo_bits());
+    let shift8 = fix32::from_words(256, 0);
     let growth = fmul_lo32(dt, fix32::from_words(2, 0));
     let spin_step = fmul_lo32(dt, fix32::from_words(8, 0));
     let mut offset = 0u16;
@@ -274,18 +278,29 @@ fn fade_ordinary(state: &projectile::State, dt: fix32, decrement: u16) -> fix32 
             fix32::store_words(state.core, 16, n(count as i16));
             continue;
         }
-        let b = trail[29u16];
-        trail[28u16] = red | (((rg >> 8) - decrement) << 8);
-        trail[29u16] = (b & 65280) | ((b - decrement) & 255);
+        // Ordinary live trails are monochrome squares. Keep one intensity
+        // and one extent until the renderer actually needs a full sprite.
+        if crate::LIVE_RACE_EFFECTS {
+            trail[28u16] = red;
+        } else {
+            let b = trail[29u16];
+            trail[28u16] = red | (((rg >> 8) - decrement) << 8);
+            trail[29u16] = (b & 65280) | ((b - decrement) & 255);
+        }
         trail[1u16] = 0;
         let angular = fix32::load_words(trail, 8);
         trail[30u16] += fmul_shr8(dt, angular).lo_bits();
 
         let velocity = vec3::load_words(trail, 2);
-        let step = ((velocity * scaled_dt) * fix!(256)) * sign_extend;
+        let step = (velocity * scaled_dt) * shift8;
         vec3::store_words(trail, 12, vec3::load_words(trail, 12) + step);
-        let sizes = vec2::load_words(trail, 22);
-        vec2::store_words(trail, 22, sizes + vec2::new(growth, growth));
+        if crate::LIVE_RACE_EFFECTS {
+            // At most 30 fades of 50 ms, starting at no more than 1000.
+            trail[22u16] += elapsed * 2;
+        } else {
+            let sizes = vec2::load_words(trail, 22);
+            vec2::store_words(trail, 22, sizes + vec2::new(growth, growth));
+        }
         let spin = if angular <= fix32::zero() { -spin_step } else { spin_step };
         fix32::store_words(trail, 8, angular - spin);
     }

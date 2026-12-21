@@ -42,6 +42,23 @@ pub fn normalize(v: Array<u16>) {
         return;
     }
     let small = length <= fix32::from_words(0, 4);
+    // One reciprocal serves all three lanes. For an ordinary small
+    // length each magnitude is <= length, so the ratio is <=4096 and
+    // the largest FRCP error over 2..262144 is below 0.289.
+    if small && length >= fix32::from_words(2, 0)
+        && x.max(y).max(z) <= length && x.min(y).min(z) >= fix32::zero()
+    {
+        let inverse = frcp(length);
+        let mut i = 0u16;
+        while i < 3 {
+            let value = g(v, i);
+            let magnitude = fmul_lo32(value.abs(), fix32::from_words(4096, 0));
+            let q = integer::bounded_quotient(magnitude, length, inverse);
+            p(v, i, if value < fix32::zero() { -q } else { q });
+            i += 1;
+        }
+        return;
+    }
     let denominator = if small {
         length
     } else {

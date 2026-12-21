@@ -311,6 +311,8 @@ LIVE_MATERIALS_DISABLED = (
     'pub fn live_blast_quad_base()->u16 {0}\n'
     'pub const LIVE_TILED_SPRITE_DRAW_WORD:u16=65535;\n'
     'pub const LIVE_SMOKE_MESHLET_FIRST:u16=0;\n'
+    'pub fn live_particle_tables()->u16{0}\n'
+    'pub const LIVE_RESIDENT:bool=false;\n'
     'pub const LIVE_SMOKE_MATERIAL_FIRST:u16=0;\n'
     'pub fn live_sprite_tile_base()->u16 {0}\n'
     'pub fn live_sprite_page(_index:u16)->u16 {0}\n'

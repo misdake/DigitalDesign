@@ -49,6 +49,12 @@ The sequence restarts with the race and stops while paused. The game stages
 a swap one edge before the target. Late frames slow the race without adding
 catch-up ticks.
 
+The live renderer tests opponents against the camera before publishing their
+parts. Beyond 65 source units of view depth, it draws the hull and turret
+without a ground decal. The player, finish handoff and active shell effects
+keep full detail. Track travel, collisions and weapon effects continue at the
+race timestep even when a vehicle is outside the view.
+
 D-pad Up toggles the timing overlay, initially visible. The top row is work
 time in milliseconds to one decimal place. It measures one overlapped interval
 from GPU submission through preparation of the next list and completion of

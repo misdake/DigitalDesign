@@ -97,7 +97,8 @@ fn inside_box(point: vec3, limit: u16) -> bool {
 #[inline]
 fn source_in_placed_box(pose: Array<u16>, bounds: &PlacedBounds) -> bool {
     // In [-8,8) high words, the two fixed multiplies cannot wrap.
-    if pose[3u16] + 8 < 16 && pose[5u16] + 8 < 16 && pose[7u16] + 8 < 16 {
+    let high = (pose[3u16] + 8) | (pose[5u16] + 8) | (pose[7u16] + 8);
+    if high < 16 {
         let x = fix32::load_words(pose, 2);
         let z = fix32::load_words(pose, 6);
         return x >= bounds.x_min && x <= bounds.x_max && z >= bounds.z_min && z <= bounds.z_max;
@@ -395,8 +396,7 @@ fn publish_weapon(models: &mut Models, frame: &live_fx::Frame,
         return;
     }
     let slot = weapons.directory[object * weapons.directory_stride + 1];
-    unsafe { write_dseg_page(3, scene_creation::page(weapons, kind, slot)) };
-    let mesh = scene_creation::record(weapons, object, 3);
+    let mesh = scene_creation::select_record(weapons, kind, slot, 3);
     if mesh[2u16] == 0 {
         return;
     }

@@ -1659,6 +1659,18 @@ handoff. All opponent slots use the same gun vertex-map stride. The packer check
 that invariant before emitting the maps. Track phase,
 visibility, tint and pose still come from the live frame.
 
+Interactive tyre spray and smoke use Q16 drag and displacement factors
+at the 33, 34 and 50 ms race steps. The small rounding difference affects
+particle positions only. Slot lifetimes, random draws, vehicle motion and
+contacts keep their original update cadence. Physics fixtures retain the
+signed truncation path.
+
+Ordinary live projectile trails keep a single grey level and width during
+the fade. The renderer expands the square after culling or restores the full
+sprite before a generic draw. Multicolour and accelerating trails keep the
+full update. None of these choices depend on the visibility of the projectile
+itself, since its tail can remain in view after the projectile leaves.
+
 Transparent recording walks the sorted list in order. A vehicle shell cuts the
 list at its depth, so adjacent copies of a sprite can share one material on
 either side. A shield run shares one transform and texture only across consecutive

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from reference_bridge import prepare
 
 
 def main():
@@ -16,13 +17,14 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     owner = Path(__file__).resolve().parent
+    game = prepare(root, out)
     project = out / 'reference-tool'
     project.mkdir(exist_ok=True)
     manifest = ('[package]\nname="tankracer-shatter-assets"\nversion="0.1.0"\nedition="2024"\n'
                 '[workspace]\n[[bin]]\nname="shatter-oracle"\npath='
                 + json.dumps((owner / 'shatter_oracle.rs').as_posix())
                 + '\n[dependencies]\nserde_json="=1.0.109"\ntankracer-game={path='
-                + json.dumps((root / 'crates/game').as_posix()) + '}\ntankracer-assets={path='
+                + json.dumps(game.as_posix()) + '}\ntankracer-assets={path='
                 + json.dumps((root / 'crates/assets').as_posix()) + '}\n')
     (project / 'Cargo.toml').write_text(manifest)
     with (project / 'build.log').open('w') as log:
@@ -31,7 +33,8 @@ def main():
                        check=True, timeout=300, stdout=log, stderr=subprocess.STDOUT)
     executable = project / 'target/release' / ('shatter-oracle.exe' if os.name == 'nt' else 'shatter-oracle')
     subprocess.run([str(executable), str(root), str(out)], check=True, timeout=120)
-    sources = [owner / n for n in ['shatter_oracle.rs', 'reference_world.rs', 'shatter_assets.py']]
+    sources = [owner / n for n in ['shatter_oracle.rs', 'reference_world.rs', 'shatter_assets.py',
+                                      'reference_bridge.py', 'reference_tanks.rs']]
     sources += sorted((root / 'crates/game/src').rglob('*.rs'))
     sources += sorted((root / 'crates/assets/src').rglob('*.rs'))
     sources += [root / 'crates' / crate / 'Cargo.toml' for crate in ['game', 'assets']]

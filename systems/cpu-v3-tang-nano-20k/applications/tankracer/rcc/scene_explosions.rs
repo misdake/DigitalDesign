@@ -91,17 +91,8 @@ pub fn clear_blast_owner(
         return n(-4);
     }
     let saved = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                3,
-                weapons.directory[id.lo_bits() * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = at(scene_creation::record(weapons, id.lo_bits(), 3), 30);
+    let pool_slot = weapons.directory[id.lo_bits() * weapons.directory_stride + 1];
+    let state = at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30);
     let mut field = 6u16;
     if ring {
         field = 7;
@@ -152,17 +143,8 @@ pub fn update(
     }
     let origin: Buf<u16, 6> = Buf::new([0; 6]);
     vec3::store_words(origin.as_array(), 0, vec3::load_words(position, 0));
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                3,
-                weapons.directory[index * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+    let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+    let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
     let mut frame = explosion::Frame {
         dt: tick.dt,
         origin: origin.as_array(),
@@ -410,17 +392,8 @@ pub fn spawn(
         return n(-4);
     }
     let saved = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                3,
-                weapons.directory[index * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+    let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+    let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
     explosion::initialize(&state, start.position, first, &start.context);
     unsafe {
         write_dseg_page(3, saved);
@@ -492,17 +465,8 @@ pub fn spawn(
         p(slot, 1, entity);
         p(slot, 2, start.frame);
     }
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                3,
-                weapons.directory[index * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+    let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+    let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
     if selected < 15 {
         p(state.core, 0, fix32::from_words(selected, 0));
     }
@@ -608,17 +572,8 @@ pub fn spawn_weapon(
             }
         }
         let saved = read_dseg_page(3);
-        unsafe {
-            write_dseg_page(
-                3,
-                scene_creation::page(
-                    weapons,
-                    3,
-                    weapons.directory[index * weapons.directory_stride + 1],
-                ),
-            );
-        }
-        let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+        let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+        let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
         if request.kind == 5 {
             p(state.core, 7, out.slot);
             p(state.core, 3, n(0));
@@ -651,17 +606,8 @@ pub fn spawn_weapon(
             radius: car.radius,
         };
         let saved = read_dseg_page(3);
-        unsafe {
-            write_dseg_page(
-                3,
-                scene_creation::page(
-                    weapons,
-                    3,
-                    weapons.directory[index * weapons.directory_stride + 1],
-                ),
-            );
-        }
-        let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+        let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+        let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
         let status = explosion::contact(&state, &contact, &request.start.context);
         unsafe {
             write_dseg_page(3, saved);
@@ -702,17 +648,8 @@ pub fn spawn_mine(
     }
     let index = id.lo_bits();
     let saved3 = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                3,
-                weapons.directory[index * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+    let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+    let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
     p(state.core, 8, n(1));
     p(state.core, 9, request.owner);
     // Source repeats the X store; the zero mine normal leaves attachment at zero.
@@ -769,17 +706,8 @@ pub fn spawn_mine(
             return status;
         }
     }
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                3,
-                weapons.directory[index * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = explosion::view(at(scene_creation::record(weapons, index, 3), 30));
+    let pool_slot = weapons.directory[index * weapons.directory_stride + 1];
+    let state = explosion::view(at(scene_creation::select_record(weapons, 3, pool_slot, 3), 30));
     p(state.core, 7, out.slot);
     p(state.core, 3, n(0));
     unsafe {

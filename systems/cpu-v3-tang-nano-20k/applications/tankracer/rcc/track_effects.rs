@@ -102,17 +102,27 @@ pub fn trunc_scale(value: fix32, coefficient: fix32) -> fix32 {
     shifted
 }
 
-// Operate on the low 32 product bits, including the legacy INT_MIN result.
+// Tyre dust and smoke are render-only. In a live race, keep the Q10
+// drag in the coefficient and round each axis down instead of toward zero.
+// Neither position nor velocity participates in slot selection or collisions.
 #[inline]
-pub fn trunc_scale3(value: vec3, coefficient: fix32) -> vec3 {
-    let zero = fix32::zero();
-    let zeros = vec3::new(zero, zero, zero);
-    value.max(zeros) * coefficient - value.min(zeros).abs() * coefficient
-}
-
-#[inline]
-pub fn displacement50(velocity: vec3) -> vec3 {
-    trunc_scale3(velocity * fix32::from_words(0, 50), fix32::from_words(256, 0))
+pub fn drift(row: Array<u16>, dt: fix32, lift: fix32) -> vec3 {
+    let velocity = vec3::load_words(row, 6);
+    if crate::LIVE_RACE_EFFECTS {
+        let drag = fix32::from_words(940 << 6, 0);
+        let next = vec3::new(velocity.x() * drag, velocity.y() + lift, velocity.z() * drag);
+        vec3::store_words(row, 6, next);
+        return next * fix32::from_words(dt.lo_bits() << 8, 0);
+    }
+    let drag = fix32::from_words(940, 0);
+    let shift = fix32::from_words(64, 0);
+    let next = vec3::new(
+        trunc_scale(fmul_lo32(velocity.x(), drag), shift),
+        velocity.y() + lift,
+        trunc_scale(fmul_lo32(velocity.z(), drag), shift),
+    );
+    vec3::store_words(row, 6, next);
+    integer::displacement(next, dt)
 }
 
 pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
@@ -135,24 +145,8 @@ pub fn spray(s: &Spray, input: &SprayInput, t: &SprayTuning) -> fix32 {
             return n(-1);
         }
         let config = style(t, kind);
-        let damping = fix32::from_words(940, 0);
-        let shift10 = fix32::from_words(64, 0);
-        let shift8 = fix32::from_words(256, 0);
-        let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), damping), shift10);
-        let vy = fix32::load_words(row, 8) - fix32::from_words(100, 0);
-        let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), damping), shift10);
-        vec3::store_words(row, 6, vec3::new(vx, vy, vz));
-        let old = vec3::load_words(row, 0);
-        let delta = if input.dt == fix32::from_words(50, 0) {
-            displacement50(vec3::new(vx, vy, vz))
-        } else {
-            vec3::new(
-                trunc_scale(fmul_lo32(input.dt, vx), shift8),
-                trunc_scale(fmul_lo32(input.dt, vy), shift8),
-                trunc_scale(fmul_lo32(input.dt, vz), shift8),
-            )
-        };
-        let next = old + delta;
+        let delta = drift(row, input.dt, -fix32::from_words(100, 0));
+        let next = vec3::load_words(row, 0) + delta;
         let floor = fix32::load_words(row, 16);
         let next = vec3::new(next.x(), next.y().max(floor), next.z());
         vec3::store_words(row, 0, next);

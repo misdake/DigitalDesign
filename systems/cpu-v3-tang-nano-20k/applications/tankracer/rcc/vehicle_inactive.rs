@@ -641,30 +641,32 @@ pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
     if g(input.hull, 0) == n(0) {
         return n(-4);
     }
-    let half = g(input.hull, 1);
+    // The local hull is an axis-aligned rectangle. Scaling by 1/8
+    // and taking the low word preserves the original wrapped +/-8 products.
+    let half = g(input.hull, 1).lo_bits();
+    let left = g(input.hull, 2);
+    let right = g(input.hull, 3);
+    let scale = fix32::from_words(8192, 0);
+    let x0 = (left * scale).lo_bits();
+    let x1 = (right * scale).lo_bits();
     let mut vertices = at(state.hull, 24);
-    i = 0;
-    while i < 4 {
-        let mut x = g(input.hull, 2);
-        if i == 1 || i == 2 {
-            x = g(input.hull, 3);
-        }
-        let mut z = n(-8);
-        if i >= 2 {
-            z = n(8);
-        }
-        vertices[i * 3] = integer::sar(x, 3).lo_bits();
-        vertices[i * 3 + 1] = 0;
-        vertices[i * 3 + 2] = integer::sar(fmul_lo32(half, z), 3).lo_bits();
-        i += 1;
-    }
-    let rx = max(g(input.hull, 2).abs(), g(input.hull, 3).abs());
+    vertices[0u16] = x0;
+    vertices[1u16] = 0;
+    vertices[2u16] = 0u16 - half;
+    vertices[3u16] = x1;
+    vertices[4u16] = 0;
+    vertices[5u16] = 0u16 - half;
+    vertices[6u16] = x1;
+    vertices[7u16] = 0;
+    vertices[8u16] = half;
+    vertices[9u16] = x0;
+    vertices[10u16] = 0;
+    vertices[11u16] = half;
+    let rx = max(left.abs(), right.abs());
     let rz = max(g(input.hull, 4).abs(), g(input.hull, 5).abs());
-    let mut radius = integer::sar(rx, 1) + rz;
-    if rx > rz {
-        radius = integer::sar(rz, 1) + rx;
-    }
+    let fraction = fix32::from_words(32768, 0);
+    let radius = rx.max(rz) + rx.min(rz) * fraction;
     let mut bytes = state.hull;
-    bytes[36u16] = integer::sar(radius, 1).lo_bits();
+    bytes[36u16] = (radius * fraction).lo_bits();
     n(0)
 }

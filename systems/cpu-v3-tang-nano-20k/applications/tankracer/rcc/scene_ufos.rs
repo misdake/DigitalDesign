@@ -99,29 +99,19 @@ pub fn carrier_target(
         };
     }
     let saved = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                1,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = at(scene_creation::record(weapons, id, 3), 30);
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let state = at(scene_creation::select_record(weapons, 1, pool_slot, 3), 30);
     let flags = g(state, 4).lo_bits();
-    let attached = g(state, 25) != n(0);
-    let entity = g(state, 26);
-    unsafe {
-        write_dseg_page(3, saved);
-    }
     if flags & 4 == 0 || flags & 3 != 0 {
+        unsafe { write_dseg_page(3, saved) };
         return CarrierTarget {
             vehicle: n(-1),
             released: false,
         };
     }
+    let attached = g(state, 25) != n(0);
+    let entity = g(state, 26);
+    unsafe { write_dseg_page(3, saved) };
     if !attached || entities::handle_kind(&store.identities, entity) != 1 {
         return CarrierTarget {
             vehicle: n(-4),
@@ -139,17 +129,8 @@ pub fn carrier_target(
         };
     }
     let object = ufo.lo_bits();
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                4,
-                weapons.directory[object * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = at(scene_creation::record(weapons, object, 3), 30);
+    let pool_slot = weapons.directory[object * weapons.directory_stride + 1];
+    let state = at(scene_creation::select_record(weapons, 4, pool_slot, 3), 30);
     let target = g(state, 0);
     let released = g(state, 1).lo_bits() & 2 != 0;
     unsafe {
@@ -277,17 +258,8 @@ pub fn spawn(
         return n(-1);
     }
     let saved = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                4,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let mut row = scene_creation::record(weapons, id, 3);
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let mut row = scene_creation::select_record(weapons, 4, pool_slot, 3);
     row[7u16] = 0;
     if request.emitter_present {
         row[7u16] = 1;
@@ -319,17 +291,8 @@ pub fn spawn(
         }
     }
     p(point, 1, g(point, 1) + fix32::from_words(36864, 1));
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                4,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = at(scene_creation::record(weapons, id, 3), 30);
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let state = at(scene_creation::select_record(weapons, 4, pool_slot, 3), 30);
     let mut raw = state;
     let mut i = 0u16;
     while i < 56 {
@@ -383,17 +346,8 @@ pub fn spawn(
         return n(-4);
     }
     if player {
-        unsafe {
-            write_dseg_page(
-                3,
-                scene_creation::page(
-                    weapons,
-                    4,
-                    weapons.directory[id * weapons.directory_stride + 1],
-                ),
-            );
-        }
-        let state = at(scene_creation::record(weapons, id, 3), 30);
+        let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+        let state = at(scene_creation::select_record(weapons, 4, pool_slot, 3), 30);
         let flags = g(state, 1);
         p(
             state,

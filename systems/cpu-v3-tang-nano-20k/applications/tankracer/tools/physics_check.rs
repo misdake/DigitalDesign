@@ -589,7 +589,27 @@ fn main() {
     )
 }
 
+// Bound the estimate before applying the one-sided correction in
+// integer::bounded_quotient. The remainder test is exact if the absolute
+// error is below 1/2. Check every divisor against the current hardware LUT.
+fn check_bounded_reciprocal() {
+    for d in 2..(1 << 23) {
+        let error = (i64::from(cpu_v3::fpu_lut::rcp_q16(d)) * i64::from(d) - (1i64 << 32)).abs();
+        // Collision, attitude normalization and atan lookup, respectively.
+        if d <= 262_144 {
+            assert!(error * 4096 < 1 << 31, "collision d={d}");
+        }
+        if (2048..=32_768).contains(&d) {
+            assert!(error * 8192 < 1 << 31, "Q12 d={d}");
+        }
+        if d >= 128 {
+            assert!(error * 257 < 1 << 31, "angle d={d}");
+        }
+    }
+}
+
 fn scaled_cases(output: &Path) -> Result<Value, Box<dyn Error>> {
+    check_bounded_reciprocal();
     let code = compile(
         "scale-q12",
         r#"fn main() {
@@ -660,6 +680,18 @@ fn integration_case(output: &Path) -> Result<Value, Box<dyn Error>> {
         input.extend(words(position));
         input.extend(words(velocity));
     }
+    // Check the four vehicle rates at both race presets. The multiply wraps
+    // before signed division, including an INT_MIN product.
+    let rates = [-65537i32, 65537, 1 << 28, i32::MAX];
+    for dt in [50, 33, 34] {
+        for rate in rates {
+            input.extend(words(rate));
+        }
+        for rate in rates {
+            input.extend(words(rate.wrapping_mul(40) / dt));
+        }
+        input.extend(words(dt));
+    }
     let code = compile(
         "stateful-600",
         r#"fn main() {
@@ -683,6 +715,21 @@ fn integration_case(output: &Path) -> Result<Value, Box<dyn Error>> {
             halt(11);
         }
         i += 1;
+    }
+    // After 600 position/velocity pairs, each case holds four input rates,
+    // four expected results and the timestep, all in 32-bit words.
+    let mut offset = 600u16 * 4;
+    while offset < 600 * 4 + 3 * 18 {
+        let rates = unsafe { expected.as_ptr().add(offset as i16).as_u16_array() };
+        vehicle::finish_rates(rates, fix32::load_words(rates, 16));
+        let mut word = 0u16;
+        while word < 8 {
+            if fix32::load_words(rates, word) != fix32::load_words(rates, word + 8) {
+                halt(12);
+            }
+            word += 2;
+        }
+        offset += 18;
     }
     halt(0x600d);
 }

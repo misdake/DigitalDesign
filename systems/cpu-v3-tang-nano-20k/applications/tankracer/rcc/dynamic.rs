@@ -86,6 +86,10 @@ pub const SHELL_PART: u16 = 0x4000;
 // The source pose already has nine signed Q12 basis words and six Q16
 // translation words. Expand only at the ordinary SDK draw entry point.
 const PART_WORDS: u16 = 23;
+// Pose union for the resident program. Bit 15 is consumed before legacy poses
+// are stored. Particle records retain the same depth and alpha ordering.
+const GP_PARTICLE: u16 = 0x8003;
+
 const SPRITE_DRAW_CACHE_ROWS: u16 = 8;
 const PART_POSE: u16 = 6;
 const PART_DEPTH: u16 = 21;
@@ -128,6 +132,16 @@ impl TrailRows {
             let distance = rows[7u16];
             table.radius = fix32::from_words(radius << 8, ((radius as i16) >> 8) as u16);
             table.far = fix32::from_words(distance << 8, ((distance as i16) >> 8) as u16) + table.radius;
+            if LIVE_RESIDENT {
+                // The model rows refer to draw-table word offsets. Resolve both
+                // poses once, before replacing the table with sampler and tint.
+                let first_draw = rows[2u16];
+                let second_draw = rows[10u16];
+                let high = unsafe { rows.as_ptr().add(8).as_u16_array() };
+                if !gpu_window_asset_read(rows, DYN_DRAWS.first_sector, first_draw, 5)
+                    || !gpu_window_asset_read(high, DYN_DRAWS.first_sector, second_draw, 5)
+                { halt(0x7c15); }
+            }
             table.ready = true;
         }
         table
@@ -208,7 +222,18 @@ impl Models {
         }
         let mut materials = Ptr::from_addr(0);
         if LIVE_MATERIALS != 0 {
-            materials = malloc(LIVE_MATERIALS * 3);
+            let extra = if LIVE_RESIDENT { 192 + 2 * PARTICLE_TEMPLATE_WORDS } else { 0 };
+            materials = malloc(LIVE_MATERIALS * 3 + extra);
+            if LIVE_RESIDENT {
+                let tables = unsafe { materials.add((LIVE_MATERIALS * 3) as i16).as_u16_array() };
+                if !gpu_window_asset_read(tables, live_particle_tables(), 0, 192) { halt(0x7d32); }
+                unsafe {
+                    let packets = tables.as_ptr().add(192);
+                    init_particle_template(packets.as_u16_array(), tables);
+                    init_particle_template(packets.add(PARTICLE_TEMPLATE_WORDS as i16).as_u16_array(),
+                        tables.as_ptr().add(96).as_u16_array());
+                }
+            }
             init_live_materials(unsafe { materials.as_array::<UnlitMaterial>() });
         }
         if LIVE_PICKUP_STYLE_COUNT != 0
@@ -660,9 +685,11 @@ impl Models {
         let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
         let z = -fdot(vec3::load_words(axes, 16), center) - view.row2.w;
         let radius = table.radius;
-        if !(z > -radius && z < table.far
-            && (fdot(vec3::load_words(axes, 0), center) + view.row0.w).abs() < z * fix!(0.8) + radius
-            && (fdot(vec3::load_words(axes, 8), center) + view.row1.w).abs() < z * fix!(0.5) + radius) {
+        if !(z > -radius && z < table.far) { return Ptr::from_addr(0); }
+        let x = fdot(vec3::load_words(axes, 0), center) + view.row0.w;
+        if x.abs() >= z * fix!(0.8) + radius { return Ptr::from_addr(0); }
+        let y = fdot(vec3::load_words(axes, 8), center) + view.row1.w;
+        if y.abs() >= z * fix!(0.5) + radius {
             return Ptr::from_addr(0);
         }
         if self.next_live >= DYN_INSTANCES {
@@ -674,14 +701,22 @@ impl Models {
         let offset = shade * 8;
         let rows = table.rows.as_array();
         records[at] = rows[offset];
-        records[at + 1] = 0;
+        records[at + 1] = if LIVE_RESIDENT { GP_PARTICLE } else { 0 };
         records[at + 2] = rows[offset + 2];
         records[at + 3] = 0;
         records[at + 4] = 0;
         let clip = if z < render_settings::EFFECT_NEAR_DEPTH { CLIPPED_SPRITE } else { 0 };
         records[at + 5] = 1 | LIGHT_PART | SPRITE_PART | clip;
         fix32::store_words(records, at + PART_DEPTH, z);
-        vec3::store_words(records, at + PART_POSE + 9, center);
+        if LIVE_RESIDENT {
+            records[at] = NO_SPRITE_TILE;
+            records[at + 3] = rows[offset + 4];
+            fix32::store_words(records, at + PART_POSE + 4, x);
+            fix32::store_words(records, at + PART_POSE + 8, y);
+            fix32::store_words(records, at + PART_POSE + 12, z);
+        } else {
+            vec3::store_words(records, at + PART_POSE + 9, center);
+        }
         self.next_live += 1;
         self.parts.add((at + PART_POSE) as i16)
     }
@@ -747,22 +782,25 @@ impl Models {
         if word == 65535 { return 65535; }
         let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
         let radius = fix!(1.75);
-        if !(z > -radius && z < fix!(65.75)
-            && (fdot(vec3::load_words(axes, 0), center) + view.row0.w).abs() < z * fix!(0.8) + radius
-            && (fdot(vec3::load_words(axes, 8), center) + view.row1.w).abs() < z * fix!(0.5) + radius)
-        {
-            return 65535;
-        }
+        if !(z > -radius && z < fix!(65.75)) { return 65535; }
+        let x = fdot(vec3::load_words(axes, 0), center) + view.row0.w;
+        if x.abs() >= z * fix!(0.8) + radius { return 65535; }
+        let y = fdot(vec3::load_words(axes, 8), center) + view.row1.w;
+        if y.abs() >= z * fix!(0.5) + radius { return 65535; }
         if self.next_live >= DYN_INSTANCES {
             self.live_overflow += 1;
             return 65535;
         }
         let mut records = unsafe { self.parts.as_u16_array() };
         let at = self.next_live * PART_WORDS;
-        records[at] = word;
-        // finish_sprite_pose supplies the flags and packed fraction.
-        records[at + 2] = word;
-        records[at + 4] = 0;
+        if LIVE_RESIDENT {
+            fix32::store_words(records, at + PART_POSE + 4, x);
+            fix32::store_words(records, at + PART_POSE + 8, y);
+        } else {
+            records[at] = word;
+            records[at + 2] = word;
+            records[at + 4] = 0;
+        }
         records[at + 5] = LIGHT_PART | 1;
         if !deferred {
             self.append_alpha(at);
@@ -783,6 +821,20 @@ impl Models {
     #[inline]
     pub fn sprite_pose_ptr(&self, pose: u16) -> Ptr {
         self.parts.add(pose as i16)
+    }
+
+    pub fn finish_smoke_quad(&mut self, pose: u16, tile: u16, depth: fix32, correction: fix32) {
+        let mut records = unsafe { self.parts.as_u16_array() };
+        let at = pose - PART_POSE;
+        records[at] = tile;
+        records[at+1] = GP_PARTICLE;
+        records[at+2] = LIVE_SMOKE_MATERIAL_FIRST;
+        records[at+3] = 65535;
+        records[at+5] |= SPRITE_PART;
+        if depth < render_settings::EFFECT_NEAR_DEPTH { records[at+5] |= CLIPPED_SPRITE; }
+        fix32::store_words(records, pose+12, depth);
+        fix32::store_words(records, at+PART_DEPTH, fix32::load_words(records, at+PART_DEPTH) + correction);
+        self.next_live += 1;
     }
 
     pub fn finish_sprite_pose(
@@ -1266,6 +1318,10 @@ impl Models {
                     light_state = light;
                 }
                 let options = records[at + 1];
+                if LIVE_RESIDENT && options == GP_PARTICLE && records[at+5] & SPRITE_PART != 0 {
+                    instance += self.record_particles(pass, instance, alpha_min, &materials[word]);
+                    continue;
+                }
                 let local = options & SPRITE_LOCAL_CARD != 0;
                 let smoke = local && is_smoke_card(records, at) && options & SPRITE_WIDE_POSE != 0;
                 let blast = local && records[at + 5] & SPRITE_PART != 0
@@ -1384,7 +1440,7 @@ impl Models {
                 unsafe { transform.set_unlit_world(position) };
                 if style == TILED_SPRITE {
                     let sprite = records[at];
-                    let sector = live_sprite_tile_base() + sprite * 8;
+                    let sector = live_sprite_tile_base() + sprite * 8 - if LIVE_RESIDENT { 1024 } else { 0 };
                     if sprite_face == 0 {
                         row.length = 1;
                         draw_light_texture(pass, transform, &self.mesh, &row, sector, 4);
@@ -1482,6 +1538,77 @@ impl Models {
         }
         self.pickup.finish_group(atlas);
         self.pickup.record(pass, first, atlas);
+    }
+
+    fn record_particles(&self, pass: &mut Pass, first: u16, alpha_min: fix32, material: &UnlitMaterial) -> u16 {
+        let visible = self.alpha_parts();
+        let records = unsafe { self.parts.as_u16_array() };
+        let start = visible[first] & 0x3fff;
+        let smoke = records[start] != NO_SPRITE_TILE;
+        let scratch = map_stage::groups_scratch();
+        if scratch.addr() == 0 || GROUP_SCRATCH_WORDS < 364 { halt(0x7d31); }
+        let mut out = unsafe { scratch.as_u16_array() };
+        let mut n = 0u16;
+        while n < 16 && first+n <= visible[0u16] {
+            let item = visible[first+n];
+            let at = item & 0x3fff;
+            if n != 0 && (FX_ENABLED != 0 || at >= pickup_mesh::FIRST_FACE || item & SHELL_PART != 0
+                || records[at+1] != GP_PARTICLE || records[at+5] != records[start+5]
+                || records[at+2] != records[start+2] || records[at+3] != records[start+3]
+                || ((records[at] != NO_SPRITE_TILE) as u16) != (smoke as u16)
+                || fix32::load_words(records,at+PART_DEPTH) < alpha_min) { break; }
+            let pose = at + PART_POSE;
+            let dst = n * 20;
+            let k = fix32::load_words(records, pose);
+            fix32::store_words(out, dst, k * fix!(8));
+            // Sorted gather: copy the native k,w,x,h,y fields as raw bits.
+            vec4::export(vec4::import(records.as_ptr().add(pose as i16)), scratch.add((dst + 2) as i16));
+            fix32::store_words(out, dst + 10, fix32::load_words(records, pose + 8));
+            let cs = records[pose+11] as i16;
+            let sn = records[pose+10] as i16;
+            out[dst+12] = (cs as u16) << 4;
+            out[dst+13] = (cs >> 12) as u16;
+            out[dst+14] = (sn as u16) << 4;
+            out[dst+15] = (sn >> 12) as u16;
+            let tile = records[at];
+            out[dst+16] = if smoke { 128 + ((tile >> 4) << 12) } else { 0x0a00 };
+            out[dst+17] = if smoke { 128 + ((tile & 15) << 12) } else { 0x0e00 };
+            out[dst+18] = records[pose+12];
+            out[dst+19] = records[pose+13];
+            n += 1;
+        }
+        // Three 18-bit triangles per row. Mask the final row and initialize
+        // the entire ten-word speculative read after the last particle.
+        let table = self.materials.add((LIVE_MATERIALS * 3 + if smoke { 0 } else { 96 }) as i16);
+        let indices = unsafe { table.add(52).as_u16_array() };
+        let rows = (2*n+2)/3;
+        let end = n*20;
+        let mut j = 0u16;
+        // Unused rows are initialized speculation padding, never issued.
+        let count = if rows < 5 { 20 } else { rows * 4 };
+        while j + 8 <= count {
+            vec4::export(vec4::import(indices.as_ptr().add(j as i16)), scratch.add((end+j) as i16));
+            j += 8;
+        }
+        if j < count {
+            fix32::store_words(out, end+j, fix32::load_words(indices, j));
+            fix32::store_words(out, end+j+2, fix32::load_words(indices, j+2));
+        }
+        let last = end+rows*4;
+        if 3*rows-2*n == 1 {
+            out[last-2] &= 15;
+            out[last-1] = 0;
+        } else if 3*rows-2*n == 2 {
+            out[last-3] &= 3;
+            out[last-2] = 0;
+            out[last-1] = 0;
+        }
+        unsafe {
+            let offset = LIVE_MATERIALS * 3 + 192 + if smoke { 0 } else { PARTICLE_TEMPLATE_WORDS };
+            let packet = self.materials.add(offset as i16);
+            pass.draw_particle_quads(material, packet.as_u16_array(), out, n, records[start+3]);
+        }
+        n
     }
 
     fn record_billboard_run(&mut self, pass: &mut Pass, first: u16, alpha_min: fix32) -> u16 {

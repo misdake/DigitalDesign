@@ -63,6 +63,35 @@ pub fn sar(value: fix32, count: u16) -> fix32 {
     value * fix32::from_words(1u16 << (16 - shift), 0)
 }
 
+// Operate on the low 32 product bits, including the legacy INT_MIN result.
+#[inline]
+pub fn trunc_scale3(value: vec3, coefficient: fix32) -> vec3 {
+    let zero = fix32::zero();
+    let zeros = vec3::new(zero, zero, zero);
+    value.max(zeros) * coefficient - value.min(zeros).abs() * coefficient
+}
+
+// A high-word timestep makes VMULS a wrapping integer multiply for
+// each lane. Preserve the full-width fallback outside the race presets.
+#[inline]
+pub fn displacement(velocity: vec3, dt: fix32) -> vec3 {
+    let scale = fix32::from_words(256, 0);
+    if fits_i16(dt) {
+        return trunc_scale3(velocity * fix32::from_words(0, dt.lo_bits()), scale);
+    }
+    wide_displacement(velocity, dt)
+}
+
+#[inline(never)]
+fn wide_displacement(velocity: vec3, dt: fix32) -> vec3 {
+    let product = vec3::new(
+        fmul_lo32(velocity.x(), dt),
+        fmul_lo32(velocity.y(), dt),
+        fmul_lo32(velocity.z(), dt),
+    );
+    trunc_scale3(product, fix32::from_words(256, 0))
+}
+
 /// Legacy sign/magnitude shift, including the wrapping INT_MIN behavior.
 pub fn trunc_shift(value: fix32, count: u16) -> fix32 {
     let shift = count & 31;
@@ -131,6 +160,20 @@ pub fn div_with_word_reciprocal(numerator: fix32, divisor: u16, reciprocal: u16)
     } else {
         quotient
     }
+}
+
+/// Floor a nonnegative ratio with a known FRCP error below half a unit.
+/// The caller proves the bound and that the rounded product fits signed i32.
+/// SHR24 keeps eight fractional bits, so adding 128 before the last shift
+/// gives either floor(n/d) or its successor. Only the latter needs fixing.
+#[inline]
+pub fn bounded_quotient(n: fix32, d: fix32, inverse: fix32) -> fix32 {
+    let rounded = (fmul_shr24(n, inverse) + fix32::from_words(128, 0))
+        * fix32::from_words(256, 0);
+    if fmul_lo32(rounded, d) > n {
+        return rounded - fix32::from_words(1, 0);
+    }
+    rounded
 }
 
 /// Exact signed quotient. INT_MIN/-1 wraps; zero divisor halts with 0x7b01.
@@ -218,51 +261,24 @@ pub fn div(numerator: fix32, denominator: fix32) -> fix32 {
     quotient
 }
 
-fn q12_ratio(value: i16, denominator: u16) -> i16 {
-    let mut magnitude = value as u16;
-    if value < 0i16 {
-        magnitude = 0u16 - magnitude;
-    }
-    if denominator < 2048 || denominator > 32768 || magnitude > 4096 {
-        let numerator = shl(from_i16(value), 12);
-        return div(numerator, fix32::from_words(denominator, 0)).lo_bits() as i16;
-    }
-    let mut quotient = 0u16;
-    // The integer part is at most two. The remaining 12 fractional steps
-    // each keep a remainder below denominator and fit in an unsigned word.
-    if magnitude >= denominator {
-        magnitude -= denominator;
-        quotient += 1;
-    }
-    if magnitude >= denominator {
-        magnitude -= denominator;
-        quotient += 1;
-    }
-    let mut bit = 0u16;
-    while bit < 12 {
-        magnitude = magnitude << 1;
-        quotient = quotient << 1;
-        if magnitude >= denominator {
-            magnitude -= denominator;
-            quotient += 1;
-        }
-        bit += 1;
-    }
-    if value < 0i16 {
-        return 0i16 - (quotient as i16);
-    }
-    quotient as i16
-}
-
 /// Scale three signed components by 4096/denominator, truncating toward zero.
 /// The result narrows to its low 16 bits. Zero divisor halts with 0x7b01.
 pub fn scale3_q12(mut values: Array<i16>, denominator: u16) {
     if denominator == 0 {
         halt(0x7b01);
     }
+    let d = fix32::from_words(denominator, 0);
+    let inverse = frcp(d);
     let mut i = 0u16;
     while i < 3 {
-        values[i] = q12_ratio(values[i], denominator);
+        let v = values[i];
+        let numerator = shl(from_i16(v), 12);
+        if denominator >= 2048 && denominator <= 32768 && v >= -4096i16 && v <= 4096i16 {
+            let q = bounded_quotient(numerator.abs(), d, inverse).lo_bits() as i16;
+            values[i] = if v < 0i16 { 0i16 - q } else { q };
+        } else {
+            values[i] = div(numerator, d).lo_bits() as i16;
+        }
         i += 1;
     }
 }

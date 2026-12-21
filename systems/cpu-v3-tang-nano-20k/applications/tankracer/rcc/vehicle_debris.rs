@@ -128,15 +128,7 @@ pub fn step(state: Array<u16>, owners: &Owners, own: u16, input: &Input, c: &Con
                 let velocity = vec3::load_words(row, 0);
                 let vy = velocity.y() - gravity;
                 fix32::store_words(row, 2, vy);
-                let delta = if dt == fix32::from_words(50, 0) {
-                    crate::track_effects::displacement50(vec3::new(velocity.x(), vy, velocity.z()))
-                } else {
-                    vec3::new(
-                        crate::track_effects::trunc_scale(fmul_lo32(dt, velocity.x()), shift8),
-                        crate::track_effects::trunc_scale(fmul_lo32(dt, vy), shift8),
-                        crate::track_effects::trunc_scale(fmul_lo32(dt, velocity.z()), shift8),
-                    )
-                };
+                let delta = integer::displacement(vec3::new(velocity.x(), vy, velocity.z()), dt);
                 let position = vec3::load_words(row, 6) + delta;
                 vec3::store_words(row, 6, position);
                 if position.y() < floor {

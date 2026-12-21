@@ -53,30 +53,10 @@ pub fn angle(table: Array<i16>, num: fix32, den: fix32) -> fix32 {
                 denominator = fmul_lo32(b, fix32::from_words(128, 0));
             }
 
-            // The quotient is at most 256 and the divisor is below 2^23.
-            // Thus an in-range estimate can be checked using a signed
-            // remainder without a product or subtraction wrapping.
-            let limit = fix32::from_words(256, 0);
-            let mut index = fmul_shr24(numerator, frcp(denominator)) * limit;
-            let mut exact = false;
-            if index >= zero && index <= limit {
-                let mut remainder = numerator - fmul_lo32(index, denominator);
-                let one = fix32::from_words(1, 0);
-                if remainder < zero {
-                    index = index - one;
-                    remainder = remainder + denominator;
-                } else if remainder >= denominator {
-                    index = index + one;
-                    remainder = remainder - denominator;
-                }
-                exact = remainder >= zero && remainder < denominator;
-            }
-            if !exact {
-                index = integer::div(numerator, denominator);
-            }
-            if index < zero || index > limit {
-                return fix32::from_words(65535, 65535);
-            }
+            // n/d < 257. For d in 128..2^23, |d*FRCP(d) - 2^32| <=
+            // 8_323_072, so the estimate misses by < 0.499. A rounded
+            // 257 requires n/d > 256, possible only for small d.
+            let index = integer::bounded_quotient(numerator, denominator, frcp(denominator));
             value = trig_lookup::index(table, index.lo_bits());
             if complement {
                 value = quarter - value;
@@ -138,15 +118,7 @@ pub fn rotate(m: Array<u16>, base: u16, axis: u16, a: fix32, table: Array<i16>) 
 }
 #[inline]
 fn rotate_shift(v: vec3) -> vec3 {
-    // ABS wraps INT_MIN. The multiply then arithmetic-shifts by 12,
-    // preserving legacy signed truncation even at that boundary.
-    let shift16 = fix32::from_words(1, 0);
-    let sign = v * shift16 * shift16;
-    // Convert raw -1/0 to Q16.16 1/0 without extracting the lanes.
-    let half_mask = sign * fix32::from_words(0, 0x8000);
-    let magnitude = v.abs() * fix32::from_words(16, 0);
-    let negative = magnitude * (half_mask + half_mask);
-    magnitude - negative - negative
+    integer::trunc_scale3(v, fix32::from_words(16, 0))
 }
 fn transform(m: Array<u16>, base: u16, v: Array<u16>, vb: u16, i: u16) -> fix32 {
     let row = (base + i) * 2;
@@ -165,20 +137,9 @@ fn transform(m: Array<u16>, base: u16, v: Array<u16>, vb: u16, i: u16) -> fix32 
 #[inline]
 fn normalize_component(value: fix32, denominator: fix32, reciprocal: fix32) -> fix32 {
     let numerator = fmul_lo32(value.abs(), fix32::from_words(4096, 0));
-    let estimate = fmul_shr24(numerator, reciprocal);
-    let mut quotient = estimate * fix32::from_words(256, 0);
-    let mut remainder = numerator - fmul_lo32(quotient, denominator);
-    let one = fix32::from_words(1, 0);
-    if remainder < fix32::zero() {
-        quotient = quotient - one;
-        remainder = remainder + denominator;
-    } else if remainder >= denominator {
-        quotient = quotient + one;
-        remainder = remainder - denominator;
-    }
-    if remainder < fix32::zero() || remainder >= denominator {
-        return integer::div(fmul_lo32(value, fix32::from_words(4096, 0)), denominator);
-    }
+    // For a checked Q12 row d is 2048..26624. The ratio is at most
+    // 8192, with FRCP error below 0.326 and a product below 2^26.
+    let quotient = integer::bounded_quotient(numerator, denominator, reciprocal);
     if value < fix32::zero() {
         return -quotient;
     }
@@ -436,15 +397,14 @@ pub fn polar_round(m: fix32, r: fix32, residue: u16) -> fix32 {
     base
 }
 fn narrow_q12(matrix: Array<u16>) -> bool {
-    let mut i = 0u16;
-    while i < 9 {
-        let v = get(matrix, i);
-        if v < n(-8192) || v > n(8192) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    let x = vec3::load_words(matrix, 0);
+    let y = vec3::load_words(matrix, 6);
+    let z = vec3::load_words(matrix, 12);
+    // Check signed extrema directly. ABS alone would miss INT_MIN.
+    let lo = x.min(y).min(z);
+    let hi = x.max(y).max(z);
+    lo.x().min(lo.y()).min(lo.z()) >= n(-8192)
+        && hi.x().max(hi.y()).max(hi.z()) <= n(8192)
 }
 // 0 uses wide arithmetic; 1 changed the input; 2 leaves it bit-identical.
 fn polar_fpu(a: Array<u16>, b: Array<u16>, g: Array<u16>) -> u16 {

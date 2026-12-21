@@ -186,6 +186,8 @@ pub fn finish_rates(rates: Array<u16>, dt: fix32) {
         reciprocal = 1985;
     } else if dt == fix32::from_words(34, 0) {
         reciprocal = 1927;
+    } else if dt == fix32::from_words(50, 0) {
+        reciprocal = 1310;
     }
     let mut word = 0u16;
     while word < 8 {

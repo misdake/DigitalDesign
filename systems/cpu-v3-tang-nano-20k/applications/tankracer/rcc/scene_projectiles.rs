@@ -80,18 +80,9 @@ pub fn advance(
     vec4::store_words(words, 0, vec4::load_words(raw, 2));
     vec4::store_words(words, 8, vec4::load_words(raw, 10));
     vec4::store_words(words, 16, vec4::load_words(raw, 18));
-    unsafe {
-        write_dseg_page(3, saved3);
-        write_dseg_page(
-            2,
-            scene_creation::page(
-                weapons,
-                1,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = projectile::view(at(scene_creation::record(weapons, id, 2), 30));
+    unsafe { write_dseg_page(3, saved3) };
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let state = projectile::view(at(scene_creation::select_record(weapons, 1, pool_slot, 2), 30));
     let view = projectile::Pose {
         position: pose.as_array(),
         basis: at(pose.as_array(), 6),
@@ -172,17 +163,8 @@ pub fn finish(
         return n(-4);
     }
     let saved = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                1,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = projectile::view(at(scene_creation::record(weapons, id, 3), 30));
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let state = projectile::view(at(scene_creation::select_record(weapons, 1, pool_slot, 3), 30));
     let status = projectile_trail::fade(&state, frame.dt);
     unsafe {
         write_dseg_page(3, saved);
@@ -203,17 +185,8 @@ pub fn reflect(
         return n(-4);
     }
     let saved3 = read_dseg_page(3);
-    unsafe {
-        write_dseg_page(
-            3,
-            scene_creation::page(
-                weapons,
-                1,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let probe = projectile::view(at(scene_creation::record(weapons, id, 3), 30));
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let probe = projectile::view(at(scene_creation::select_record(weapons, 1, pool_slot, 3), 30));
     let kind = attitude::get(probe.core, 2);
     unsafe {
         write_dseg_page(3, saved3);
@@ -240,18 +213,9 @@ pub fn reflect(
     vec4::store_words(words, 0, vec4::load_words(raw, 2));
     vec4::store_words(words, 8, vec4::load_words(raw, 10));
     vec4::store_words(words, 16, vec4::load_words(raw, 18));
-    unsafe {
-        write_dseg_page(3, saved3);
-        write_dseg_page(
-            2,
-            scene_creation::page(
-                weapons,
-                1,
-                weapons.directory[id * weapons.directory_stride + 1],
-            ),
-        );
-    }
-    let state = projectile::view(at(scene_creation::record(weapons, id, 2), 30));
+    unsafe { write_dseg_page(3, saved3) };
+    let pool_slot = weapons.directory[id * weapons.directory_stride + 1];
+    let state = projectile::view(at(scene_creation::select_record(weapons, 1, pool_slot, 2), 30));
     let view = projectile::Pose {
         position: pose.as_array(),
         basis: at(pose.as_array(), 6),

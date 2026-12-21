@@ -255,6 +255,11 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     selection: Some("tankracer_combined"),
     options: &[
         BuildOption::environment(
+            "geometry",
+            "TANKRACER_GEOMETRY",
+            OptionValues::Choices(&["stock", "resident", "shared"]),
+        ),
+        BuildOption::environment(
             "preset",
             "TANKRACER_PRESET",
             OptionValues::Choices(&["20fps", "30fps"]),
