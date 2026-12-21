@@ -244,14 +244,22 @@ cycle, and the system holds the CPU for the D-cache sweep.
 A read or write-allocate miss issues one aligned line request; the system arbiter
 streams four ordered 64-bit beats at 54 MHz. Each beat writes four words directly
 through the four BSRAM ports, and tag/valid state commits only on the fourth
-error-free beat. Both caches capture a read miss's requested halfword directly into
-its final response register when that beat arrives, without another refill-only
-16-bit payload slot. Response-valid remains low until the complete error-free
-line is committed. A later refill error clears this payload and publishes an
-error; write-allocate stores still complete with zero response data, and LCOPY
-never publishes a CPU data response. Once valid, the response remains held until
-consumed. The victim is invalid throughout refill, so an error or invalidate
-cannot expose a partial line. Dirty eviction primes the synchronous DPB outputs,
+error-free beat.
+
+Both caches publish a read miss on the beat containing the requested word.
+The response slot holds that word under backpressure and is released exactly
+once. A write-allocate store acknowledges the first successful read beat with
+zero data. The cache remains occupied until the line commits. LCOPY waits for
+the full source and never returns CPU data.
+
+The board port rejects malformed descriptors before the first data beat.
+An error before or on the requested beat rejects the access. A later error
+after publication violates the port contract. The affected cache stops until
+reset, preserving any held response and keeping the victim invalid. This
+does not undo an already consumed word. Ports with recoverable late errors
+need a buffering adapter. No parity or ECC error is inferred from SDRAM data.
+
+Dirty eviction primes the synchronous DPB outputs,
 then streams four ordered 64-bit beats without a private line buffer. The board
 gearbox pairs/splits those logical beats against the 32-bit SDRAM controller at
 the related 108 MHz clock. The cold-boot loader keeps

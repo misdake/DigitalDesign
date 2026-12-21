@@ -595,7 +595,11 @@ always @(posedge clk) begin
                 state <= ST_LINE_RECEIVE;
             end
             ST_LINE_RECEIVE: if (memory_response_valid) begin
-                if (memory_error) begin
+                if (memory_error && !line_copy_active && !line_clean_active &&
+                    refill_beat > (pending_write ? 2'd0 : pending_word[3:2])) begin
+                    // No second response after a port protocol violation.
+                    state <= ST_FAULT;
+                end else if (memory_error) begin
                     sweep_active <= 1;
                     sweep_set <= 0;
                     if (line_copy_active) begin
@@ -618,17 +622,20 @@ always @(posedge clk) begin
                     end
                     state <= ST_IDLE;
                 end else begin
-                    // No older response can coexist with this miss. Capture
-                    // into its final held slot, but publish valid only after
-                    // all four beats succeed (a later error still clears it).
-                    if (!pending_write && !line_copy_active &&
-                        refill_beat == pending_word[3:2])
-                        case (pending_word[1:0])
+                    // A legal line read cannot fail after its first data.
+                    // Keep the cache busy until the full line is installed.
+                    if (!line_copy_active && !line_clean_active &&
+                        refill_beat == (pending_write ? 2'd0 : pending_word[3:2])) begin
+                        response_error <= 0;
+                        response_valid <= 1;
+                        if (pending_write) response_data <= 0;
+                        else case (pending_word[1:0])
                             0: response_data <= memory_read_data[15:0];
                             1: response_data <= memory_read_data[31:16];
                             2: response_data <= memory_read_data[47:32];
                             default: response_data <= memory_read_data[63:48];
                         endcase
+                    end
                     if (refill_beat == 3) begin
                         if (line_copy_active) begin
                             wb_way <= pending_way;
@@ -637,10 +644,6 @@ always @(posedge clk) begin
                             wb_beat <= 0;
                             state <= ST_WB_PRIME;
                         end else begin
-                            if (pending_write)
-                                response_data <= 16'b0;
-                            response_error <= 0;
-                            response_valid <= 1;
                             state <= ST_IDLE;
                         end
                     end else refill_beat <= refill_beat + 1'b1;

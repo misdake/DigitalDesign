@@ -73,7 +73,7 @@ fn instruction_wrapper_matches_rtl_for_held_error_refill_and_invalidation() {
                 i.memory_read_data = (0..4).fold(0, |v, k| {
                     v | u64::from(pattern(r.address + u32::from(r.beat) * 4 + k)) << (k * 16)
                 });
-                i.memory_error = r.error && r.beat == 2;
+                i.memory_error = r.error && r.beat == 0;
             }
             if r.address == 0x120 && counts[&0x120] == 2 && r.beat == 1 && !invalidated {
                 i.invalidate_all = true;

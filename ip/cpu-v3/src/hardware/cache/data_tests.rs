@@ -160,6 +160,12 @@ impl Harness {
             }
             if out.cpu_response_valid {
                 assert!(!out.cpu_error);
+                // A response can precede line installation. These helpers
+                // issue single-pulse maintenance commands immediately after access.
+                while self.transfer.is_some() {
+                    let drain = self.step(idle());
+                    assert!(!drain.cpu_response_valid);
+                }
                 return out.cpu_read_data as u16;
             }
         }
@@ -497,7 +503,7 @@ fn verify_data_cache_lifecycle_goldens() {
 }
 
 #[test]
-#[ignore = "final-slot early capture and late-error hold under portable and official DPB models"]
+#[ignore = "critical word return and late-fault stop under portable and official DPB models"]
 fn verify_data_cache_response_slot_goldens() {
     let (mut circuit, (input, output)) = build_circuit(|| {
         let input = CpuV3DataCacheInput::allocate();
@@ -516,10 +522,14 @@ fn verify_data_cache_response_slot_goldens() {
     };
     let mut reset = idle();
     reset.reset = true;
-    step(reset);
+    step(reset.clone());
     let mut scenario = 0;
     for failed_beat in [None, Some(0), Some(1), Some(2), Some(3)] {
-        for requested_word in 0..16 {
+        // Include a write to the last word: its acknowledgement depends on
+        // descriptor success, not the arrival of the word being replaced.
+        let reads = (0..16).map(|word| (false, word));
+        for (write, requested_word) in reads.chain([(true, 15)]) {
+            let response_beat = if write { 0 } else { requested_word / 4 };
             let mut ready = false;
             for _ in 0..100 {
                 if step(idle()).cpu_request_ready {
@@ -532,9 +542,11 @@ fn verify_data_cache_response_slot_goldens() {
             let line_address = 0x1000 + scenario * 16;
             let address = line_address + requested_word;
             let pattern = |word: u64| (0x5371 ^ word ^ ((word & 127) << 9)) as u16;
-            let expected = pattern(address);
+            let expected = if write { 0 } else { pattern(address) };
             let mut request = idle();
             request.cpu_request_valid = true;
+            request.cpu_write = write;
+            request.cpu_write_data = 0x651d;
             request.cpu_address = address;
             request.cpu_response_ready = false;
             assert!(step(request).cpu_request_ready);
@@ -557,7 +569,7 @@ fn verify_data_cache_response_slot_goldens() {
                     let mut gap = idle();
                     gap.cpu_response_ready = false;
                     let out = step(gap);
-                    assert!(!out.cpu_response_valid);
+                    assert_eq!(out.cpu_response_valid, captured);
                     if captured {
                         assert_eq!(out.cpu_read_data, u64::from(expected));
                     }
@@ -570,11 +582,13 @@ fn verify_data_cache_response_slot_goldens() {
                     .map(|lane| u64::from(pattern(line_address + beat * 4 + lane)) << (16 * lane))
                     .fold(0, |a, b| a | b);
                 assert!(step(receive).memory_response_ready);
-                captured |= requested_word / 4 == beat;
+                captured |= response_beat == beat;
                 if failed_beat == Some(beat) {
                     break;
                 }
             }
+            let late = failed_beat.is_some_and(|beat| beat > response_beat);
+            let rejected = failed_beat.is_some() && !late;
             for _ in 0..6 {
                 let mut hold = idle();
                 hold.cpu_response_ready = false;
@@ -582,17 +596,18 @@ fn verify_data_cache_response_slot_goldens() {
                 hold.cpu_address = address + 16;
                 let out = step(hold);
                 assert!(out.cpu_response_valid && !out.cpu_request_ready);
-                assert_eq!(out.cpu_error, failed_beat.is_some());
+                assert_eq!(out.cpu_error, rejected);
                 assert_eq!(
                     out.cpu_read_data,
-                    if failed_beat.is_some() {
-                        0
-                    } else {
-                        u64::from(expected)
-                    }
+                    if rejected { 0 } else { u64::from(expected) }
                 );
             }
             step(idle());
+            if late {
+                let stopped = step(idle());
+                assert!(!stopped.cpu_request_ready && !stopped.cpu_response_valid);
+                step(reset.clone());
+            }
         }
     }
     let replay = trace_tb(&trace);

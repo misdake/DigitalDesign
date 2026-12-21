@@ -135,11 +135,19 @@ fn transact(
                 value.cpu_error,
                 memory.requests - requests_before,
             );
-            // An error-terminated line response drops the model's
-            // unsent beats, exactly like the arbiter drops them.
-            memory.beats.clear();
-            drive(circuit, input, None, true, None, false);
+            // Taking the requested word no longer terminates a refill.
+            if value.cpu_error {
+                memory.beats.clear();
+            }
             circuit.clock_tick();
+            loop {
+                drive(circuit, input, None, true, memory.beats.pop_front(), false);
+                circuit.execute_gates();
+                circuit.clock_tick();
+                if memory.beats.is_empty() {
+                    break;
+                }
+            }
             return result;
         }
         circuit.clock_tick();
@@ -270,7 +278,7 @@ fn refill_error_aborts_without_installing_a_partial_line() {
     for address in 0x120..0x130 {
         memory.words.insert(address, (0x8000 | address) as u16);
     }
-    memory.error_on_beat = Some(3);
+    memory.error_on_beat = Some(0);
     assert_eq!(
         transact(&mut circuit, &input, &output, &mut memory, false, 0x123, 0),
         (0, true, 1)
@@ -569,6 +577,9 @@ fn cosim_read(
         if out.cpu_response_valid {
             let data = out.cpu_read_data;
             cosim_step(circuit, input, output, memory, None, true, false, trace);
+            while !memory.beats.is_empty() {
+                cosim_step(circuit, input, output, memory, None, false, false, trace);
+            }
             return data;
         }
     }

@@ -27,8 +27,8 @@ always @(posedge clk) begin
  end else if(active)begin
   memory_response_valid<=1;
   memory_read_data<={pattern(line+beat*4+3),pattern(line+beat*4+2),pattern(line+beat*4+1),pattern(line+beat*4)};
-  memory_error<=fail_enabled && line==fail_line && beat==2;
-  if(beat==3 || (fail_enabled && line==fail_line && beat==2))active<=0;
+  memory_error<=fail_enabled && line==fail_line && beat==0;
+  if(beat==3 || (fail_enabled && line==fail_line && beat==0))active<=0;
   else beat<=beat+1;
  end
 end

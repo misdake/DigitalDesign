@@ -35,9 +35,9 @@ task cold_read;
       $fatal(1,"unexpected read request");
     @(posedge clk); @(negedge clk);
     for(beat=0; beat<4 && (fail_beat<0 || beat<=fail_beat); beat=beat+1) begin
-      // Deliberate gaps: an early-captured halfword may not publish success.
+      // Deliberate gaps: a held word must survive the rest of the refill.
       repeat(beat+1) begin
-        if(cpu_response_valid) $fatal(1,"response published before terminal beat");
+        if(cpu_response_valid !== (beat > word_at/4)) $fatal(1,"response not aligned with requested beat");
         @(posedge clk); @(negedge clk);
       end
       memory_response_valid=1;
@@ -47,23 +47,23 @@ task cold_read;
                         pattern(line_address+4*beat+1),
                         pattern(line_address+4*beat)};
       @(posedge clk); #1;
-      if(beat==fail_beat) begin
+      if(beat==fail_beat && beat<=word_at/4) begin
         if(!cpu_response_valid || !cpu_error || cpu_read_data!==0)
-          $fatal(1,"late error did not override captured word=%0d prefix=%0d",word_at,fail_beat);
+          $fatal(1,"request error did not reject word=%0d prefix=%0d",word_at,fail_beat);
       end else begin
-        if(cpu_response_valid !== (beat==3)) $fatal(1,"response calendar changed");
-        if(beat==3 && cpu_read_data!==expected)
+        if(cpu_response_valid !== (beat>=word_at/4)) $fatal(1,"response calendar changed");
+        if(beat>=word_at/4 && cpu_read_data!==expected)
           $fatal(1,"published payload wrong word=%0d beat=%0d",word_at,beat);
       end
       @(negedge clk); memory_response_valid=0; memory_error=0;
     end
-    if(!cpu_response_valid || cpu_error !== (fail_beat>=0))
+    if(!cpu_response_valid || cpu_error !== (fail_beat>=0 && fail_beat<=word_at/4))
       $fatal(1,"missing terminal result");
     // Backpressure holds the published result.
     cpu_request_valid=0;
     repeat(6) begin
       if(!cpu_response_valid ||
-          cpu_read_data !== (fail_beat>=0 ? 16'd0 : expected))
+          cpu_read_data !== (fail_beat>=0 && fail_beat<=word_at/4 ? 16'd0 : expected))
         $fatal(1,"held response corrupted");
       @(posedge clk); @(negedge clk);
     end
@@ -71,6 +71,15 @@ task cold_read;
     @(posedge clk); #1;
     if(cpu_response_valid) $fatal(1,"response not released");
     @(negedge clk); cpu_response_ready=0;
+    if(fail_beat > word_at/4) begin
+      // A late port fault cannot produce another response or install a line.
+      repeat(4) begin
+        if(cpu_request_ready || cpu_response_valid || memory_request_valid)
+          $fatal(1,"late fault failed to stop cache");
+        @(negedge clk);
+      end
+      reset=1; @(negedge clk); reset=0;
+    end
   end
 endtask
 

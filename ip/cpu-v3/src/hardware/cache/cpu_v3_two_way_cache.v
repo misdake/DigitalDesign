@@ -36,6 +36,7 @@ localparam [3:0] ST_WORD_REQUEST = 3;
 localparam [3:0] ST_WORD_RESPONSE = 4;
 localparam [3:0] ST_LINE_REQUEST = 5;
 localparam [3:0] ST_LINE_RECEIVE = 6;
+localparam [3:0] ST_FAULT = 7;
 
 reg [3:0] state = ST_IDLE;
 reg lookup_valid = 0;
@@ -44,9 +45,8 @@ reg [31:0] pending_address = 0;
 reg [15:0] pending_write_data = 0;
 reg [2:0] refill_beat = 0;
 reg pending_way = 0;
-// A miss owns the already-free final response slot. Capture the requested
-// word there as its beat arrives, but publish valid only after all four
-// error-free beats. A later error replaces the speculative payload with zero.
+// The port rejects malformed reads before data. Release only the
+// requested beat here. Keep the victim invalid until the tag commits.
 reg [15:0] response_data = 0;
 reg response_error = 0;
 reg response_valid = 0;
@@ -234,27 +234,32 @@ always @(posedge clk) begin
             end
 
             ST_LINE_RECEIVE: if (memory_response_valid) begin
-                if (memory_error) begin
+                if (memory_error && refill_beat > pending_word[3:2]) begin
+                    // A port protocol violation cannot revoke a published word.
+                    // Stop accepting fetches until reset. Never reply twice.
+                    state <= ST_FAULT;
+                end else if (memory_error) begin
                     response_data <= 0;
                     response_error <= 1;
                     response_valid <= 1;
                     state <= ST_IDLE;
                 end else begin
-                    if (refill_beat == pending_word[3:2])
+                    if (refill_beat == pending_word[3:2]) begin
+                        response_error <= 0;
+                        response_valid <= 1;
                         case (pending_word[1:0])
                             0: response_data <= memory_read_data[15:0];
                             1: response_data <= memory_read_data[31:16];
                             2: response_data <= memory_read_data[47:32];
                             default: response_data <= memory_read_data[63:48];
                         endcase
-                    if (refill_beat == 3) begin
-                    response_error <= 0;
-                    response_valid <= 1;
-                    state <= ST_IDLE;
-                    end else refill_beat <= refill_beat + 1'b1;
+                    end
+                    if (refill_beat == 3) state <= ST_IDLE;
+                    else refill_beat <= refill_beat + 1'b1;
                 end
             end
 
+            ST_FAULT: begin end
             default: state <= ST_IDLE;
         endcase
 

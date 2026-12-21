@@ -254,7 +254,9 @@ impl CpuV3DataCacheState {
                 };
                 self.pending_read_word = None;
                 self.response_error = false;
-                self.response_valid = true;
+                if self.phase != DataMemoryPhase::ReadReceive {
+                    self.response_valid = true;
+                }
                 self.request = None;
                 self.phase = DataMemoryPhase::Idle;
             }
@@ -832,23 +834,31 @@ impl Module for CpuV3DataCache {
                 state.apply_action(action);
             }
             DataMemoryPhase::ReadReceive if input.memory_response_valid => {
-                if input.memory_error {
+                let cpu = !state.line_copy_active && !state.line_clean_active;
+                // A store can retire on the first successful refill beat.
+                // Ownership of the cache itself lasts through line commit.
+                let target = state.pending_read_word.unwrap_or(0);
+                if input.memory_error && cpu && state.beat > target / 4 {
+                    state.phase = DataMemoryPhase::Fault;
+                } else if input.memory_error {
                     state.fail_transaction();
                 } else {
                     let word = 4 * state.beat;
-                    if let Some(requested_word) = state.pending_read_word {
-                        if (word..word + 4).contains(&requested_word) {
-                            state.response_data =
-                                (input.memory_read_data >> (16 * (requested_word - word))) as u16;
-                        }
+                    if cpu && state.beat == target / 4 {
+                        state.response_valid = true;
+                        state.response_error = false;
+                        state.response_data = if state.pending_read_word.is_some() {
+                            (input.memory_read_data >> (16 * (target - word))) as u16
+                        } else {
+                            0
+                        };
                     }
                     state.words[word] = input.memory_read_data as u16;
                     state.words[word + 1] = (input.memory_read_data >> 16) as u16;
                     state.words[word + 2] = (input.memory_read_data >> 32) as u16;
                     state.words[word + 3] = (input.memory_read_data >> 48) as u16;
                     if state.beat == CPU_V3_CACHE_MEMORY_BEATS - 1 {
-                        // The RTL writes the banks during the receive beats and
-                        // responds on the last one; there is no drain phase.
+                        // Commit the line without publishing the same response twice.
                         state.beat = 0;
                         let action = state
                             .cache

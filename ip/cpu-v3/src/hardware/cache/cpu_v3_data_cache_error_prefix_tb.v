@@ -123,6 +123,7 @@ task access;
     if(!wr && cpu_read_data!==expected)
       $fatal(1,"read mismatch at %h: %h != %h",address,cpu_read_data,expected);
     cpu_response_ready=1; @(posedge clk); #1; cpu_response_ready=0;
+    while(!maintenance_ready) @(negedge clk);
   end
 endtask
 
@@ -165,7 +166,8 @@ initial begin
  for(e=0;e<4;e=e+1)begin
   access(1,32'h20,16'h65ac,0);
   @(negedge clk);inject_read_error=1;read_error_index=e;
-  cpu_write=0;cpu_address=32'h100+16*e;cpu_request_valid=1;
+  cpu_write=0;cpu_address=32'h100+16*e+15; // Request the final beat so each fault precedes delivery.
+  cpu_request_valid=1;
   @(posedge clk);@(negedge clk);cpu_request_valid=0;
   while(!cpu_response_valid)@(posedge clk);
   #1;if(!cpu_error)$fatal(1,"refill error lost at beat %0d",e);

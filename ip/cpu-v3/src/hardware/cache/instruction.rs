@@ -170,6 +170,7 @@ enum State {
     WordResponse,
     LineRequest,
     LineReceive,
+    Fault,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -412,9 +413,14 @@ impl<I: CpuV3CacheImage> Module for CpuV3TwoWayCacheWithImage<I> {
                     next.state = State::LineReceive;
                 }
             }
+            State::Fault => {}
             State::LineReceive => {
                 if input.memory_response_valid {
-                    if input.memory_error {
+                    if input.memory_error && usize::from(state.refill_beat) > word / 4 {
+                        // A late error violates the port contract. Block further
+                        // fetches instead of reporting it on a younger request.
+                        next.state = State::Fault;
+                    } else if input.memory_error {
                         next.response_data = 0;
                         next.response_error = true;
                         next.response_valid = true;
@@ -429,6 +435,8 @@ impl<I: CpuV3CacheImage> Module for CpuV3TwoWayCacheWithImage<I> {
                             }
                         }
                         if first_word <= word && word < first_word + 4 {
+                            next.response_valid = true;
+                            next.response_error = false;
                             next.response_data =
                                 (input.memory_read_data >> (16 * (word - first_word))) as u16;
                         }
@@ -442,8 +450,6 @@ impl<I: CpuV3CacheImage> Module for CpuV3TwoWayCacheWithImage<I> {
                                 next.tags[state.pending_way][set] = tag;
                                 next.victim[set] = 1 - state.pending_way;
                             }
-                            next.response_error = false;
-                            next.response_valid = true;
                             next.state = State::Idle;
                         } else {
                             next.refill_beat += 1;

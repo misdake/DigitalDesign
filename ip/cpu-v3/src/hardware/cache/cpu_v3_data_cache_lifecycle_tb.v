@@ -123,6 +123,8 @@ task access;
     if(!wr && cpu_read_data!==expected)
       $fatal(1,"read mismatch at %h: %h != %h",address,cpu_read_data,expected);
     cpu_response_ready=1; @(posedge clk); #1; cpu_response_ready=0;
+    // The consumer can resume before the cache accepts maintenance.
+    while(!maintenance_ready) @(negedge clk);
   end
 endtask
 

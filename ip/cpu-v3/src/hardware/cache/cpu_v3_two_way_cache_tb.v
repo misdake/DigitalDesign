@@ -221,6 +221,7 @@ initial begin
     reset <= 0;
 
     read_word(32'h0000_0123, 16'h8123);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 1 || beats_served != 4)
         $fatal(1, "miss did not refill exactly one line as four beats");
     if (drain_cycles != 0)
@@ -228,6 +229,7 @@ initial begin
     read_hit_burst(32'h0000_0128);
     read_hit_word(32'h0000_012e, 16'h812e);
     read_hit_word(32'h0000_012f, 16'h812f);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 1)
         $fatal(1, "line hit reached memory");
 
@@ -237,6 +239,7 @@ initial begin
         $fatal(1, "write-through word transaction malformed");
     read_word(32'h0000_0123, 16'h4567);
     read_word(32'h0000_0122, 16'h8122);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 1)
         $fatal(1, "written line did not stay resident or parity neighbor caused a refill");
 
@@ -244,28 +247,35 @@ initial begin
     @(posedge clk);
     invalidate_all <= 0;
     read_word(32'h0000_0123, 16'h8123);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 2 || beats_served != 8)
         $fatal(1, "full invalidate did not invalidate the line");
 
     inject_error <= 1;
-    read_word_expect_error(32'h0000_0523);
+    read_word_expect_error(32'h0000_052b);
     inject_error <= 0;
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 3 || beats_served != 11)
         $fatal(1, "error beat did not terminate the line response");
     read_word(32'h0000_0523, 16'h8523);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 4 || beats_served != 15)
         $fatal(1, "errored line must not have been installed");
     read_word(32'h0000_0123, 16'h8123);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 4)
         $fatal(1, "second same-set line did not use the invalid way");
 
     read_word(32'h0000_0923, 16'h8923);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 5 || beats_served != 19)
         $fatal(1, "third same-set line did not refill");
     read_word(32'h0000_0523, 16'h8523);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 5)
         $fatal(1, "deterministic replacement evicted the wrong way");
     read_word(32'h0000_0123, 16'h8123);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != 6 || beats_served != 23)
         $fatal(1, "deterministic victim was not replaced");
 
@@ -283,6 +293,7 @@ initial begin
         end
     join
     read_word(32'h0000_0d23, 16'h8d23);
+    while (!cpu_request_ready) @(negedge clk);
     if (line_requests != line_requests_before_invalidate + 2)
         $fatal(1, "invalidate during refill exposed a stale installed line");
 

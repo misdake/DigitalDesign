@@ -717,7 +717,7 @@ impl TangNano20K {
                 // The state-to-address path limits the two-bit grid GPU fit.
                 // Keep the existing address-register I/O packing and clocks.
                 .add_cst_constraint(
-                    "INS_LOC \"u_sdram_bridge/u_controller/state_2_s0\" R[8:12]C[45:49];",
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_2_s0\" R[9:12]C[43:47];",
                 );
             // Preserve the qualified full-system RAM placement and the
             // SDRAM read-pair region. Keep pad and setup constraints intact.
