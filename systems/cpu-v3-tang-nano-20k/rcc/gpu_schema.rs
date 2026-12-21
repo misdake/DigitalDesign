@@ -201,6 +201,8 @@ pub const GPU_BIND_PLAN_VIEW_OFFSET: u16 = 2;
 pub const GPU_BIND_PLAN_WORLD_OFFSET: u16 = 3;
 pub const GPU_BIND_PLAN_PUSH_END: u16 = 4;
 pub const GPU_BIND_PLAN_CODE_WORDS: u16 = 5;
-pub const GPU_BIND_PLAN_DRAW_MODE: u16 = 6;
+// Native DRAW bits 8:3 select an optional 16-instruction vertex entry.
+const GPU_DRAW_ENTRY_MASK: u16 = 0x01f8;
+pub const GPU_BIND_PLAN_DRAW_FLAGS: u16 = 6;
 // Command staging may overwrite View192..223 only after payload publication.
 pub const GPU_SCRATCH_COMMAND: u16 = 160;

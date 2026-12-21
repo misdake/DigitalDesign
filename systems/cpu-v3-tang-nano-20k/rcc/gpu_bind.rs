@@ -177,7 +177,8 @@ fn gpu_bind_plan_fields(
     let world = mode & 3;
     #[cfg(gpu_debug)]
     {
-        if !scene_only && mode != 1 && mode != 3 && mode != 1 | GPU_BIND_TEMPLATE_MODE {
+        let base = mode & (65535 ^ GPU_DRAW_ENTRY_MASK);
+        if !scene_only && base != 1 && base != 3 && mode != 1 | GPU_BIND_TEMPLATE_MODE {
             return false;
         }
     }
@@ -259,10 +260,11 @@ fn gpu_bind_plan_fields(
     plan[GPU_BIND_PLAN_MODEL] = 0;
     plan[GPU_BIND_PLAN_VIEW_OFFSET] = 0;
     plan[GPU_BIND_PLAN_WORLD_OFFSET] = 0;
-    plan[GPU_BIND_PLAN_DRAW_MODE] = 0;
+    plan[GPU_BIND_PLAN_DRAW_FLAGS] = 0;
     if !scene_only {
         plan[GPU_BIND_PLAN_MODEL] = model.as_ptr().addr();
-        plan[GPU_BIND_PLAN_DRAW_MODE] = world;
+        // Entry is a draw field. It never changes the binding residency proof.
+        plan[GPU_BIND_PLAN_DRAW_FLAGS] = (world << 1) | (mode & GPU_DRAW_ENTRY_MASK);
     }
     let mut end = c[GPU_RECORD_PUSH_USED];
     let capacity = c[GPU_RECORD_PUSH_CAPACITY];
@@ -445,14 +447,14 @@ fn gpu_bind_commit(slot: u16, native: Array<u16>, plan: Array<u16>) {
         gpu_bind_copy(c, GPU_CB_MODEL_REVISION, model, GPU_MODEL_REVISION, 4);
     }
     c[GPU_RECORD_VALID] |= changes & 7;
-    if plan[GPU_BIND_PLAN_DRAW_MODE] != 0 {
+    if plan[GPU_BIND_PLAN_DRAW_FLAGS] != 0 {
         if changes & GPU_BIND_PLAN_TEMPLATE != 0 {
             c[GPU_RECORD_VALID] |= GPU_BIND_TEMPLATE_VALID;
         } else {
             c[GPU_RECORD_VALID] &= 65535 ^ GPU_BIND_TEMPLATE_VALID;
         }
     }
-    if plan[GPU_BIND_PLAN_DRAW_MODE] != 0 && changes & 13 != 0 {
+    if plan[GPU_BIND_PLAN_DRAW_FLAGS] != 0 && changes & 13 != 0 {
         if native[GPU_SCRATCH_BILLBOARD] == 0 {
             c[GPU_RECORD_VALID] |= GPU_BIND_RESPONSE_VALID;
         } else {

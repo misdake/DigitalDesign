@@ -53,6 +53,12 @@ class Sources:
         self._asset(symbol, payload, 'GPU_ASSET_ALIGNMENT',
                     f'AssetBytes={symbol}_BYTES')
 
+    def geometry_program(self, symbol, payload):
+        """Packed little-endian 64-bit GP words. Placement pads the last DMA block."""
+        if not 0 < len(payload) <= 4096 or len(payload) % 8:
+            raise ValueError('a geometry program needs 1..512 complete 64-bit instructions')
+        self.bytes(symbol, payload)
+
     def font(self, symbol, characters):
         """Select the shared base font and track its producer/data inputs."""
         import ui_font

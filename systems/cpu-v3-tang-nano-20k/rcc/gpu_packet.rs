@@ -52,6 +52,41 @@ fn gpu_packet_copy_plane(slot: u16, source: u16, destination: u16) -> bool {
     true
 }
 
+// A program sector is 16 complete 64-bit instructions. Reserve both fences
+// and all DMA words before writing any part of this operation to the CB.
+fn gpu_packet_upload_program(slot: u16, pc: u16, first: u16, blocks: u16) -> bool {
+    let c = gpu_record_data(slot);
+    if c[GPU_RECORD_PHASE] != RecordPhase::Ready as u16
+        || c[GPU_GROUP_RECORDING] != 0
+        || !gpu_record_preflight(slot, 4 + blocks * 2, c[GPU_RECORD_PUSH_USED])
+    {
+        return false;
+    }
+    let mut code = gpu_native_scratch();
+    code[0u16] = 3;
+    code[1u16] = 0x4000;
+    let mut at = 2u16;
+    let mut block = 0u16;
+    while block < blocks {
+        // Keep room for the trailing WAIT even on a full 512-word upload.
+        if at + 4 > GPU_API_STORAGE_CHUNK_WORDS {
+            if !gpu_record_append_reserved(slot, code, at, code, 0, c[GPU_RECORD_PUSH_USED]) {
+                return false;
+            }
+            at = 0;
+        }
+        let sector = first + block;
+        let local = (pc >> 2) + block * 4;
+        code[at] = (sector << 12) | gpu_packet_dma_fields(local, 3);
+        code[at + 1] = 0x1000 | (sector >> 4);
+        at += 2;
+        block += 1;
+    }
+    code[at] = 1;
+    code[at + 1] = 0x4000;
+    gpu_record_append_reserved(slot, code, at + 2, code, 0, c[GPU_RECORD_PUSH_USED])
+}
+
 fn gpu_packet_invalidate_textures(slot: u16) -> bool {
     let code: Buf<u16, 4> = Buf::new([3, 0x4000, 0, 0x9000]);
     // This command neither changes binding FFs nor writes framebuffer data.

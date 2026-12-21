@@ -1015,6 +1015,42 @@ fn gpu_api_copy_plane(slot: u16, s: Array<u16>, d: Array<u16>, kind: ResourceFac
     };
 }
 impl CommandBuffer {
+    /// Upload a packed GP asset between passes. A final partial block replaces
+    /// all 16 instructions, including the asset loader's zero padding.
+    ///
+    /// # Safety
+    /// Requires writable GP hardware. Supply immutable, placed microcode for
+    /// this address and preserve every entry used by subsequent draws.
+    pub unsafe fn upload_program(&mut self, pc: u16, asset: AssetBytes) {
+        let bytes = asset.byte_len_lo;
+        let blocks = asset.sector_count;
+        gpu_api_checked(
+            pc < 512
+                && pc & 15 == 0
+                && asset.byte_len_hi == 0
+                && bytes != 0
+                && bytes & 7 == 0
+                && bytes <= 4096
+                && blocks == (bytes + 127) >> 7
+                && blocks <= (512 - pc) >> 4,
+            GpuCheck::GeometryProgram,
+        );
+        let facts: Buf<u16, 4> = Buf::new([
+            asset.first_sector,
+            blocks,
+            ResourceFactKind::Buffer as u16,
+            GPU_FACT_READ,
+        ]);
+        let plan: Buf<u16, 1> = Buf::new([0; 1]);
+        if !gpu_record_resource_room(self.slot, facts.as_array(), 1, plan.as_array()) {
+            gpu_api_fail(GpuFault::ResourceConflict, self.slot, 0);
+        }
+        if !gpu_packet_upload_program(self.slot, pc, asset.first_sector, blocks) {
+            gpu_api_fail(GpuFault::RecorderOperation, self.slot, 0);
+        }
+        gpu_record_resource_commit(self.slot, facts.as_array(), 1, plan.as_array());
+    }
+
     /// The configured recording slot held by this buffer. Applications can
     /// use it to select resources with the same CPU and GPU ownership lifetime.
     pub fn slot_index(&self) -> u16 {
@@ -1426,10 +1462,34 @@ impl Pass {
         material: MaterialPtr,
         view: &TextureView,
     ) {
-        gpu_api_draw_textured(self.slot, transform, mesh, material, view);
+        gpu_api_draw_textured(self.slot, transform, mesh, material, view, 0);
+    }
+    /// # Safety
+    /// The selected vertex program must be resident and compatible with the
+    /// mesh and bindings at execution time, including on every replay.
+    pub unsafe fn draw_with_entry(
+        &mut self,
+        transform: TransformPtr,
+        mesh: MeshPtr,
+        material: MaterialPtr,
+        view: &TextureView,
+        entry: VertexEntry,
+    ) {
+        gpu_api_draw_textured(self.slot, transform, mesh, material, view, entry.flags);
     }
     pub fn draw_colored(&mut self, transform: TransformPtr, mesh: MeshPtr, material: MaterialPtr) {
-        gpu_api_draw_colored(self.slot, transform, mesh, material);
+        gpu_api_draw_colored(self.slot, transform, mesh, material, 0);
+    }
+    /// # Safety
+    /// Same residency and vertex format requirements as draw_with_entry.
+    pub unsafe fn draw_colored_with_entry(
+        &mut self,
+        transform: TransformPtr,
+        mesh: MeshPtr,
+        material: MaterialPtr,
+        entry: VertexEntry,
+    ) {
+        gpu_api_draw_colored(self.slot, transform, mesh, material, entry.flags);
     }
     /// Draw with a fixed unlit material packet. The pass supplies raster state, and
     /// the draw supplies tint and position.
@@ -1908,12 +1968,12 @@ impl Pass {
         view: &TextureView,
         facing: BillboardFacing,
     ) {
-        gpu_api_draw(
+        gpu_api_draw_textured(
             self.slot,
-            gpu_arena_resolve(transform.handle, GpuObjectKind::Transform),
+            transform,
             mesh,
-            gpu_arena_resolve(material.handle, GpuObjectKind::Material),
-            view.words.as_ptr(),
+            material,
+            view,
             facing as u16 + 1,
         );
     }
@@ -2102,6 +2162,7 @@ enum GpuCheck {
     UiGrid = 11,
     TargetBinding = 14,
     Prepared = 15,
+    GeometryProgram = 16,
 }
 
 fn gpu_api_object(large: bool, kind: GpuObjectKind) -> u16 {
@@ -2674,12 +2735,36 @@ pub enum BillboardFacing {
     CameraPlane,
 }
 
+/// Select a resident GP entry for a single draw, including all its meshlets.
+#[derive(Copy, Clone)]
+pub struct VertexEntry {
+    flags: u16,
+}
+impl VertexEntry {
+    pub const fn new(pc: u16) -> Self {
+        // The compact image has T at 128..192 and Matrix at 192..256
+        // and 448..512. A Matrix entry could resume into itself forever.
+        assert!(pc & 15 == 0 && (pc < 128 || (pc >= 256 && pc < 448)));
+        // Bit 8 distinguishes explicit PC 0 from the automatic entry.
+        Self {
+            flags: 0x100 | (pc >> 1),
+        }
+    }
+    pub const fn billboard(pc: u16, facing: BillboardFacing) -> Self {
+        let entry = Self::new(pc);
+        Self {
+            flags: entry.flags | (facing as u16 + 1),
+        }
+    }
+}
+
 fn gpu_api_draw_textured(
     slot: u16,
     transform: TransformPtr,
     mesh: MeshPtr,
     material: MaterialPtr,
     view: &TextureView,
+    vertex: u16,
 ) {
     gpu_api_draw(
         slot,
@@ -2687,17 +2772,23 @@ fn gpu_api_draw_textured(
         mesh,
         gpu_arena_resolve(material.handle, GpuObjectKind::Material),
         view.words.as_ptr(),
-        0,
+        vertex,
     );
 }
-fn gpu_api_draw_colored(slot: u16, transform: TransformPtr, mesh: MeshPtr, material: MaterialPtr) {
+fn gpu_api_draw_colored(
+    slot: u16,
+    transform: TransformPtr,
+    mesh: MeshPtr,
+    material: MaterialPtr,
+    vertex: u16,
+) {
     gpu_api_draw(
         slot,
         gpu_arena_resolve(transform.handle, GpuObjectKind::Transform),
         mesh,
         gpu_arena_resolve(material.handle, GpuObjectKind::Material),
         Ptr::from_addr(0),
-        0,
+        vertex,
     );
 }
 
@@ -2774,10 +2865,34 @@ impl PreparedPart {
         material: MaterialPtr,
         view: &TextureView,
     ) {
-        gpu_api_draw_textured(self.slot, transform, mesh, material, view);
+        gpu_api_draw_textured(self.slot, transform, mesh, material, view, 0);
+    }
+    /// # Safety
+    /// The selected vertex program must be resident and compatible with the
+    /// mesh and bindings at execution time, including on every replay.
+    pub unsafe fn draw_with_entry(
+        &mut self,
+        transform: TransformPtr,
+        mesh: MeshPtr,
+        material: MaterialPtr,
+        view: &TextureView,
+        entry: VertexEntry,
+    ) {
+        gpu_api_draw_textured(self.slot, transform, mesh, material, view, entry.flags);
     }
     pub fn draw_colored(&mut self, transform: TransformPtr, mesh: MeshPtr, material: MaterialPtr) {
-        gpu_api_draw_colored(self.slot, transform, mesh, material);
+        gpu_api_draw_colored(self.slot, transform, mesh, material, 0);
+    }
+    /// # Safety
+    /// Same residency and vertex format requirements as draw_with_entry.
+    pub unsafe fn draw_colored_with_entry(
+        &mut self,
+        transform: TransformPtr,
+        mesh: MeshPtr,
+        material: MaterialPtr,
+        entry: VertexEntry,
+    ) {
+        gpu_api_draw_colored(self.slot, transform, mesh, material, entry.flags);
     }
     pub fn draw_billboard(
         &mut self,
@@ -2787,12 +2902,12 @@ impl PreparedPart {
         view: &TextureView,
         facing: BillboardFacing,
     ) {
-        gpu_api_draw(
+        gpu_api_draw_textured(
             self.slot,
-            gpu_arena_resolve(transform.handle, GpuObjectKind::Transform),
+            transform,
             mesh,
-            gpu_arena_resolve(material.handle, GpuObjectKind::Material),
-            view.words.as_ptr(),
+            material,
+            view,
             facing as u16 + 1,
         );
     }
@@ -3609,7 +3724,7 @@ fn gpu_api_draw(
     mesh_ptr: MeshPtr,
     material_slot: u16,
     view_address: Ptr,
-    billboard: u16,
+    vertex: u16,
 ) {
     gpu_unlit_end(slot);
     let mesh = mesh_ptr.data();
@@ -3682,12 +3797,14 @@ fn gpu_api_draw(
     );
     let transform = gpu_arena_data(transform_slot);
     let mut native = native;
+    let billboard = vertex & 3;
     native[GPU_SCRATCH_BILLBOARD] = (billboard != 0) as u16;
-    native[GPU_SCRATCH_WORLD_MODE] = 1;
-    if billboard == BillboardFacing::Vertical as u16 + 1 {
-        let mut native = native;
-        native[GPU_SCRATCH_WORLD_MODE] = 3;
-    }
+    let world = if billboard == BillboardFacing::Vertical as u16 + 1 {
+        3u16
+    } else {
+        1u16
+    };
+    native[GPU_SCRATCH_WORLD_MODE] = world | (vertex & GPU_DRAW_ENTRY_MASK);
     if billboard != 0 {
         gpu_api_checked(material[GPU_MATERIAL_FLAGS] & 1 != 0, GpuCheck::Mesh);
     }

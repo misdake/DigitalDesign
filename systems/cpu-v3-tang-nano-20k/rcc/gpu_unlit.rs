@@ -303,7 +303,15 @@ fn gpu_unlit_draw(
     };
     let base = GPU_UNLIT_BASE[slot];
     let world = base + id * 64;
-    let plan: Buf<u16, 7> = Buf::new([changes, 0, base, world, c[GPU_RECORD_PUSH_USED], 0, mode]);
+    let plan: Buf<u16, 7> = Buf::new([
+        changes,
+        0,
+        base,
+        world,
+        c[GPU_RECORD_PUSH_USED],
+        0,
+        mode << 1,
+    ]);
     let native = gpu_native_scratch();
     let code = gpu_unlit_array(native, GPU_SCRATCH_COMMAND);
     let words = gpu_bind_code(slot, plan.as_array(), code);

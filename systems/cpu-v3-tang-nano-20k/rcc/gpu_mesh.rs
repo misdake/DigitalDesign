@@ -725,7 +725,7 @@ fn gpu_mesh_emit(
             .as_u16_array()
     };
     let at = gpu_bind_code(slot, plan, code);
-    let draw = plan[GPU_BIND_PLAN_DRAW_MODE] << 1;
+    let draw = plan[GPU_BIND_PLAN_DRAW_FLAGS];
     let stream = MeshCommandStream {
         prefix: at,
         draw,

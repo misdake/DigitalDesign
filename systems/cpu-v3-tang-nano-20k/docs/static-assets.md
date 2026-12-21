@@ -170,6 +170,43 @@ normal packaging and `application.repack.conf` use the same finalized, padded
 load bytes. Independent repacking never reapplies relocations. Moving a package
 between approved banks changes its pointers and descriptions, not its pixels.
 
+## Writable geometry programs
+
+Use a board and cycle EMU built with `geometry-control-upload`. The high-level
+functional renderer does not run microcode. A program is an ordinary placed
+asset. Supply the final little-endian 64-bit instructions, packed for their
+destination PCs using the [GP encoding](../../../ip/gpu-v2/docs/commands.md#physical-encoding).
+The producer can emit `assets.geometry_program("FX", packed_bytes)`, or
+declare the same asset directly in RCC.
+
+```rust
+#[asset(align = GPU_ASSET_ALIGNMENT)]
+const FX: AssetBytes = AssetBytes::new(include_bytes!("assets/fx.bin"));
+const FX_ENTRY: VertexEntry = VertexEntry::new(336);
+
+// Between passes, typically during initialization.
+unsafe { commands.upload_program(336, FX); }
+
+// Inside a pass or a prepared part, after the usual state setup.
+unsafe { pass.draw_with_entry(model.ptr(), mesh.ptr(), material.ptr(), &view, FX_ENTRY); }
+pass.draw(model.ptr(), mesh.ptr(), material.ptr(), &view); // automatic entry
+```
+
+The uploader checks that the PC is a multiple of 16, the asset holds 1 to 512
+complete instructions, and the entire rounded range fits. One call emits
+`WAIT(3)`, one DMA per 128-byte sector, then `WAIT(1)`. A 33-instruction
+program at PC 336 replaces 336 through 383, including 15 zero words at the
+end. Include any neighboring instructions that must survive in the asset.
+Never overwrite code still required by other draws, including triangle setup.
+
+Uploads may replace any stage. A vertex entry must be 16-aligned in PC 0–127 or
+256–447. The remaining PCs use triangle or matrix encoding.
+Each entry applies to every meshlet in one call. Use `draw_colored_with_entry`
+for untextured geometry or `VertexEntry::billboard(pc, facing)` for a
+billboard basis. Explicit PC 0 is valid. World preparation still runs first.
+A prepared part records the entry, not the program bytes. The application
+owns program residency across replays and uploads again after reconfiguration.
+
 ## Static working buffers
 
 ```rust
