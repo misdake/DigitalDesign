@@ -16,6 +16,7 @@ macro_rules! application_catalog {
 application_catalog! {
     bench_gpu => "../../examples/bench_gpu/application.rs",
     demo_showcase => "../../examples/demo_showcase/application.rs",
+    demo_exhibit => "../../examples/demo_exhibit/application.rs",
     sample_hello_gpu => "../../examples/sample_hello_gpu/application.rs",
     demo_box_rabbit => "../../examples/demo_box_rabbit/application.rs",
     demo_billboard => "../../examples/demo_billboard/application.rs",
