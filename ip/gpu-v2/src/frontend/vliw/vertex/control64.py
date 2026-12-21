@@ -4,12 +4,21 @@ The assembler and cycle model use the original logical fields. Pack once
 when building the program. Only the currently active consumer reads a field.
 """
 
+INDEXED_READ = 1 << 62
+
+
 def _triangle(pc):
     return 128 <= pc < 192
 
 
 def _matrix(pc):
     return 192 <= pc < 256 or 448 <= pc < 512
+
+
+def indexed_read(pc):
+    if not 0 <= pc < 512 or _triangle(pc) or _matrix(pc):
+        raise ValueError(f'PC {pc}: indexed reads require a vertex instruction')
+    return INDEXED_READ
 
 
 def unpack(pc, n):
@@ -35,6 +44,16 @@ def pack(pc, o):
              ((o >> 63 & 127) << 43) | ((o >> 70 & 1) << 63))
 
     else:
+        # Validate the final physical PC too, after any relocation.
+        if o & INDEXED_READ:
+            left, right = (o & 3) == 3, ((o >> 2) & 3) == 3
+            if _matrix(pc):
+                if left or right:
+                    raise ValueError(f'PC {pc}: matrix store conflicts with CFG read')
+            elif not (left or right):
+                raise ValueError(f'PC {pc}: indexed read requires a CFG source')
+            elif right and o & (3 << 53):
+                raise ValueError(f'PC {pc}: indexed right read conflicts with work RAM')
         n = ((o & ((1 << 55) - 1)) | (o & (3 << 61)) |
              ((o >> 70 & 1) << 63) | ((o >> 71) << 60))
         if _matrix(pc):

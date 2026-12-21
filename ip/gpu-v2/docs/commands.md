@@ -157,6 +157,27 @@ of a partial block. Writes persist across submissions and soft reset.
 To recover from an interrupted upload, re-upload every affected block
 before restarting geometry. No rollback is provided.
 
+#### Indexed vertex reads
+
+With `geometry-control-upload`, place a table in the active `DMA_MESHLET`
+payload. The 128 rows of 8 bytes share the same 1 KiB page with mesh data.
+Include the table in the uploaded sectors and keep its rows clear of live
+vertices and indices. There is no separate table allocation or bounds check.
+
+In `resident_program.py`, `vertex(pc, INDEXED, INDEXED)` issues a synchronous
+read of both halves of one row. L reads bits 31:0 and R reads bits 63:32.
+Either port can be used alone. The row is the registered `ACC[22:16]`
+(Q16.16 integer part modulo 128), relative to the selected input slot.
+Compute any table offset in advance. A simultaneous ACC update affects the
+next request. Consume Q on the following enabled step using the normal
+swap and unpack controls. Indexed reads do not advance the vertex pointer.
+
+Bit 62 redirects **all** CFG sources (selector 3) in that vertex word.
+It cannot combine a fixed CFG read with an indexed read. The assembler
+rejects an indexed R with a work RAM access. At PCs 192–255 and 448–511
+bit 62 is a matrix store and cannot accompany a CFG read. Triangle PCs
+128–191 retain their own encoding. Raw uploads bypass assembler checks.
+
 #### Vertex entry in the CB
 
 In this profile, `DRAW_MESHLET` bit 8 enables a per-draw vertex PC.
@@ -239,7 +260,7 @@ the consumers. No phase-dependent unpacking mux is needed on the fetch path.
 | 53–54 | Work read/write | Work read/write | Unchanged |
 | 55–59 | Work address in 55–58 | Matrix index, logical 63–67 | Work read address and position read |
 | 60 | Bounds corner flag | Finish | Work write address bit 0 |
-| 61–62 | View and store | View and store | Work write address bits 1–2 |
+| 61–62 | View and [indexed read](#indexed-vertex-reads) | View and store | Work write address bits 1–2 |
 | 63 | Logical 70 | Logical 70 | Logical 70, MAC alignment |
 
 The matrix index and work address must agree when both are used. The

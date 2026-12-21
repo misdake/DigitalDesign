@@ -174,8 +174,17 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  .clk(clk),.reset(reset),.en(launch||step),.addr(launch?(launch_v?vertex_start:9'd128):next_pc),.q(control));
 `endif
  wire[5:0]read_uniform=control[61]?6'd23:ub;
- wire [9:0] la=l_src==1?{read_uniform,u_off[4:1]}:l_src==3?{cb,cfg_off[1]}:vp[10:1];
- wire [9:0] ra=(work_en||work_we)?{(SP_COMPACT?4'b0110:4'b1000),work_addr}:r_src==1?{read_uniform,u_off[4:1]}:r_src==3?{cb,cfg_off[1]}:vp[10:1];
+ // V reuses the CFG read mux and the registered Q16.16 ACC. cb[1] is
+ // the active payload page. The assembler forbids a Matrix store + CFG.
+ wire [9:0] cfg_addr={cb,cfg_off[1]};
+ `ifdef GPU_V2_CONTROL_UPLOAD
+ wire indirect=control[62];
+`else
+ wire indirect=1'b0;
+`endif
+ wire [9:0] cfg_or_table=indirect ? {2'b00,cb[1],acc[22:16]} : cfg_addr;
+ wire [9:0] la=l_src==1?{read_uniform,u_off[4:1]}:l_src==3?cfg_or_table:vp[10:1];
+ wire [9:0] ra=(work_en||work_we)?{(SP_COMPACT?4'b0110:4'b1000),work_addr}:r_src==1?{read_uniform,u_off[4:1]}:r_src==3?cfg_or_table:vp[10:1];
  
 `ifdef GPU_V2_COMMAND_PORTS
  wire[35:0]source_rq;

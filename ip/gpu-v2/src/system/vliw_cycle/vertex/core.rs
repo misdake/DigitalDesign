@@ -473,6 +473,9 @@ impl Core {
                 (u16::from(if c.bit(61) { 23 } else { r.uniform_base }) << 4)
                     | u16::from(c.field("u_off") >> 1)
             }
+            // Match the registered ACC and active meshlet page on both CFG ports.
+            #[cfg(feature = "geometry-control-upload")]
+            3 if c.bit(62) => ((r.config_base & 2) << 6) | r.acc.slice(16, 7).value as u16,
             3 => (r.config_base << 1) | u16::from(c.field("cfg_off") >> 1),
             _ => r.vertex_pointer >> 1,
         };
@@ -1044,6 +1047,31 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "geometry-control-upload")]
+    #[test]
+    fn indexed_cfg_uses_registered_acc_and_stays_inside_the_active_page() {
+        let mut core = Core::default();
+        let input = CoreInput {
+            ce: true,
+            ..Default::default()
+        };
+        core.regs.busy = true;
+        for slot in 0..2 {
+            core.regs.config_base = 129 + slot * 2;
+            for row in 0..128 {
+                core.regs.control = unpack_control(0, (1 << 62) | 15);
+                core.regs.acc = Bits::new(((row as u64 | 0x780) << 16) | 0xffff, 54);
+                let ports = core.comb(input).ports;
+                assert_eq!(ports.left_address, slot * 128 + row);
+                assert_eq!(ports.right_address, slot * 128 + row);
+            }
+            core.regs.control = (2 << 9) | 15;
+            let ports = core.comb(input).ports;
+            assert_eq!(ports.left_address, 259 + slot * 4);
+            assert_eq!(ports.right_address, 259 + slot * 4);
+        }
+    }
 
     #[cfg(feature = "geometry-control-upload")]
     #[test]
