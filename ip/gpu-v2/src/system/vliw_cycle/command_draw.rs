@@ -23,6 +23,8 @@ pub struct Bindings {
     pub world_transform: bool,
     pub billboard_vertical: bool,
     #[cfg(feature = "geometry-control-upload")]
+    pub world_reuse: bool,
+    #[cfg(feature = "geometry-control-upload")]
     pub vertex_entry: Option<u16>,
     pub specular: u32,
     pub depth_func: u8,
@@ -55,6 +57,8 @@ impl Default for Bindings {
             mesh_color: u32::MAX,
             world_transform: false,
             billboard_vertical: false,
+            #[cfg(feature = "geometry-control-upload")]
+            world_reuse: false,
             #[cfg(feature = "geometry-control-upload")]
             vertex_entry: None,
             specular: 0,
@@ -139,6 +143,7 @@ impl Draw {
         o.bindings.billboard_vertical = p.command & 4 != 0;
         #[cfg(feature = "geometry-control-upload")]
         {
+            o.bindings.world_reuse = p.command & 0x200 != 0;
             o.bindings.vertex_entry =
                 (p.command & 0x100 != 0).then_some(((p.command >> 3) as u16 & 31) << 4);
         }
@@ -214,7 +219,10 @@ impl Draw {
                 )?,
                 3 => check(
                     (payload >> 3 == 0
-                        || cfg!(feature = "geometry-control-upload") && payload >> 8 == 1)
+                        || cfg!(feature = "geometry-control-upload")
+                            && payload >> 10 == 0
+                            && (payload & 0x100 != 0 || payload & 0xf8 == 0)
+                            && (payload & 0x200 == 0 || payload & 2 != 0))
                         && (payload & 4 == 0 || payload & 2 != 0)
                         && self.global_valid
                         && self.render_valid

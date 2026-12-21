@@ -100,6 +100,7 @@ fn qword(data: &[u16], index: usize) -> u64 {
 
 #[derive(Clone)]
 pub(super) struct Meshlet {
+    pub(super) particles: Option<Vec<[i32; 10]>>,
     vertices: Vec<[u32; 3]>,
     triangles: Vec<[usize; 3]>,
     origin: [i128; 3],
@@ -116,10 +117,20 @@ impl Meshlet {
     }
 
     pub(super) fn vertex_count(&self) -> usize {
-        self.vertices.len()
+        self.particles
+            .as_ref()
+            .map_or(self.vertices.len(), |p| p.len() * 4)
     }
 
+    #[cfg(test)]
     pub fn decode(header: &[u16], payload: &[u16]) -> Result<Self, String> {
+        Self::decode_profile(false, header, payload)
+    }
+    pub(super) fn decode_profile(
+        resident: bool,
+        header: &[u16],
+        payload: &[u16],
+    ) -> Result<Self, String> {
         let h: [u32; 8] = std::array::from_fn(|i| word(header, i));
         let vertices = (h[0] & 127) as usize;
         let triangles = ((h[0] >> 8) & 127) as usize;
@@ -142,7 +153,29 @@ impl Meshlet {
         let rgb = h[2] & 16 != 0;
         let billboard = h[2] & 1 != 0;
         let mut source = Vec::with_capacity(vertices);
-        for i in 0..vertices {
+        let particles = if resident && h[2] == 0xffe0 {
+            if !(1..=16).contains(&vertices)
+                || triangles != 2 * vertices
+                || offset != 5 * vertices
+                || payload.len() < 20 * (vertices + 1)
+            {
+                return Err("particle count or speculative read extent".into());
+            }
+            Some(
+                (0..vertices)
+                    .map(|i| std::array::from_fn(|j| word(payload, i * 10 + j) as i32))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let standard_vertices = if particles.is_some() { 0 } else { vertices };
+        let published = if particles.is_some() {
+            4 * vertices
+        } else {
+            vertices
+        };
+        for i in 0..standard_vertices {
             let v = std::array::from_fn(|j| word(payload, i * 3 + j));
             if v[0] >> 30 != 0
                 || v[1] >> 30 != 0
@@ -163,13 +196,14 @@ impl Meshlet {
             for lane in 0..live {
                 let triangle =
                     std::array::from_fn(|j| ((raw >> (lane * 18 + j * 6)) & 63) as usize);
-                if triangle.iter().any(|&v| v >= vertices) {
+                if triangle.iter().any(|&v| v >= published) {
                     return Err("native triangle reference".into());
                 }
                 indices.push(triangle);
             }
         }
         Ok(Self {
+            particles,
             vertices: source,
             triangles: indices,
             origin: [h[4], h[5], h[6]].map(|v| i128::from(v as i32)),
@@ -191,6 +225,35 @@ struct Vertex {
 }
 impl Meshlet {
     fn transform(&self, uniform: &[u32; 32]) -> Result<Vec<Vertex>, String> {
+        if let Some(batch) = &self.particles {
+            let mut out = Vec::with_capacity(4 * batch.len());
+            let mul = |a: i32, b: i32| ((i64::from(a) * i64::from(b)) >> 16) as i32;
+            let u = uniform.map(|v| v as i32);
+            for &[size, k, w, x, h, y, c, s, uv, d] in batch {
+                let (w, x, h, y) = (mul(size, w), mul(k, x), mul(size, h), mul(k, y));
+                let (cw, sw, ch, sh) = (mul(c, w), mul(s, w), mul(c, h), mul(s, h));
+                for (right, bottom) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                    let a = u[4].wrapping_add(right * u[8]);
+                    let b = u[6].wrapping_add(bottom * u[10]);
+                    let axis = |o: i32, l: i32, r: i32| {
+                        i128::from(
+                            ((i128::from(o) * i128::from(u[2])
+                                + i128::from(l) * i128::from(a)
+                                + i128::from(r) * i128::from(b))
+                                >> 16) as i32,
+                        )
+                    };
+                    out.push(Vertex {
+                        position: [axis(x, cw, sh), axis(y, sw, ch.wrapping_neg()), d.into()],
+                        normal: [0; 3],
+                        attribute: (uv as u32)
+                            .wrapping_add(right as u32 * uniform[18])
+                            .wrapping_add(bottom as u32 * uniform[20]),
+                    });
+                }
+            }
+            return Ok(out);
+        }
         if uniform[21] != 65536
             || uniform[23] != 0
             || uniform[30..].iter().any(|&v| v != 0)
@@ -572,7 +635,7 @@ pub(super) fn draw(
     report: &mut Report,
     maximum: usize,
 ) -> Result<(), String> {
-    report.charge(mesh.vertices.len(), maximum)?;
+    report.charge(mesh.vertex_count(), maximum)?;
     let vertices = mesh.transform(uniform)?;
     let independent = mesh.rgb || !state.render.texture.overlaps_target(state.target);
     for indices in &mesh.triangles {

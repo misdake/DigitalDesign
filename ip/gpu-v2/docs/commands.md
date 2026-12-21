@@ -160,9 +160,11 @@ before restarting geometry. No rollback is provided.
 #### Vertex entry in the CB
 
 In this profile, `DRAW_MESHLET` bit 8 enables a per-draw vertex PC.
-Bits 7:3 supply PC[8:4]. Bits 27:9 stay zero. Clear bits 8:3 for the
+Bits 7:3 supply PC[8:4]. Bit 9 requests World reuse. Bits 27:10 stay zero. Clear bits 8:3 for the
 normal bounds or billboard entry. An explicit PC 0 is valid. Bit 1 still
-runs World preparation from 192 first, then returns to the selected PC.
+runs World preparation first, then returns to the selected PC. It starts
+at 192 normally or 448 for reuse. Reuse requires bit 1 and a compatible
+uploaded program. The power-on program does not provide this shortcut.
 Triangle setup still starts at 128. No entry state survives a draw.
 
 ```python
@@ -173,6 +175,48 @@ cb.emit("WAIT", a=1)
 cb.emit("DRAW_MESHLET", 0, entry=336)      # 0x300001a8
 cb.emit("DRAW_MESHLET", 0)                 # 0x30000000
 ```
+
+The resident image assembled by `resident_program.py` has a separate ABI.
+Install all 512 words before use. Partial page replacement can overwrite
+other entries, including their shared epilogues.
+
+| Draw | Encoded word (slot 0) | Dispatch |
+| --- | --- | --- |
+| Lit World | `0x30000002` | 192, then 256 or 320 for billboard metadata |
+| Next compatible Lit World | `0x30000202` | 448 sets U22 and returns immediately |
+| Unlit World | `0x3000019a` | 192, then 304 |
+| Next compatible Unlit World | `0x3000039a` | 448, then 304 |
+| Particle quads | `0x300001b0` | 352 with U20 directly |
+
+Reuse requires a completed nonempty preparation. A homogeneous mesh run
+or a linked tint run may keep it. A complete re-upload of the same World
+slot can change raster words 26–31 if words 0–25 remain identical. The
+command processor samples tint from World word 30 on each draw.
+A bounds rejection after preparation is safe. An empty first meshlet does
+not establish U22. Never carry this fact across a command buffer boundary,
+a program change, a write to the prepared data, a changed view, transform,
+response, or billboard mode. U22 is scratch, not a legacy uniform upload.
+
+In the shared schedule, vertex flow 5 selects the target when the latched
+entry PC has bit 4 set, otherwise it falls through. At PC 7 this shares
+the 38-step bounds check between Lit and Unlit. With tail folding enabled,
+PC 247 also branches to the existing finish at 448 for Unlit. The 57-step
+preparation writes only the position matrix and homogeneous one. Do not
+reuse it for Lit or Billboard. Full Lit preparation takes 97 steps, and
+both paths can reuse a compatible result in one step. Matrix finish, billboard
+dispatch and triangle setup retain priority. Other PCs do not implicitly
+branch on entry parity. Tail folding reads two additional 32-bit words.
+Supply at least one initialized 64-bit row after the vertex data, including
+any alignment half-row. Normal indexed meshes already have that row.
+
+A particle batch stores N records (1 to 16), 2N triangles and an index
+offset of 5N rows. The header vertex count is N, the published count is
+4N. Header word 2 is `0xffe0` for the functional model. Each record holds
+`8k, k, width, x, height, y, cos, sin, uv0, depth` as ten 32-bit words.
+The final speculative read needs ten initialized words after the records.
+Index rows may overlap this lookahead. Submit compatible adjacent items in
+sorted order. The transform uses the material-specific constants in U20
+and does not run World preparation.
 
 The example assumes a bound scene and loaded meshlet. Use an entry in a
 vertex region. PCs 128–191 use the triangle encoding, and 192–255 and

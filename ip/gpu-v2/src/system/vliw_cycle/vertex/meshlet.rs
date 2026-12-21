@@ -29,6 +29,8 @@ pub struct Input {
     pub world_transform: bool,
     pub billboard_vertical: bool,
     #[cfg(feature = "geometry-control-upload")]
+    pub world_reuse: bool,
+    #[cfg(feature = "geometry-control-upload")]
     pub vertex_entry: Option<u16>,
     pub dma_write: bool,
     pub dma_address: u16,
@@ -142,6 +144,8 @@ impl Meshlet {
                 mesh_color: i.mesh_color,
                 world_transform: i.world_transform,
                 billboard_vertical: i.billboard_vertical,
+                #[cfg(feature = "geometry-control-upload")]
+                world_reuse: i.world_reuse,
                 #[cfg(feature = "geometry-control-upload")]
                 vertex_entry: i.vertex_entry,
                 dma_write: i.dma_write && safe,

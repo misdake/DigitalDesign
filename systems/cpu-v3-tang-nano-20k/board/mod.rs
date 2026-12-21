@@ -282,6 +282,10 @@ impl Module for CpuV3System {
 }
 pub(crate) fn gowin_project() -> GowinModuleProject<TangNano20K, CpuV3System> {
     let mode = TangNano20KVideoMode::from_pixel_clock(ACTIVE_DISPLAY_CONFIG.pixel_clock_hz);
-    TangNano20K::cold_boot_hdmi_stream_ds2_memory_project::<CpuV3System>("cpu_v3_system", mode)
-        .expect_bsram_blocks(ResourceCountExpectation::Claimed)
+    TangNano20K::cold_boot_hdmi_stream_ds2_memory_project::<CpuV3System>(
+        "cpu_v3_system",
+        mode,
+        cfg!(feature = "geometry-control-upload"),
+    )
+    .expect_bsram_blocks(ResourceCountExpectation::Claimed)
 }

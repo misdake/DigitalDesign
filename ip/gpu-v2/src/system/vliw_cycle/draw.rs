@@ -150,6 +150,8 @@ impl Gpu {
                         world_transform: c.world_transform,
                         billboard_vertical: c.billboard_vertical,
                         #[cfg(feature = "geometry-control-upload")]
+                        world_reuse: c.world_reuse,
+                        #[cfg(feature = "geometry-control-upload")]
                         vertex_entry: c.vertex_entry,
                         dma_write: d.ram_write,
                         dma_address: d.ram_address,

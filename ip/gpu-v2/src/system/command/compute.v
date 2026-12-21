@@ -16,7 +16,7 @@ module gpu_v2_vliw_three_port(
  input cp_re,input[8:0]cp_addr,output[63:0]cp_q,output cp_ready,
 `endif
 `ifdef GPU_V2_CONTROL_UPLOAD
- input program_we,input [5:0]draw_entry,
+ input program_we,input [6:0]draw_entry,
 `endif
  input dma_we,output dma_ready,input[9:0]dma_addr,input[63:0]dma_data,input output_ready,
  input[31:0]cfg_far_z,input signed[7:0]cfg_lod_bias,

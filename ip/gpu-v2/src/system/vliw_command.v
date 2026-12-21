@@ -59,7 +59,7 @@ module gpu_v2_vliw_command(
  wire cache_valid,cache_ready,cache_bank,cache_done,cache_done_bank;wire[21:0]cache_source;
  wire mesh_begin,mesh_done,mesh_slot,mesh_begin_slot,mesh_done_slot,uniform_done;wire[1:0]uniform_bank;
 `ifdef GPU_V2_CONTROL_UPLOAD
- wire program_we;wire [5:0] draw_entry;
+ wire program_we;wire [6:0] draw_entry;
 `endif
  wire header_we=dma_we&&dma_addr[8:3]==6'd32&&dma_addr[1:0]==0;
  wire[31:0]cfg_far_z;wire signed[7:0]cfg_lod_bias;

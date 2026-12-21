@@ -142,6 +142,8 @@ pub struct CoreInput {
     pub world_transform: bool,
     pub billboard_vertical: bool,
     #[cfg(feature = "geometry-control-upload")]
+    pub world_reuse: bool,
+    #[cfg(feature = "geometry-control-upload")]
     pub vertex_entry: Option<u16>,
     pub start_t: bool,
     pub triangle_descriptor: u32,
@@ -386,6 +388,14 @@ impl Core {
     pub fn rom_word(address: u16) -> u128 {
         rom()[(address & 511) as usize]
     }
+    /// Restore the complete physical control store at an idle checkpoint.
+    #[cfg(feature = "geometry-control-upload")]
+    pub fn restore_program(&mut self, image: &[u8; 4096]) {
+        assert!(!self.regs.busy);
+        for (pc, bytes) in image.as_chunks::<8>().0.iter().enumerate() {
+            self.write_control(pc as u16, u64::from_le_bytes(*bytes));
+        }
+    }
     #[cfg(feature = "geometry-control-upload")]
     pub(crate) fn write_control(&mut self, pc: u16, word: u64) {
         let image = self
@@ -557,6 +567,8 @@ impl Core {
             1 | 3 | 7 => next_pc = c.target(),
             2 if r.remaining == 1 => next_pc = c.target(),
             4 => next_pc = r.pc,
+            #[cfg(feature = "geometry-control-upload")]
+            5 if i.vertex_entry.is_some_and(|entry| entry & 16 != 0) => next_pc = c.target(),
             _ => {}
         }
         if r.triangle_mode {
@@ -779,8 +791,12 @@ impl Core {
         if x.o.position_write || x.o.attribute_write {
             x.o.emit_data.get(36, "valid Vertex result")?;
         }
+        #[cfg(feature = "geometry-control-upload")]
+        let matrix_entry = if i.world_reuse { 448 } else { 192 };
+        #[cfg(not(feature = "geometry-control-upload"))]
+        let matrix_entry = 192;
         let vertex_start = if i.world_transform {
-            192
+            matrix_entry
         } else {
             i.vertex_resume()
         };
@@ -1106,6 +1122,40 @@ mod tests {
             world.regs.pc = 480;
             world.regs.control = Core::rom_word(480);
             assert_eq!(world.comb(i).next_pc, resume);
+        }
+    }
+
+    #[cfg(feature = "geometry-control-upload")]
+    #[test]
+    fn resident_reuse_preserves_entry_and_flow_five_selects_the_odd_page() {
+        for entry in [None, Some(0), Some(256), Some(304)] {
+            let mut core = Core::with_triangles();
+            // PC448 is a matrix finish, not a normal vertex branch.
+            let mut image = [0u8; 4096];
+            image[448 * 8..449 * 8].copy_from_slice(&(1u64 << 60).to_le_bytes());
+            core.restore_program(&image);
+            let mut input = CoreInput {
+                ce: true,
+                start_v: true,
+                vertex_count: 1,
+                world_transform: true,
+                world_reuse: true,
+                vertex_entry: entry,
+                ..Default::default()
+            };
+            core.clock(input).unwrap();
+            assert_eq!(core.regs.pc, 448);
+            input.start_v = false;
+            core.clock(input).unwrap();
+            assert_eq!(core.regs.pc, entry.unwrap_or(256));
+            assert_eq!(core.regs.uniform_base, 22);
+            core.regs.pc = 7;
+            core.write_control(7, (5 << 40) | (107 << 43) | (2 << 51));
+            core.regs.control = core.fetch_control(7);
+            assert_eq!(
+                core.comb(input).next_pc,
+                if entry == Some(304) { 363 } else { 8 }
+            );
         }
     }
 

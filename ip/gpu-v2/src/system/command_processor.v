@@ -13,7 +13,7 @@ module gpu_command_processor(
  input uniform_done,input[1:0]uniform_bank,
  input header_we,header_slot,input[63:0]header_data,
 `ifdef GPU_V2_CONTROL_UPLOAD
- output reg [5:0]draw_entry,
+ output [6:0]draw_entry,
 `endif
  output reg[31:0]cfg_far_z,output reg[15:0]texture_base,output reg[3:0]texture_n,output reg[1:0]texture_min_n,output billboard_vertical,
  output reg texture_mip,texture_rgba4444,texture_clamp,texture_fb400240,output reg[1:0]texture_filter,
@@ -61,7 +61,11 @@ module gpu_command_processor(
  wire[3:0]opcode=command[31:28];
  assign billboard_vertical=command[2];
 `ifdef GPU_V2_CONTROL_UPLOAD
- always @(posedge clk)if(ce&&state==COLOR_W)draw_entry<=command[8:3];
+ // The command is held through DRAW_WAIT. Only the resume address
+ // needs local staging on the return path from the Matrix program.
+ reg [5:0] resume_entry;
+ always @(posedge clk)if(ce&&state==COLOR_W)resume_entry<=command[8:3];
+ assign draw_entry={command[9],resume_entry};
 `endif
  wire[1:0]wait_mask=command[1:0];
  wire apply_render=opcode==SET_RENDER;
@@ -341,7 +345,7 @@ module gpu_command_processor(
 `endif
    DMA_MESHLET:if(!mesh_legal)$fatal(1,"CP mesh DMA contract");
 `ifdef GPU_V2_CONTROL_UPLOAD
-   DRAW:if(command[27:9]!=0||(!command[8]&&command[7:3]!=0)||
+   DRAW:if(command[27:10]!=0||(command[9]&&!command[1])||(!command[8]&&command[7:3]!=0)||
     (command[2]&&!command[1])||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
 `else
    DRAW:if(command[27:3]!=0||(command[2]&&!command[1])||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");

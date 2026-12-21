@@ -25,12 +25,14 @@ pub struct GpuWorkerStats {
 }
 
 struct Request {
+    executor: Box<Executor>,
     submission: DeviceSubmission,
     snapshot: Vec<u16>,
     writes: WriteSet,
 }
 
 pub(super) struct Completion {
+    executor: Box<Executor>,
     pub result: Result<Report, ExecutionError>,
     execute_ns: u64,
     batch: BatchStats,
@@ -39,6 +41,8 @@ pub(super) struct Completion {
 }
 
 pub(super) struct Worker {
+    // Checkpoints can fork the idle executor, including uploaded geometry.
+    executor: Option<Box<Executor>>,
     request: Option<Sender<Request>>,
     result: Receiver<Completion>,
     thread: Option<JoinHandle<()>>,
@@ -50,14 +54,21 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    pub fn fork(&self) -> Self {
+        let mut worker = Self::new();
+        worker.executor = Some(self.executor.as_ref().expect("idle worker").clone());
+        worker.stats = self.stats.clone();
+        worker
+    }
+
     pub fn new() -> Self {
         let (request, jobs) = mpsc::channel::<Request>();
         let (results, result) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("20K functional GPU".into())
             .spawn(move || {
-                let mut executor = Executor::default();
                 while let Ok(Request {
+                    mut executor,
                     submission,
                     mut snapshot,
                     mut writes,
@@ -70,6 +81,7 @@ impl Worker {
                     let batch = executor.batch_stats().clone();
                     if results
                         .send(Completion {
+                            executor,
                             result,
                             execute_ns,
                             batch,
@@ -84,6 +96,7 @@ impl Worker {
             })
             .expect("spawn functional GPU worker");
         Self {
+            executor: Some(Box::default()),
             request: Some(request),
             result,
             thread: Some(thread),
@@ -114,6 +127,7 @@ impl Worker {
             .as_ref()
             .unwrap()
             .send(Request {
+                executor: self.executor.take().expect("idle worker"),
                 submission,
                 snapshot: std::mem::take(&mut self.snapshot),
                 writes: std::mem::take(&mut self.writes),
@@ -154,6 +168,7 @@ impl Worker {
         self.stats.raster_batches += completion.batch.applied as u64;
         self.stats.completed += 1;
         self.stats.last_batch = completion.batch;
+        self.executor = Some(completion.executor);
         self.snapshot = completion.snapshot;
         self.writes = completion.writes;
         self.potential = PotentialWrites::default();

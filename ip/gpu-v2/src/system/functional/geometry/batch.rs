@@ -271,6 +271,10 @@ pub(in crate::system::functional) fn try_execute(
             .iter()
             .map(|d| {
                 d.mesh.vertices.capacity() * size_of::<[u32; 3]>()
+                    + d.mesh
+                        .particles
+                        .as_ref()
+                        .map_or(0, |batch| batch.capacity() * size_of::<[i32; 10]>())
                     + d.mesh.triangles.capacity() * size_of::<[usize; 3]>()
             })
             .sum::<usize>();
@@ -343,7 +347,7 @@ pub(in crate::system::functional) fn try_execute(
     if setups.iter().any(Result::is_err) {
         return stats.fail("triangle-setup");
     }
-    let vertex_work: usize = draws.iter().map(|d| d.mesh.vertices.len()).sum();
+    let vertex_work: usize = draws.iter().map(|d| d.mesh.vertex_count()).sum();
     let setup_work: usize = setups
         .iter()
         .map(|s| {

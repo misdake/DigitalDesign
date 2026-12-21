@@ -80,6 +80,10 @@ fn column_offset(x: usize, y: usize) -> usize {
 /// Work is counted in commands and halfwords touched, never GPU cycles.
 #[derive(Clone)]
 pub struct Executor {
+    #[cfg(feature = "geometry-control-upload")]
+    program: Option<Box<ProgramUpload>>,
+    resident: bool,
+    short_unlit: bool,
     maximum_work: usize,
     texture_probe: bool,
     texture_samples: Option<(u8, usize)>,
@@ -88,6 +92,27 @@ pub struct Executor {
     #[cfg(feature = "functional-batch")]
     rebin_mode: RebinMode,
 }
+/// Uploads survive CB boundaries. Only interpret a complete known schedule.
+/// Other programs require cycle execution, including incomplete replacements.
+#[cfg(feature = "geometry-control-upload")]
+#[derive(Clone)]
+struct ProgramUpload {
+    words: [u16; 2048],
+    pages: u32,
+}
+
+#[cfg(feature = "geometry-control-upload")]
+impl ProgramUpload {
+    fn signature(&self) -> u64 {
+        if self.pages != u32::MAX {
+            return 0;
+        }
+        self.words
+            .iter()
+            .fold(0u64, |h, &v| h.wrapping_mul(0x100000001b3) ^ u64::from(v))
+    }
+}
+
 impl Default for Executor {
     fn default() -> Self {
         Self::new(64_000_000)
@@ -96,6 +121,10 @@ impl Default for Executor {
 impl Executor {
     pub fn new(maximum_work: usize) -> Self {
         Self {
+            #[cfg(feature = "geometry-control-upload")]
+            program: None,
+            resident: false,
+            short_unlit: false,
             maximum_work,
             texture_probe: false,
             texture_samples: None,
@@ -220,6 +249,43 @@ impl Executor {
         }
     }
 
+    #[cfg(feature = "geometry-control-upload")]
+    fn upload_page(
+        &mut self,
+        state: &mut State,
+        memory: &Memory<'_>,
+        word: u32,
+    ) -> Result<(), String> {
+        state.fenced(false)?;
+        if word & 0xc19 != 0 {
+            return Err("invalid program DMA".into());
+        }
+        state.charge(65, self.maximum_work)?;
+        let start = ((word >> 12) & 65535) as usize * 64;
+        let page = ((word >> 5) & 31) as usize;
+        let data = memory.read(start..start + 64)?;
+        let image = self.program.get_or_insert_with(|| {
+            Box::new(ProgramUpload {
+                words: [0; 2048],
+                pages: 0,
+            })
+        });
+        image.words[page * 64..(page + 1) * 64].copy_from_slice(data);
+        image.pages |= 1 << page;
+        // Only recognize schedules covered by the native RTL fixture.
+        let id = image.signature();
+        self.short_unlit = id == 0xb36ecb7a029bcc75;
+        self.resident = self.short_unlit
+            || matches!(
+                id,
+                0xa1d19a69b4594957 | 0x5f30eba54cf7b6ff | 0xf659110a603a5027 | 0x6efeaec822e19a73
+            );
+        state.short_unlit = self.short_unlit;
+        state.resident = self.resident;
+        state.prepared = None;
+        Ok(())
+    }
+
     fn execute_commands(
         &mut self,
         memory: &mut Memory<'_>,
@@ -233,7 +299,11 @@ impl Executor {
         };
         let (spans, span_count) = submission_spans(submission, |range| memory.read(range))
             .map_err(|reason| error(0, 0, reason))?;
-        let mut state = State::default();
+        let mut state = State {
+            resident: self.resident,
+            short_unlit: self.short_unlit,
+            ..State::default()
+        };
         if self.texture_probe {
             state.report.textures = Some(TextureProbe::default());
         }
@@ -257,6 +327,21 @@ impl Executor {
                     .read(at..at + 2)
                     .map_err(|reason| error(byte_pc, 0, reason))?;
                 let word = u32::from(instruction[0]) | (u32::from(instruction[1]) << 16);
+                #[cfg(feature = "geometry-control-upload")]
+                if word >> 28 == 1 && word & 6 == 6 {
+                    self.upload_page(&mut state, memory, word)
+                        .map_err(|reason| error(byte_pc, word, reason))?;
+                    pc += 1;
+                    continue;
+                }
+                #[cfg(feature = "geometry-control-upload")]
+                if self.program.is_some() && !self.resident && word >> 28 == 3 {
+                    return Err(error(
+                        byte_pc,
+                        word,
+                        "custom GP program needs cycle emulation".into(),
+                    ));
+                }
                 #[cfg(feature = "functional-batch")]
                 if batch_allowed && word >> 28 == 3 {
                     match geometry::batch::try_execute(
@@ -429,8 +514,20 @@ fn bounds(
     Ok(start..end)
 }
 
+#[derive(Clone, Copy)]
+struct PreparedWorld {
+    slot: usize,
+    billboard: bool,
+    vertical: bool,
+    position_only: bool,
+    uniform: [u32; 32],
+}
+
 #[derive(Clone)]
 struct State {
+    resident: bool,
+    short_unlit: bool,
+    prepared: Option<PreparedWorld>,
     local: [u16; 2048],
     loaded: [bool; 128],
     target: Option<[usize; 2]>,
@@ -448,6 +545,9 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            resident: false,
+            short_unlit: false,
+            prepared: None,
             local: [0; 2048],
             loaded: [false; 128],
             target: None,
@@ -524,7 +624,18 @@ impl State {
                 let count = size as usize / 2;
                 let range = bounds(memory, source as usize / 2, count)?;
                 self.charge(count, maximum)?;
-                self.local[slot * 16..slot * 16 + count].copy_from_slice(memory.read(range)?);
+                let data = memory.read(range)?;
+                if slot < 96 && slot * 16 + count > 80 * 16 {
+                    // U22 contains the derived transform, never the draw tint.
+                    // A full refresh of the same World may change just its
+                    // raster suffix (words 26..31), including color at 30.
+                    self.prepared = self.prepared.filter(|prepared| {
+                        slot == 80 + 4 * prepared.slot
+                            && count == 64
+                            && data[..52] == self.local[slot * 16..slot * 16 + 52]
+                    });
+                }
+                self.local[slot * 16..slot * 16 + count].copy_from_slice(data);
                 self.loaded[slot..slot + size as usize / 32].fill(true);
                 if slot >= 80 && slot.is_multiple_of(4) && size == 128 {
                     self.uniforms[(slot - 80) / 4] = true;
@@ -540,7 +651,8 @@ impl State {
                 let header = bounds(memory, source as usize * 64, 16)?;
                 let payload = bounds(memory, source as usize * 64 + 64, bytes as usize / 2)?;
                 self.charge(16 + bytes as usize / 2, maximum)?;
-                self.pages[slot] = Some(geometry::Meshlet::decode(
+                self.pages[slot] = Some(geometry::Meshlet::decode_profile(
+                    self.resident,
                     memory.read(header)?,
                     memory.read(payload)?,
                 )?);
@@ -552,12 +664,16 @@ impl State {
                     self.report.probe_meshlet = self.page_sources[slot];
                 }
                 let world = word & 2 != 0;
-                if (if world {
-                    Command::draw_world_billboard(slot as u8, word & 4 != 0)?
-                } else {
-                    Command::draw_meshlet(slot as u8)?
-                })
-                .0 != word
+                let entry = word & 0x1f8;
+                let reuse = word & 0x200 != 0;
+                if (reuse && !world)
+                    || !matches!((entry, world), (0, _) | (0x198, true) | (0x1b0, false))
+                    || (if world {
+                        Command::draw_world_billboard(slot as u8, word & 4 != 0)?
+                    } else {
+                        Command::draw_meshlet(slot as u8)?
+                    })
+                    .0 != (if self.resident { word & !0x3f8 } else { word })
                 {
                     return Err("DRAW_MESHLET reserved bits".into());
                 }
@@ -573,7 +689,25 @@ impl State {
                     u32::from(self.local[start + 2 * i])
                         | (u32::from(self.local[start + 2 * i + 1]) << 16)
                 });
-                if world {
+                if (entry == 0x1b0) != mesh.particles.is_some()
+                    || (entry == 0x198 && mesh.is_billboard())
+                {
+                    return Err("vertex entry does not match input layout".into());
+                }
+                let position_only = self.short_unlit && entry == 0x198;
+                if reuse {
+                    let cached = self.prepared.ok_or("no prepared World")?;
+                    if cached.slot != mesh.uniform
+                        || cached.billboard != mesh.is_billboard()
+                        || cached.vertical != (word & 4 != 0)
+                        || (cached.position_only && !position_only)
+                    {
+                        return Err("incompatible World reuse".into());
+                    }
+                    let tint = uniform[30];
+                    uniform = cached.uniform;
+                    uniform[22] = tint;
+                } else if world {
                     if mesh.uniform > 1 || !self.uniforms[3] {
                         return Err("World draw needs World20/21 and a loaded View23".into());
                     }
@@ -589,7 +723,7 @@ impl State {
                         } else {
                             [view[31], 0, 0, view[31], 0, 0]
                         });
-                    } else {
+                    } else if !position_only {
                         self.global
                             .as_mut()
                             .ok_or("World needs Scene")?
@@ -599,6 +733,9 @@ impl State {
                     if mesh.vertex_count() != 0 {
                         self.charge(70, maximum)?;
                         for (i, value) in uniform[..22].iter().copied().enumerate() {
+                            if position_only && (12..21).contains(&i) {
+                                continue;
+                            }
                             let address = 352 * 4 + 2 * i;
                             self.local[address] = value as u16;
                             self.local[address + 1] = (value >> 16) as u16;
@@ -610,6 +747,18 @@ impl State {
                         uniform[24] = 0;
                         uniform[25] = 0;
                     }
+                }
+                if world && !reuse && mesh.vertex_count() != 0 {
+                    self.prepared = Some(PreparedWorld {
+                        slot: mesh.uniform,
+                        billboard: mesh.is_billboard(),
+                        vertical: word & 4 != 0,
+                        position_only,
+                        uniform,
+                    });
+                }
+                if entry == 0x198 {
+                    uniform[12..21].fill(0);
                 }
                 let global = self.global.ok_or("DRAW_MESHLET needs SET_GLOBAL")?;
                 let render = self.render.ok_or("DRAW_MESHLET needs SET_RENDER")?;
@@ -643,6 +792,7 @@ impl State {
             }
             5 => {
                 self.fenced(false)?;
+                self.prepared = None;
                 self.global = Some(if word & 128 != 0 {
                     shading::Global::decode_scene(self.object::<16>(word, false)?, self.global)?
                 } else {
@@ -833,4 +983,48 @@ fn decode_memcpy(object: [u8; 32]) -> Result<(u32, u32, u32), &'static str> {
         return Err("MEMCPY reserved data");
     }
     Ok((source, destination, bytes))
+}
+
+#[cfg(all(test, feature = "geometry-control-upload"))]
+mod reuse_tests {
+    use super::*;
+
+    #[test]
+    fn world_refresh_preserves_only_the_raster_suffix() {
+        for (destination, changed, survives) in [
+            (320, 60, true),  // tint
+            (320, 52, true),  // texture
+            (320, 0, false),  // position
+            (320, 26, false), // light response
+            (320, 32, false), // normal
+            (352, 60, false), // derived U22
+            (368, 60, false), // View
+        ] {
+            let mut state = State {
+                prepared: Some(PreparedWorld {
+                    slot: 0,
+                    billboard: false,
+                    vertical: false,
+                    position_only: true,
+                    uniform: [0; 32],
+                }),
+                ..State::default()
+            };
+            let mut words = [0; 64];
+            words[changed] = 1;
+            let mut memory = Memory {
+                words: &mut words,
+                access: None,
+                writes: None,
+                effects: Effects::default(),
+            };
+            let dma = Command::dma_local(0, destination, 128).unwrap();
+            state.command(&mut memory, dma.0, 128).unwrap();
+            assert_eq!(
+                state.prepared.is_some(),
+                survives,
+                "{destination} {changed}"
+            );
+        }
+    }
 }

@@ -18,7 +18,9 @@ class CommandBuffer:
     def __init__(self):
         self.records = []
 
-    def emit(self, name, slot=0, a=0, b=0, c=0, *, entry=None):
+    def emit(self, name, slot=0, a=0, b=0, c=0, *, entry=None, reuse=False):
+        if reuse and (name != 'DRAW_MESHLET' or not slot & 2):
+            raise ValueError('reuse requires a World draw')
         if entry is not None and (name != 'DRAW_MESHLET' or entry not in range(0, 512, 16)):
             raise ValueError('vertex entry must be a 16-word aligned PC on DRAW_MESHLET')
         op = self.OPS[name]
@@ -29,7 +31,7 @@ class CommandBuffer:
             assert a % 128 == 0 and b in range(128,1025,128) and slot in (0,1)
             word = (op<<28) | ((a//128)<<12) | ((b//128-1)<<1) | slot
         elif name == 'DRAW_MESHLET':
-            word = (op<<28) | slot
+            word = (op<<28) | slot | (int(reuse)<<9)
             if entry is not None:
                 word |= 0x100 | (entry >> 1)
         elif name == 'CLEAR':

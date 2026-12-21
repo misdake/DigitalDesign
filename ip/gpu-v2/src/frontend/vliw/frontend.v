@@ -29,7 +29,7 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  input world_transform,input billboard_vertical,
  input [9:0] vertex_base,input [31:0] triangle_descriptor,input cull_negative,
 `ifdef GPU_V2_CONTROL_UPLOAD
- input program_we,input [5:0]draw_entry,
+ input program_we,input [6:0]draw_entry,
 `endif
  input dma_we,input [9:0] dma_addr,input [63:0] dma_data,input output_ready,
  input packet_ready,word_ready,
@@ -95,11 +95,13 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
 `endif
 `ifdef GPU_V2_CONTROL_UPLOAD
  wire [8:0] default_entry=vertex_billboard?9'd320:(BOUNDS_CULL?9'd256:9'd0);
+ wire [8:0] matrix_entry={draw_entry[6],8'hc0};
  wire [8:0] vertex_resume=draw_entry[5]?{draw_entry[4:0],4'd0}:default_entry;
 `else
+ wire [8:0] matrix_entry=9'd192;
  wire [8:0] vertex_resume=vertex_billboard?9'd320:(BOUNDS_CULL?9'd256:9'd0);
 `endif
- wire [8:0] vertex_start=WORLD_PREPARE&&world_transform?9'd192:vertex_resume;
+ wire [8:0] vertex_start=WORLD_PREPARE&&world_transform?matrix_entry:vertex_resume;
  wire launch_v=ce&&start_v&&!busy&&!reset;
  wire launch_t=ce&&start_t&&!busy&&!start_v&&!queue_full&&!reset;
  wire launch=launch_v||(launch_t&&refs_valid);
@@ -153,6 +155,10 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
   1,3,7:next_pc=target;
   2:if(remaining==1)next_pc=target;
   4:next_pc=pc;
+`ifdef GPU_V2_CONTROL_UPLOAD
+  5:if(draw_entry[0])next_pc=target;
+`endif
+
 
   default:begin end
  endcase

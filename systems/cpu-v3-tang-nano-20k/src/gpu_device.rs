@@ -35,9 +35,7 @@ impl Clone for GpuDevice {
     fn clone(&self) -> Self {
         let worker = self.worker.as_ref().map(|worker| {
             assert!(!self.busy, "cannot clone an active GPU worker");
-            let mut fork = Worker::new();
-            fork.stats = worker.stats.clone();
-            fork
+            worker.fork()
         });
         Self {
             worker,
@@ -253,6 +251,41 @@ mod tests {
         let submission = DeviceSubmission::new(byte, commands.len() as u32 * 4).unwrap();
         device.write(memory, GPU_COMMAND_COUNT, submission.count_minus_one);
         device.write(memory, GPU_COMMAND_START, submission.base_sector);
+    }
+
+    #[cfg(feature = "geometry-control-upload")]
+    #[test]
+    fn worker_checkpoint_preserves_a_partial_program_upload() {
+        use abi::Command;
+        let mut memory = vec![0; 0x400000];
+        let mut device = GpuDevice::functional_worker();
+        submit(
+            &mut device,
+            &mut memory,
+            0x400,
+            &[
+                Command::wait(true, true),
+                Command(0x1001_0006), // Replace page 0 from sector 16.
+                Command::wait(true, false),
+                Command::wait(true, true),
+                Command::FLUSH,
+                Command::END,
+            ],
+        );
+        assert!(device.finish_worker(&mut memory));
+        assert!(device.last_error().is_none());
+        let mut fork = device.clone();
+        submit(
+            &mut fork,
+            &mut memory,
+            0x400,
+            &[Command(0x3000_0000), Command::END],
+        );
+        assert!(fork.finish_worker(&mut memory));
+        assert_eq!(
+            fork.last_error().unwrap().reason,
+            "custom GP program needs cycle emulation"
+        );
     }
 
     #[test]

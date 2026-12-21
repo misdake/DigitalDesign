@@ -454,6 +454,7 @@ impl TangNano20K {
         video_mode: TangNano20KVideoMode,
         ds2: bool,
         shared_bank_prepare: bool,
+        writable_geometry: bool,
     ) -> GowinBoardBinding<Self> {
         let wrapper = include_str!("tang_nano_20k/sdram/service_stream_108m_54m_hdmi.v");
         let mut extension = GowinBoardExtension::new(wrapper)
@@ -769,11 +770,20 @@ impl TangNano20K {
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/prepare/core/program_store/rom\" BSRAM_R10[2];",
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/compute/reciprocal_ram/ram\" BSRAM_R10[0];",
                 "INS_LOC \"u_sdram_bridge/pair_read_s1\" R[4:7]C[49:52];",
-                "INS_LOC \"u_logic/u_core/instruction_10_s0\" R[34:37]C[48:52];",
+                if writable_geometry {
+                    "INS_LOC \"u_logic/u_core/instruction_10_s0\" R[34:37]C[47:51];"
+                } else {
+                    "INS_LOC \"u_logic/u_core/instruction_10_s0\" R[34:37]C[48:52];"
+                },
                 "INS_LOC \"u_sdram_bridge/u_controller/row_valid_2_s0\" R[5:8]C[41:45];",
                 "INS_LOC \"u_logic/u_core/instruction_9_s0\" R[34:37]C[47:51];",
             ] {
                 extension = extension.add_cst_constraint(location);
+            }
+            if writable_geometry {
+                extension = extension.add_cst_constraint(
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_1_s0\" R[7:12]C[42:46];",
+                );
             }
             for report in [
                 "\nreport_timing -setup -from [get_clocks {controller_clk}] -to [get_clocks {controller_clk}] -max_paths 12 -max_common_paths 1",
@@ -843,13 +853,14 @@ impl TangNano20K {
         >,
     {
         GowinModuleProject::new(GowinProject::new(project_name).with_board_binding(
-            Self::cold_boot_hdmi_binding_with_ds2(video_mode, false, false),
+            Self::cold_boot_hdmi_binding_with_ds2(video_mode, false, false, false),
         ))
     }
     /// Left DS2 port owns pins 17/20/19/18; only LED0/1 remain outputs.
     pub fn cold_boot_hdmi_stream_ds2_memory_project<M>(
         project_name: impl Into<String>,
         video_mode: TangNano20KVideoMode,
+        writable_geometry: bool,
     ) -> GowinModuleProject<Self, M>
     where
         M: Module<
@@ -858,7 +869,7 @@ impl TangNano20K {
         >,
     {
         GowinModuleProject::new(GowinProject::new(project_name).with_board_binding(
-            Self::cold_boot_hdmi_binding_with_ds2(video_mode, true, true),
+            Self::cold_boot_hdmi_binding_with_ds2(video_mode, true, true, writable_geometry),
         ))
     }
     fn ds2_user_io_binding() -> GowinBoardBinding<Self> {
@@ -931,8 +942,9 @@ impl TangNano20K {
         video_mode: TangNano20KVideoMode,
         ds2: bool,
         shared_bank_prepare: bool,
+        writable_geometry: bool,
     ) -> GowinBoardBinding<Self> {
-        Self::sdram_stream_binding(video_mode, ds2, shared_bank_prepare)
+        Self::sdram_stream_binding(video_mode, ds2, shared_bank_prepare, writable_geometry)
             .bind_port(
                 GowinPortDirection::Output,
                 "flash_clk",

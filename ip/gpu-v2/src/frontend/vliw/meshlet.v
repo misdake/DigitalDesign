@@ -28,7 +28,7 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
  input cp_re,input[8:0]cp_addr,output[63:0]cp_q,output cp_ready,
 `endif
 `ifdef GPU_V2_CONTROL_UPLOAD
- input program_we,input [5:0]draw_entry,
+ input program_we,input [6:0]draw_entry,
 `endif
  input dma_we,input [9:0] dma_addr,input [63:0] dma_data,
  input output_ready,packet_ready,word_ready,

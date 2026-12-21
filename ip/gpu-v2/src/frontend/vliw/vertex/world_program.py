@@ -17,7 +17,7 @@ def address(tick):
     return 192 + tick if tick < 64 else 448 + tick - 64
 
 
-def assemble():
+def assemble(*, reuse=False):
     events = {}
 
     def event(tick, **fields):
@@ -65,10 +65,17 @@ def assemble():
             start = issue - 1
 
     end = max(events) + 1
-    read(end, 12, False)
-    event(end + 1, mul=1, mac=0, swap=1)
-    event(end + 2, acc=1)
-    event(end + 3, store=1, index=21)
+    if reuse:
+        # Preserve View[3] in the right Q and produce one before the fork.
+        event(4, l=1, u=12)
+        event(5, mul=1)
+        event(6, acc=1)
+        event(7, store=1, index=21)
+    else:
+        read(end, 12, False)
+        event(end + 1, mul=1, mac=0, swap=1)
+        event(end + 2, acc=1)
+        event(end + 3, store=1, index=21)
     # Hide both intensity loads in the final normal dot's drain. Synchronous Q
     # is consumed before the next read replaces it; RF5/6 are free throughout.
     read(end - 3, 28, True)
@@ -86,7 +93,7 @@ def assemble():
     # Position11 is committed before selecting the unlit Billboard continuation.
     # Both continuations are aligned so facing selects just address bit4.
     event(54, billboard=1, target=482)
-    event(63, flow=1, target=448)
+    event(63, flow=1, target=448 + int(reuse))
     assert max(events) + 1 == 97
     assert sorted(v['index'] for v in events.values() if v.get('store')) == list(range(22)) + [24, 25]
 
@@ -104,6 +111,27 @@ def assemble():
     return code
 
 
+def billboard(vertical, *, prepared_one=False):
+    # World12=one, World25=zero. All camera-dependent basis coefficients
+    # belong to View; the old Billboard bootstrap reads the derived basis.
+    values = [(12, False, 21),
+              (22 if vertical else 31, True, 24), (25, False, 25),
+              (23, True, 26) if vertical else (25, False, 26),
+              (25, False, 27) if vertical else (31, True, 27),
+              (30, True, 28) if vertical else (25, False, 28),
+              (25, False, 29)]
+    if prepared_one:
+        values = values[1:]
+    code = [0] * (len(values) + 3)
+    for i, (offset, view, index) in enumerate(values):
+        code[i] |= 1 | (1 << 2) | (offset << 4) | (int(view) << 61)
+        code[i+1] |= (1 << 31) | (int(offset % 2 == 0) << 11)
+        code[i+2] |= 1 << 32
+        code[i+3] |= (1 << 62) | (index << 63)
+    code[-1] |= 1 << 71
+    return code
+
+
 def render(source):
     image = read_image(source)
     for tick in range(128):
@@ -113,21 +141,7 @@ def render(source):
         at = address(tick)
         image[at] = (word, image[at][1])
     for vertical in (False, True):
-        # World12=one, World25=zero. All camera-dependent basis coefficients
-        # belong to View; the old Billboard bootstrap reads the derived basis.
-        values = [(12, False, 21),
-                  (22 if vertical else 31, True, 24), (25, False, 25),
-                  (23, True, 26) if vertical else (25, False, 26),
-                  (25, False, 27) if vertical else (31, True, 27),
-                  (30, True, 28) if vertical else (25, False, 28),
-                  (25, False, 29)]
-        code = [0] * 10
-        for i, (offset, view, index) in enumerate(values):
-            code[i] |= 1 | (1 << 2) | (offset << 4) | (int(view) << 61)
-            code[i+1] |= (1 << 31) | (int(offset % 2 == 0) << 11)
-            code[i+2] |= 1 << 32
-            code[i+3] |= (1 << 62) | (index << 63)
-        code[-1] |= 1 << 71
+        code = billboard(vertical)
         for i, word in enumerate(code):
             at = 482 + 16 * int(vertical) + i
             image[at] = (word, image[at][1])

@@ -369,6 +369,7 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
     ] {
         let rgb = scenario == "rgb";
         let mesh = Meshlet {
+            particles: None,
             vertices: [(0, 0, 255), (512, 0, 255 << 8), (256, 256, 255 << 16)]
                 .map(|(x, y, color)| {
                     [
@@ -498,4 +499,41 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
             }
         }
     }
+}
+
+#[test]
+fn resident_particles_publish_four_corners_and_require_lookahead() {
+    let mut header = [0; 16];
+    header[0] = 1 | (2 << 8);
+    header[1] = 20 | (5 << 8);
+    header[4] = 0xffe0;
+    let mut data = [0u16; 40];
+    let one = 65536i32;
+    for (i, value) in [8 * one, one, 512, 1000, 256, -2000, one, 0, 0x0e000a00, one]
+        .into_iter()
+        .enumerate()
+    {
+        data[i * 2] = value as u16;
+        data[i * 2 + 1] = (value >> 16) as u16;
+    }
+    let row = (1u64 << 6 | 2 << 12) | ((2 << 6 | 3 << 12) << 18);
+    for i in 0..4 {
+        data[20 + i] = (row >> (16 * i)) as u16;
+    }
+    assert!(Meshlet::decode_profile(true, &header, &data[..39]).is_err());
+    let mesh = Meshlet::decode_profile(true, &header, &data).unwrap();
+    assert_eq!(mesh.vertex_count(), 4);
+    assert_eq!(mesh.triangles, [[0, 1, 2], [0, 2, 3]]);
+    let mut u = [0u32; 32];
+    for (i, n) in [(2, -1), (4, -1), (6, 1), (8, 2), (10, -2)] {
+        u[i] = (n * one) as u32;
+    }
+    u[18] = 3840;
+    u[20] = 3840 << 16;
+    let v = mesh.transform(&u).unwrap();
+    assert_eq!(v[0].position, [-5096, -48, 65536]);
+    assert_eq!(v[2].position, [3096, 4048, 65536]);
+    assert_eq!(v[2].attribute, 0x1d001900);
+    header[0] = 17 | (34 << 8);
+    assert!(Meshlet::decode_profile(true, &header, &data).is_err());
 }

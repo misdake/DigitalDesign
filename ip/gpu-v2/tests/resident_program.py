@@ -1,0 +1,186 @@
+"""Drive a generated system GPU through the real synchronous vertex front end."""
+import argparse
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/frontend/vliw/vertex"))
+import resident_program
+
+TB = r"""
+`timescale 1ns/1ps
+module test;
+reg clk=0,reset=1,ce=1,start=0,clear=0,world=0,bb=0,vertical=0;
+reg program_we=0,dma_we=0,ready=1;
+reg[6:0] count=1;
+reg[6:0] entry=0;
+reg[9:0] addr;
+reg[63:0] data;
+wire busy,done,emit;
+wire[35:0] value;
+wire[6:0] published;
+wire[2:0] error;
+reg[63:0] rom[0:511];
+integer i,j,ticks,edges,light,stores;
+GSR GSR(.GSRI(1'b1));
+shared_frontend #(.SP_COMPACT(1),.RESULT_COMPACT(1),.BOUNDS_CULL(1),.WORLD_PREPARE(1)) dut(
+.clk(clk),.reset(reset),.ce(ce),.mesh_color(32'hffffffff),.start_v(start),.start_t(1'b0),
+.meshlet_reset(clear),.vertex_count(count),.vertex_base(10'd0),.config_base(9'd128),
+.world_transform(world),.billboard_vertical(vertical),.vertex_billboard(bb),.uniform_base(6'd20),
+.triangle_descriptor(32'd0),.cull_negative(1'b0),.program_we(program_we),.draw_entry(entry),
+.dma_addr(addr),.dma_data(data),.dma_we(dma_we),.output_ready(ready),.packet_ready(1'b1),
+.word_ready(1'b1),.busy(busy),.done_v(done),.error(error),.published_vertices(published),
+.emit_valid(emit),.emit_data(value),.source_re(1'b0),.source_addr(10'd0));
+always #5 clk=~clk;
+task tick;begin @(posedge clk);#1;end endtask
+task write(input integer a,input[63:0] d);begin
+ addr=a;data=d;dma_we=1;tick;dma_we=0;
+end endtask
+task run(input integer id,input integer n,input integer e,input integer flags);begin
+ count=n;entry=e;world=flags[0];bb=flags[1];vertical=flags[2];
+ clear=1;tick;clear=0;start=1;tick;start=0;ticks=0;edges=0;stores=0;light=0;
+ while(!done && ticks<5000)begin
+  ticks=ticks+1;ce=ticks%7!=2;ready=ticks%5!=3;#1;
+  if(dut.step)begin
+   edges=edges+1;
+   if(emit)$display("E %0d %h",id,value);
+   if(dut.matrix_write)stores=stores+1;
+   if(dut.prepared_light_we)light=light+1;
+  end
+  tick;
+ end
+ if(done!==1||error!==0)$fatal(1,"vertex timeout/error");
+ $display("D %0d %0d %0d %0d %0d",id,edges,published,stores,light);
+ ce=1;ready=1;tick;
+end endtask
+initial begin
+ tick;tick;reset=0;
+ $readmemh("program.hex",rom);
+ @CASES@
+ $finish;
+end
+endmodule
+"""
+
+
+def cases(reuse, short_unlit=False):
+    lines, results = [], []
+
+    def load(at, values):
+        for j in range(0, len(values), 2):
+            v = (values[j] & 0xffffffff) | ((values[j+1] & 0xffffffff) << 32)
+            lines.append(f"write({at+j//2},64'h{v:016x});")
+
+    def run(n, entry, flags, cycles, values, writes=0, lights=0):
+        lines.append(f"run({len(results)},{n},{entry},{flags});")
+        results.append((cycles, len(values)//5, writes, lights, values))
+
+    one = 65536
+    identity = [one if i in (0,5,10,12,16,20,21) else 0 for i in range(32)]
+    load(320, identity)
+    load(256, [0,0,-257*one,3])
+    load(0, [0,0,1,0])
+    run(1,0,0,27,[])  # Legacy Z range check accidentally reads X.
+    lines.append("for(i=0;i<512;i=i+1)begin program_we=1;addr=i;data=rom[i];tick;end program_we=0;")
+    run(1,0,0,71,[0,0,-257*one,0,1])
+    for n in [1,2,3,63,64]:
+        pos, words = [], []
+        for j in range(n):
+            words += [j | (j+1)<<10 | (j+2)<<20,1 | 2<<10 | 3<<20,0x20001+j]
+            pos += [-100+8*j,8*(j+1),one+8*(j+2),0,0x20001+j]
+        load(0, words+[0]*(4-n%2))
+        load(256, [-100,0,one,3])
+        lit = pos.copy()
+        lit[3::5] = [2 | 4<<12 | 6<<24]*n
+        run(n,0,0,50+21*n,lit)
+        run(n,51,0,48+12*n,pos)
+    for x,z,edges in [(0,-one,16),(-4*one,one,27),(4*one,one,38)]:
+        load(256,[x,0,z,3])
+        run(1,51,0,edges,[])
+
+    world = [one if i in (0,5,10,12,16,20,24) else 0 for i in range(32)]
+    world[3] = -250
+    view = identity.copy()
+    view[3] = 330
+    view[22] = view[31] = one
+    load(320, world)
+    load(368, view)
+    load(256,[0,0,one,3])
+    load(0,[0,0,1,0,0,0])
+    for entry,flags,cycles in [(0,1,71),(51,1,60),(0,3,36),(0,7,36)]:
+        values = [80,0,one,0,1]
+        if short_unlit and entry == 51:
+            run(1, entry, flags, cycles+57, values, 13)
+        else:
+            run(1,entry,flags,cycles+(64 if flags&2 else 97),values,
+                19 if flags&2 else 24,0 if flags&2 else 2)
+        if reuse:
+            run(1,entry|64,flags,cycles+1,values)
+
+    for smoke in [False,True]:
+        scale,left,top,dx,dy,du,dv = ((4096,-4096,4096,8192,-8192,3840,3840<<16)
+                                     if smoke else (one,-61375,59329,122752,-120704,60415,-402718720))
+        params = [-scale,left,top,dx,dy,-dx,-top,-dy,du,dv]
+        load(320,[0,one]+[x for a in params for x in (a,a)]+[0xffffffff,0,-du,-du]+[0]*6)
+        for n in (1,2,5,16):
+            inputs, values = [], []
+            for j in range(n):
+                k = (16*one-1303 if smoke else one)
+                w,h,x,y,c,s,z = 312+j,256,-1200+j*40,230,60000,-26357,one+j
+                uv = 0x00800080+j*4096 if smoke else 0x0e000a00
+                inputs += [8*k,k,w,x,h,y,c,s,uv,z]
+                w,h,x,y = w*8*k>>16,h*8*k>>16,x*k>>16,y*k>>16
+                cw,sw,ch,sh = w*c>>16,w*s>>16,h*c>>16,h*s>>16
+                for a,b,t in [(left,top,uv),(left+dx,top,uv+du),
+                              (left+dx,top+dy,uv+du+dv),(left,top+dy,uv+dv)]:
+                    values += [(-x*scale+cw*a+sh*b)>>16,(-y*scale-ch*b+sw*a)>>16,z,0,t]
+            load(0,inputs+[0]*10)
+            run(n,54,0,20+24*n,values)
+    return "\n".join(lines),results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gpu", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--reuse", action="store_true")
+    parser.add_argument("--tail", action="store_true")
+    parser.add_argument("--shared", action="store_true")
+    args = parser.parse_args()
+    out = args.output
+    out.mkdir(parents=True, exist_ok=True)
+    lines, expected = cases(args.reuse, args.shared and args.tail)
+    (out/"test.v").write_text(TB.replace("@CASES@",lines))
+    data = resident_program.image(shared=args.shared, tail=args.tail)
+    signature = 0
+    for half in struct.unpack("<2048H",data):
+        signature = (signature * 0x100000001b3 ^ half) & 0xffffffffffffffff
+    assert f"0x{signature:016x}" in (Path(__file__).resolve().parents[1]/"src/system/functional.rs").read_text()
+    (out/"program.hex").write_text("".join(f"{w:016x}\n" for w in struct.unpack("<512Q",data)))
+    model = Path(os.environ["GOWIN_HOME"])/"IDE/simlib/gw2a/prim_sim.v"
+    subprocess.run([os.environ["IVERILOG_EXE"],"-g2012","-s","test","-o","run",args.gpu.resolve(),model,"test.v"],
+                   cwd=out,check=True,timeout=90)
+    log = subprocess.run([os.environ["VVP_EXE"],"run"],cwd=out,check=True,timeout=60,
+                         stdout=subprocess.PIPE,text=True).stdout
+    (out/"result.log").write_text(log)
+    values = []
+    seen = 0
+    for line in log.splitlines():
+        if line.startswith("E "):
+            values.append(int(line.split()[2],16))
+        if line.startswith("D "):
+            idx,cycles,n,stores,lights = map(int,line.split()[1:])
+            ref = expected[idx]
+            assert (cycles,n,stores,lights) == ref[:4], (line,ref[:4])
+            for k,(got,want) in enumerate(zip(values,ref[4],strict=True)):
+                assert got == want & (0xfffffffff if k%5 == 3 else 0xffffffff), (idx,k,hex(got),hex(want & 0xffffffff))
+            values.clear()
+            seen += 1
+    assert seen == len(expected)
+    print(f"PASS {seen} native GP runs including stalls and both input parities")
+
+
+if __name__ == "__main__":
+    main()

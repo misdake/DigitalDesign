@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse
 import re
 
-FIELDS = dict(l=(0, 2), r=(2, 2), u=(4, 5), cfgoff=(9, 2), swap=(11, 1),
+FIELDS = dict(emit=(38, 2), cfg_we=(14, 1), l=(0, 2), r=(2, 2), u=(4, 5), cfgoff=(9, 2), swap=(11, 1),
               up=(12, 2), cfg=(15, 2), dst=(17, 4), mac=(21, 4), write=(29, 2),
               mul=(31, 1), acc=(32, 2), flow=(40, 3), targetlo=(43, 7),
               uphi=(50, 1), targethi=(51, 2), minimum=(70, 1), corner=(71, 1), check=(51, 1),
@@ -11,7 +11,7 @@ FIELDS = dict(l=(0, 2), r=(2, 2), u=(4, 5), cfgoff=(9, 2), swap=(11, 1),
               workwe=(54, 1), workaddr=(55, 6))
 
 
-def program(bootstrap):
+def program(bootstrap, *, layout=None, resume=7):
     rows = list(bootstrap)
 
     def emit(**fields):
@@ -30,15 +30,28 @@ def program(bootstrap):
 
     # Range taps2/7/12 check signed20 coefficients, signed25 origins and
     # signed30 translation. Only these scalar taps feed the safety latch.
-    for dimension in range(3):
-        emit(l=3, r=3, cfgoff=dimension >> 1)
-        emit(up=3, swap=dimension & 1)
-        emit(check=1, target=2)
+    if layout:
+        # Interleave range tests with loading Z/shift and X/Y. cfg_off is
+        # a word offset; the scratchpad consumes bit 1, not bit 0.
+        emit(r=1, u=21)
+        emit(l=3, r=3, cfgoff=2, swap=1, up=3)
+        emit(swap=1, cfg=3, write=1, cfg_we=1)
+        emit(l=3, r=3, up=3, cfg=2, cfg_we=1)
+        emit(up=3, check=1, target=2, cfg_we=1)
+    else:
+        for dimension in range(3):
+            emit(l=3, r=3, cfgoff=dimension >> 1)
+            emit(up=3, swap=dimension & 1)
+            emit(check=1, target=2)
 
     def dot(row, minimum=0, prepare_negative_z=False):
-        emit(l=1, r=1, u=row,
-             **(dict(pack=6, rfpack=10) if prepare_negative_z else {}))
-        emit(up=1, corner=1, cfg=0, minimum=minimum, l=1, r=1, u=row+1)
+        if not layout:
+            emit(l=1, r=1, u=row,
+                 **(dict(pack=6, rfpack=10) if prepare_negative_z else {}))
+        elif row:
+            emit(l=1, r=1, u=row, swap=1, up=3, cfg=1, cfg_we=1, check=1, target=2)
+        emit(up=1, corner=1, cfg=0, minimum=minimum, l=1, r=1, u=row+1,
+             **(dict(check=1, target=2) if layout and row else {}))
         # The old right Q supplies Y on this edge. Do not also read the
         # work row being written; only the independent left read is needed.
         emit(write=1, dst=1, up=1, corner=1, cfg=1, minimum=minimum, swap=1,
@@ -56,8 +69,9 @@ def program(bootstrap):
              **(dict(write=1, dst=11) if prepare_negative_z else {}))
         emit(acc=2, mul=1, mac=3, swap=1, l=1, r=1, u=row+3)
         emit(acc=2, mul=1, mac=0, u=row+3)
-        emit(acc=2, up=3, swap=1)
-        emit(check=1, target=4)
+        emit(acc=2, up=3, swap=1, **(dict(r=1, u=21) if layout and not row else {}))
+        if not layout:
+            emit(check=1, target=4)
 
     def decision(kind=0, last=False, **fields):
         emit(flow=7, cfg=kind, minimum=int(last),
@@ -68,6 +82,22 @@ def program(bootstrap):
         emit(mul=1, mac=11 if kind == 2 else 10, u=21)
         emit(acc=2)
         decision(kind, last=kind == 2)
+
+    if layout:
+        # The check and the next row's first read share the same edge.
+        dot(8)
+        emit(check=1, target=4, write=2, dst=10)
+        emit(flow=7, target=layout[len(rows)+1], l=1, r=1, pack=6, rfpack=10)
+        dot(0, prepare_negative_z=True)
+        emit(mul=1, mac=10, u=21, check=1, target=4)
+        emit(acc=2)
+        emit(flow=7, target=layout[len(rows)+1], l=1, r=1, cfg=1)
+        dot(0, minimum=1)
+        emit(mul=1, mac=11, u=21, check=1, target=4)
+        emit(acc=2, swap=1, up=2)
+        emit(flow=7, cfg=2, minimum=1, target=resume, write=1, dst=9)
+        assert len(rows) == len(layout) == 38
+        return rows
 
     dot(8)
     decision(write=2, dst=10)
