@@ -23,6 +23,9 @@ module gpu_command_dma(
  input[6:0]work_destination,input[1:0]work_size,input[2:0]work_blocks,input work_slot,
  output work_busy,output reg work_done,output reg mesh_begin,mesh_done,output mesh_slot,
  output reg uniform_done,output reg[1:0]uniform_bank,
+`ifdef GPU_V2_CONTROL_UPLOAD
+ output program_we,
+`endif
  output dma_we,output[8:0]dma_addr,output[63:0]dma_data,
  output request_valid,input request_ready,output[21:0]request_address,output[1:0]request_count,
  input response_valid,response_last,response_error,response_bad,input[63:0]response_data,
@@ -51,7 +54,16 @@ module gpu_command_dma(
   (jobs==1||(jm[!retired[0]]&&jpage[!retired[0]]==jpage[retired[0]]));
  assign cache_ready=build&&cache_valid;
  assign request_valid=offer&&!reset;assign request_address={oa,4'd0};assign request_count=oc;
+`ifdef GPU_V2_CONTROL_UPLOAD
+ wire return_we=returns!=0&&response_valid&&!`GPU_V2_DMA_ERROR&&!`GPU_V2_DMA_BAD&&!fault&&!stop;
+ // Retired, not issued, names the job owning this beat. CP fetches can
+ // interleave with both jobs and never target the program store.
+ wire program_return=!rk[rh[0]]&&!jm[retired[0]]&&jh[retired[0]];
+ assign program_we=return_we&&program_return;
+ assign dma_we=return_we&&!program_return;
+`else
  assign dma_we=returns!=0&&response_valid&&!`GPU_V2_DMA_ERROR&&!`GPU_V2_DMA_BAD&&!fault&&!stop;
+`endif
  assign dma_addr=cursor;assign dma_data=response_data;
  assign idle=!offer&&returns==0&&jobs==0;
  always @(posedge clk)begin
@@ -64,7 +76,14 @@ module gpu_command_dma(
    work_done<=0;mesh_begin<=0;mesh_done<=0;uniform_done<=0;cache_done<=0;
    if(accept_work)begin
     js[put[0]]<=work_source[21:4];jd[put[0]]<=work_mesh?{6'b100000,work_slot}:work_destination;
-    jm[put[0]]<=work_mesh;jpage[put[0]]<=work_slot;jh[put[0]]<=work_mesh;
+    jm[put[0]]<=work_mesh;jpage[put[0]]<=work_slot;
+`ifdef GPU_V2_CONTROL_UPLOAD
+    // Mesh jobs use this bit for the pending header. Local jobs
+    // never advance it and can carry their program destination here.
+    jh[put[0]]<=work_mesh||work_size==3;
+`else
+    jh[put[0]]<=work_mesh;
+`endif
     jz[put[0]]<=work_size;jl[put[0]]<={1'b0,work_blocks}+1'b1;put<=put+1'b1;
     if(work_mesh)begin mesh_begin<=1;mesh_begin_slot<=work_slot;end
    end
@@ -89,7 +108,11 @@ module gpu_command_dma(
      if(offer_last)issued<=issued+1'b1;
     end
    end
+`ifdef GPU_V2_CONTROL_UPLOAD
+   if(return_we)cursor<=cursor+1'b1;
+`else
    if(dma_we)cursor<=cursor+1'b1;
+`endif
    if(take&&returns==0)cursor<=od;
    if(response_valid&&returns!=0)begin
     if(`GPU_V2_DMA_BAD||`GPU_V2_DMA_ERROR)`GPU_V2_DMA_FAULT
@@ -101,7 +124,11 @@ module gpu_command_dma(
       else if(rl[rh[0]])begin
        work_done<=1;retired<=retired+1'b1;
        if(jm[retired[0]])begin mesh_done<=1;mesh_done_slot<=jpage[retired[0]];end
+`ifdef GPU_V2_CONTROL_UPLOAD
+       else if(!program_return&&jd[retired[0]][6:4]==3'b101&&jd[retired[0]][1:0]==0)begin uniform_done<=1;uniform_bank<=jd[retired[0]][3:2];end
+`else
        else if(jd[retired[0]][6:4]==3'b101&&jd[retired[0]][1:0]==0)begin uniform_done<=1;uniform_bank<=jd[retired[0]][3:2];end
+`endif
       end
      end
     end
@@ -113,6 +140,11 @@ module gpu_command_dma(
  always @(posedge clk)if(!reset)begin
   if(take&&od[1:0]!=0)$fatal(1,"DMA destination alignment proof");
   if(jobs>2||returns>2)$fatal(1,"DMA queue capacity");
+`ifdef GPU_V2_CONTROL_UPLOAD
+  if(accept_work&&!work_mesh&&work_size==3)begin
+   if((|work_source[5:0])||(|work_destination[1:0])||work_slot)$fatal(1,"unaligned control block");
+  end else
+`endif
   if(accept_work&&((|work_source[3:0])||(!work_mesh&&
    ((work_size==1&&work_source[4])||(work_size==2&&(|work_source[5:4]))||work_size==3))))
    $fatal(1,"CP copy source is not size aligned");

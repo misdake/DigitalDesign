@@ -15,6 +15,9 @@ module gpu_v2_vliw_three_port(
 `ifdef GPU_V2_COMMAND_PORTS
  input cp_re,input[8:0]cp_addr,output[63:0]cp_q,output cp_ready,
 `endif
+`ifdef GPU_V2_CONTROL_UPLOAD
+ input program_we,input [5:0]draw_entry,
+`endif
  input dma_we,output dma_ready,input[9:0]dma_addr,input[63:0]dma_data,input output_ready,
  input[31:0]cfg_far_z,input signed[7:0]cfg_lod_bias,
  input[15:0]texture_base,input[3:0]texture_n,input[1:0]texture_min_n,input texture_mip,texture_rgba4444,texture_clamp,input texture_fb400240,input[1:0]texture_filter,input texture_invalidate,
@@ -133,6 +136,9 @@ blend,draw_rebind,
  .cp_re(cp_re),.cp_addr(cp_addr),.cp_q(cp_q),.cp_ready(cp_ready),
 `endif
  .clk(clk),.reset(reset),.ce(front_ce),.start(start&&!fault),.slot(slot),
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .program_we(program_we),.draw_entry(draw_entry),
+`endif
  .dma_we(dma_we),.dma_ready(dma_ready),.dma_addr(dma_addr),.dma_data(dma_data),.output_ready(output_ready),
  .cfg_far_z(cfg_far_z),.cfg_tex_w_log2(cfg_tex_w_log2),.cfg_tex_h_log2(cfg_tex_h_log2),.cfg_max_mip(cfg_max_mip),.cfg_lod_bias(cfg_lod_bias),
  .quad_valid(qvalid),.quad_ready(qready),.quad_id(qid),.quad_x(qx),.quad_y(qy),.quad_rgb(qrgb),.phase(phase),

@@ -11,6 +11,9 @@ module gpu_v2_vliw_frontend(
 `ifdef GPU_V2_COMMAND_PORTS
  input cp_re,input[8:0]cp_addr,output[63:0]cp_q,output cp_ready,
 `endif
+`ifdef GPU_V2_CONTROL_UPLOAD
+ input program_we,input [5:0]draw_entry,
+`endif
  input dma_we,output dma_ready,input [9:0] dma_addr,input [63:0] dma_data,input output_ready,
  input [31:0] cfg_far_z,input [4:0] cfg_tex_w_log2,cfg_tex_h_log2,cfg_max_mip,input signed [7:0] cfg_lod_bias,
  output quad_valid,input quad_ready,input[2:0]quad_id,
@@ -63,6 +66,9 @@ module gpu_v2_vliw_frontend(
  .cp_re(cp_re),.cp_addr(cp_addr),.cp_q(cp_q),.cp_ready(cp_ready),
 `endif
   .clk(clk),.reset(reset),.ce(ce),.start(start),.slot(slot),.drained(meshlet_drained),
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .program_we(program_we),.draw_entry(draw_entry),
+`endif
   .dma_we(dma_we),.dma_ready(dma_ready),.dma_addr(dma_addr),.dma_data(dma_data),.output_ready(output_ready),
   .packet_ready(fpr),.word_ready(fwr),.busy(frontend_busy),.done(meshlet_done),.ready(meshlet_ready),.error(frontend_error),
   .published_vertices(published_vertices),.packet_valid(fpv),.descriptor(fd),.word_valid(fwv),.word_index(fwi),.word_data(fwd),

@@ -27,6 +27,9 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
 `ifdef GPU_V2_COMMAND_PORTS
  input cp_re,input[8:0]cp_addr,output[63:0]cp_q,output cp_ready,
 `endif
+`ifdef GPU_V2_CONTROL_UPLOAD
+ input program_we,input [5:0]draw_entry,
+`endif
  input dma_we,input [9:0] dma_addr,input [63:0] dma_data,
  input output_ready,packet_ready,word_ready,
  output reg ready,output busy,drained,output reg done,output reg [3:0] error,
@@ -110,6 +113,9 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
   .clk(clk),.reset(reset),.ce(ce),.start_v(state==VSTART),.start_t(state==TSTART),
   .meshlet_reset(state==CHECK&&!invalid_header),.vertex_billboard(vertex_billboard),.vertex_count(vertices),.uniform_base(core_uniform_base),
   .config_base(config_base),.vertex_base(vertex_base),.triangle_descriptor(triangle_descriptor),
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .program_we(program_we),.draw_entry(draw_entry),
+`endif
   .cull_negative(cull_negative),.dma_we(dma_we&&write_safe),.dma_addr(dma_addr),.dma_data(dma_data),
   .output_ready(output_ready),.packet_ready(packet_ready),.word_ready(word_ready),
   .busy(core_busy),.done_v(done_v),.done_t(done_t),.error(core_error),

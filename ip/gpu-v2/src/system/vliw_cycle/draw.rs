@@ -149,6 +149,8 @@ impl Gpu {
                         mesh_color: c.mesh_color,
                         world_transform: c.world_transform,
                         billboard_vertical: c.billboard_vertical,
+                        #[cfg(feature = "geometry-control-upload")]
+                        vertex_entry: c.vertex_entry,
                         dma_write: d.ram_write,
                         dma_address: d.ram_address,
                         dma_data: d.ram_data,
@@ -390,6 +392,16 @@ impl Gpu {
                 "CLEAR overlapped compute/cache work",
             )
             .map_err(Error::Auxiliary)?;
+        }
+        #[cfg(feature = "geometry-control-upload")]
+        {
+            let dma = output.control.transport.dma;
+            if dma.program_write {
+                let core = &mut self.render.producer.frontend.meshlet.core;
+                super::require(!core.regs.busy, "geometry", "program write during fetch")
+                    .map_err(Error::Auxiliary)?;
+                core.write_control(dma.ram_address, dma.ram_data);
+            }
         }
         let control = self.control.clock_observing(ci);
         let render = self.render.clock(ri);

@@ -28,6 +28,41 @@ reg[31:0]colors[0:2];
 reg active=0,ra=0,wa=0;
 integer cycle=0,mode=0,ba=0,bi=0,bn=0,rb=0,ri=0,wb=0,wi=0,j,k;
 integer starts=0,allocs=0,accepted=0,flushes=0,alpha_checks=0,changed=0,overlap=0;
+`ifdef GPU_V2_CONTROL_UPLOAD
+// A full image followed by the two blocks containing the detour.
+localparam IMAGE_BEATS=512, BLOCK_BEATS=16;
+integer uploads=0,restored=0,detours=0;
+integer expected_addr,expected_source;
+`define VT dut.core.front.meshlet.core
+always @(posedge clk)if(!reset)begin
+ if(dut.program_we)begin
+  if(dut.dma_we||dut.header_we||`VT.rom.en)$fatal(1,"control beat reached a second sink");
+  if(uploads<IMAGE_BEATS)begin
+   expected_addr=uploads;
+   expected_source='h6000/8+uploads;
+  end else begin
+   expected_addr=(uploads<IMAGE_BEATS+BLOCK_BEATS?256:336)+uploads%BLOCK_BEATS;
+   expected_source='h5800/8+uploads-IMAGE_BEATS;
+  end
+  if(dut.dma_addr!==expected_addr||dut.dma_data!==memory[expected_source])
+   $fatal(1,"control beat %0d: wrong address, bank or data",uploads);
+  uploads=uploads+1;
+ end
+ if(`VT.step&&`VT.pc==256)begin
+  if(mode==0&&uploads==IMAGE_BEATS)begin
+   $fatal(1,"CB entry ignored");
+  end else begin
+   if(`VT.control!==72'h154)$fatal(1,"original instruction not restored");
+   restored=restored+1;
+  end
+ end
+ if(`VT.step&&`VT.pc==336)begin
+  if(uploads!=IMAGE_BEATS||`VT.next_pc!==257||`VT.control[35:0]!==36'h154)$fatal(1,"wrong detour");
+  detours=detours+1;
+ end
+end
+`undef VT
+`endif
 reg[15:0]expected;
 function integer image_index;
  input integer halfword;
@@ -104,10 +139,40 @@ initial begin
   end
   if(changed==0)$fatal(1,"empty overlap frame");
  end else if(flushes!=3)$fatal(1,"target flush count");
+`ifdef GPU_V2_CONTROL_UPLOAD
+ if(uploads!=(mode==0?IMAGE_BEATS+2*BLOCK_BEATS:0)||detours!=(mode==0?1:0)||restored+detours!=3)
+  $fatal(1,"control upload conservation");
+ $display("PASS control writes=%0d detours=%0d original=%0d",uploads,detours,restored);
+`endif
  $display("PASS state mode=%0d cycles=%0d draws=%0d quads=%0d alpha=%0d overlap=%0d",mode,cycle,starts,accepted,alpha_checks,overlap);$finish;
 end
 endmodule
 '''
+
+
+def upload_control(cb, put, restore):
+    """Replace all 512 words, then restore only the two modified blocks."""
+    vertex = ROOT / 'ip/gpu-v2/src/frontend/vliw/vertex'
+    sys.path.insert(0, str(vertex))
+    from t32_program import read_image
+    image = read_image((vertex / 'control_rom.v').read_text())
+    words = [image[i][0] for i in range(512)]
+
+    def jump(pc):
+        return (1 << 40) | ((pc & 127) << 43) | ((pc >> 7) << 51)
+
+    if not restore:
+        assert words[336] == 0 and words[256] == 0x154
+        words[336] = words[256] | jump(257)
+        words[256] = 0  # A default launch cannot reach the patched first instruction.
+    cb.emit('WAIT', a=3)
+    from control64 import pack
+    blocks = (256, 336) if restore else range(0, 512, 16)
+    for block, pc in enumerate(blocks):
+        src = (0x5800 if restore else 0x6000) + block * 128
+        data = [pack(i, words[i]) for i in range(pc, pc+16)]
+        put(src, struct.pack('<16Q', *data))
+        cb.upload_program(pc, src)
 
 
 def main():
@@ -115,9 +180,12 @@ def main():
     ap.add_argument('--export', required=True, type=Path)
     ap.add_argument('--output', required=True, type=Path)
     ap.add_argument('--native', action='store_true')
+    ap.add_argument('--control-upload', action='store_true', help='test writable geometry control store in command RTL')
     ap.add_argument('--production-cold', action='store_true')
     ap.add_argument('--production-top', type=Path, default=ROOT/'systems/cpu-v3-tang-nano-20k/board/top.v')
     args = ap.parse_args()
+    if args.control_upload and args.production_cold:
+        ap.error('control upload uses the experimental command top')
     out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location('state_fixture', Path(__file__).with_name('vliw_clear.py'))
     fixture = importlib.util.module_from_spec(spec); spec.loader.exec_module(fixture)
@@ -172,10 +240,14 @@ def main():
         cb.emit('SET_GLOBAL',272);cb.emit('SET_RENDER',280)
         cb.emit('DMA_MESHLET',0,0xa000,size);cb.emit('WAIT',a=1)
         for i in range(3):
+            if args.control_upload and mode == 0 and i < 2:
+                upload_control(cb, put, restore=i == 1)
             if mode==0 and i:
                 cb.emit('DMA',288,0x5620 if i==1 else 0x5600,32);cb.emit('WAIT',a=3);cb.emit('SET_TARGET',288)
             if i<2:cb.emit('DMA_MESHLET',(i+1)%2,0xa000+(i+1)*0x500,size)
-            cb.emit('DRAW_MESHLET',i%2);cb.emit('WAIT',a=1)
+            custom = args.control_upload and mode == 0 and i == 0
+            cb.emit('DRAW_MESHLET', i % 2, entry=336 if custom else None)
+            cb.emit('WAIT',a=1)
             if mode==0:cb.emit('WAIT',a=2);cb.emit('FLUSH')
         if mode==1:cb.emit('WAIT',a=2);cb.emit('FLUSH')
         cb.emit('END');program=cb.encode();put(0x1000,program+bytes((-len(program))%128))
@@ -199,6 +271,8 @@ def main():
         (case/'tb.v').write_text(tb)
         commands=[('compile',[os.environ['IVERILOG_EXE'],'-g2012','-s','tb','-o',case/'sim.vvp',source,case/'tb.v']),
                   ('run',[os.environ['VVP_EXE'],case/'sim.vvp',f'+MODE={mode}'])]
+        if args.control_upload:
+            commands[0][1].insert(1, '-DGPU_V2_CONTROL_UPLOAD')
         commands[0][1].append(primitive_model)
         for label,command in commands:
             assert hashlib.sha256(source.read_bytes()).hexdigest()==identity

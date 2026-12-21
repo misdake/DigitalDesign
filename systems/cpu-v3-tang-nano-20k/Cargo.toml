@@ -21,6 +21,7 @@ askama = { version = "0.14", default-features = false, features = ["config", "de
 minifb = { version = "0.24", optional = true }
 
 [features]
+geometry-control-upload = ["gpu-v2/geometry-control-upload"]
 display-window = ["dep:minifb"]
 
 [target.'cfg(windows)'.dependencies]

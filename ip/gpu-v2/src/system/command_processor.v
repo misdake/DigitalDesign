@@ -12,6 +12,9 @@ module gpu_command_processor(
  input work_busy,dma_idle,dma_fault,mesh_loading,mesh_begin,mesh_done,mesh_slot,mesh_begin_slot,mesh_done_slot,
  input uniform_done,input[1:0]uniform_bank,
  input header_we,header_slot,input[63:0]header_data,
+`ifdef GPU_V2_CONTROL_UPLOAD
+ output reg [5:0]draw_entry,
+`endif
  output reg[31:0]cfg_far_z,output reg[15:0]texture_base,output reg[3:0]texture_n,output reg[1:0]texture_min_n,output billboard_vertical,
  output reg texture_mip,texture_rgba4444,texture_clamp,texture_fb400240,output reg[1:0]texture_filter,
  output reg signed[7:0]cfg_lod_bias,output reg draw_unlit,
@@ -57,6 +60,9 @@ module gpu_command_processor(
  wire segment_end=segmented&&fetch_left==0&&pc[5]!=fetch_bank&&pc[4:0]==segment_tail;
  wire[3:0]opcode=command[31:28];
  assign billboard_vertical=command[2];
+`ifdef GPU_V2_CONTROL_UPLOAD
+ always @(posedge clk)if(ce&&state==COLOR_W)draw_entry<=command[8:3];
+`endif
  wire[1:0]wait_mask=command[1:0];
  wire apply_render=opcode==SET_RENDER;
  wire extended_state=command[7];
@@ -91,6 +97,8 @@ module gpu_command_processor(
  assign cp_addr=state==COLOR_R?{3'b101,page_uniform[{command[0],1'b0}+:2],command[1]?4'b1111:4'b1011}:
   state==APPLY_R?{command[6:0],object_index}:
   state==TABLE_READ?{5'b11110,segment_cursor[4:1]}:{4'b1110,pc[5],pc[4:1]};
+ // DRAW_WAIT retires geometry before another command executes. WAIT(3)
+ // fences prior work. A program DMA keeps draw_inputs false until retirement.
  assign work_valid=state==EXEC&&!stop&&(opcode==DMA_LOCAL||opcode==DMA_MESHLET);
  assign work_mesh=opcode==DMA_MESHLET;
  assign work_source=work_mesh?{command[27:12],6'd0}:{command[27:10],4'd0};
@@ -323,9 +331,21 @@ module gpu_command_processor(
    $fatal(1,"CP segment descriptor contract");
   if(ce&&!stop&&state==EXEC)case(opcode)
    NOP:if(command[27:0]!=0)$fatal(1,"CP NOP encoding");
+`ifdef GPU_V2_CONTROL_UPLOAD
+   DMA_LOCAL:if(size==3)begin
+    if(command[11:10]!=0||destination[1:0]!=0||command[0]||!all_fence)
+     $fatal(1,"CP program DMA alignment or missing render fence");
+   end else if(!local_legal)$fatal(1,"CP local DMA contract");
+`else
    DMA_LOCAL:if(!local_legal)$fatal(1,"CP local DMA contract");
+`endif
    DMA_MESHLET:if(!mesh_legal)$fatal(1,"CP mesh DMA contract");
+`ifdef GPU_V2_CONTROL_UPLOAD
+   DRAW:if(command[27:9]!=0||(!command[8]&&command[7:3]!=0)||
+    (command[2]&&!command[1])||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
+`else
    DRAW:if(command[27:3]!=0||(command[2]&&!command[1])||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
+`endif
    WAIT:if(command[27:2]!=0)$fatal(1,"CP WAIT encoding");
    SET_GLOBAL,SET_RENDER:if(!object_legal||!all_fence||!render_idle||work_busy)$fatal(1,"CP state command contract");
    CLEAR:if(command[27:17]!=0||!target_valid||!all_fence||!render_idle||work_busy)$fatal(1,"CP plane CLEAR contract");

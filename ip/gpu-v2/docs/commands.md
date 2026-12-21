@@ -122,6 +122,119 @@ final write publishes a meshlet page; abort cannot publish partial data.
 Uniform completion marks its selected resident block valid. Transport errors
 and malformed input are simulation contract violations, not hardware recovery paths.
 
+### Experimental geometry control upload
+
+The `geometry-control-upload` system feature enables a writable control
+store in command RTL and the cycle EMU. Normal builds and the
+high-level functional renderer reserve this encoding. Use the compact
+profile and a matching program image.
+
+```powershell
+cargo run --release -p cpu-v3-tang-nano-20k --features geometry-control-upload --bin cpu-v3-system -- target/control-board
+```
+
+`DMA_LOCAL` size 3 writes one aligned 128 B block. Each little-endian
+64-bit beat replaces one whole instruction in two 512 × 32 BSRAM banks.
+The existing nine-bit DMA cursor is the PC. Both write strobes fire on
+the same edge. There is no read-modify-write.
+
+| Bits | Meaning |
+| --- | --- |
+| 31:28 | 1 (DMA_LOCAL) |
+| 27:10 | Source byte address / 32, aligned to 128 B |
+| 9:5 | First PC bits 8:4 |
+| 4:3 | Zero |
+| 2:1 | 3 |
+| 0 | Zero |
+
+Issue `WAIT(3)`, one or more uploads, then `WAIT(1)` before drawing.
+A complete image is 32 blocks or 4 KiB. CP prefetches and scratch writes
+retain their own destinations. An upload does not publish a meshlet or
+uniform. Do not overlap programming with geometry execution.
+
+Vertex and triangle programs share the store. Preserve all other words
+of a partial block. Writes persist across submissions and soft reset.
+To recover from an interrupted upload, re-upload every affected block
+before restarting geometry. No rollback is provided.
+
+#### Vertex entry in the CB
+
+In this profile, `DRAW_MESHLET` bit 8 enables a per-draw vertex PC.
+Bits 7:3 supply PC[8:4]. Bits 27:9 stay zero. Clear bits 8:3 for the
+normal bounds or billboard entry. An explicit PC 0 is valid. Bit 1 still
+runs World preparation from 192 first, then returns to the selected PC.
+Triangle setup still starts at 128. No entry state survives a draw.
+
+```python
+# CommandBuffer in examples/vliw_integration/replay_command.py
+cb.emit("WAIT", a=3)
+cb.upload_program(336, 0x6000)             # 0x100c02a6
+cb.emit("WAIT", a=1)
+cb.emit("DRAW_MESHLET", 0, entry=336)      # 0x300001a8
+cb.emit("DRAW_MESHLET", 0)                 # 0x30000000
+```
+
+The example assumes a bound scene and loaded meshlet. Use an entry in a
+vertex region. PCs 128–191 use the triangle encoding, and 192–255 and
+448–511 have matrix behavior. Entering the matrix program as its own
+return address can loop indefinitely.
+
+#### Physical encoding
+
+The assembler retains 72-bit logical words. The original two 36-bit banks
+both use their highest four bits. The writable profile packs fields used by
+different stages into the same physical bits. Existing stage enables select
+the consumers. No phase-dependent unpacking mux is needed on the fetch path.
+
+| Physical bits | Vertex / Bounds | Matrix | Triangle |
+| --- | --- | --- | --- |
+| 0–42 | Unchanged | Bit 34 takes logical 68, other bits unchanged | Unchanged |
+| 43–49 | Jump target low | Jump target low | Logical 63–69, including coefficient row, enable, normalization and constant |
+| 50 | Unchanged | Unchanged | Unchanged |
+| 51–52 | Jump target high | Jump target high | Reserved |
+| 53–54 | Work read/write | Work read/write | Unchanged |
+| 55–59 | Work address in 55–58 | Matrix index, logical 63–67 | Work read address and position read |
+| 60 | Bounds corner flag | Finish | Work write address bit 0 |
+| 61–62 | View and store | View and store | Work write address bits 1–2 |
+| 63 | Logical 70 | Logical 70 | Logical 70, MAC alignment |
+
+The matrix index and work address must agree when both are used. The
+packer rejects conflicting fields. Matrix jumps still have independent
+targets, including PCs 246 and 255. The old mask on logical bits 57 and 58
+must never be applied to the physical banks. After changing a schedule,
+regenerate the writable banks with `control64.py`. Its `--check` mode
+checks the bank image and the exact round trip for all 512 logical words.
+
+
+#### Compact control store
+
+| PC (inclusive) | Scheduled rows | Owner |
+| --- | ---: | --- |
+| 0–91 | 92 | Vertex, including the seven bootstrap words also used by the bounds entry |
+| 128–189 | 62 | Triangle setup |
+| 192–255, 448–480 | 97 | World/View preparation |
+| 256–310 | 55 | Bounds and handoff to PC 7 |
+| 320–329, 384–441 | 68 | Billboard bootstrap and vertex loop |
+| 482–491, 498–507 | 20 | Camera-facing and vertical continuations |
+
+The schedule occupies 394 of 512 rows. PC 327 is a scheduled zero word.
+Repeated stops at 92–127 are padding. Complete spare 16-word blocks span
+96–127 and 336–383. PC 312 is free, but its block also contains the last
+bounds instructions. PC ranges select execution behavior. Spare rows are
+not necessarily interchangeable across phases.
+
+The upload test moves the first bounds instruction from 256 to 336,
+clears 256 and uses DRAW to enter at 336 and jump to 257. It then restores
+the two blocks at 256 and 336 before two draws with default entries.
+It checks the write address and data on every beat, the fetch path, the
+rendered colors and the untouched target.
+
+
+```powershell
+cargo run --release -p gpu-v2 --bin gpu-v2-vliw-export -- target/command.v command
+python ip/gpu-v2/tests/current_state_command.py --export target/command.v --native --control-upload --output target/control-upload
+```
+
 ## Execution and lifecycle
 
 DRAW requires complete global/render bindings, a loaded uniform selected by

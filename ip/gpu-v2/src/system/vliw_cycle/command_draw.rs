@@ -22,6 +22,8 @@ pub struct Bindings {
     pub mesh_color: u32,
     pub world_transform: bool,
     pub billboard_vertical: bool,
+    #[cfg(feature = "geometry-control-upload")]
+    pub vertex_entry: Option<u16>,
     pub specular: u32,
     pub depth_func: u8,
     pub depth_write: bool,
@@ -53,6 +55,8 @@ impl Default for Bindings {
             mesh_color: u32::MAX,
             world_transform: false,
             billboard_vertical: false,
+            #[cfg(feature = "geometry-control-upload")]
+            vertex_entry: None,
             specular: 0,
             depth_func: 0,
             depth_write: false,
@@ -133,6 +137,11 @@ impl Draw {
         let op = p.command >> 28;
         o.bindings = self.config;
         o.bindings.billboard_vertical = p.command & 4 != 0;
+        #[cfg(feature = "geometry-control-upload")]
+        {
+            o.bindings.vertex_entry =
+                (p.command & 0x100 != 0).then_some(((p.command >> 3) as u16 & 31) << 4);
+        }
         o.draw_slot = p.command & 1 != 0;
         o.start = p.phase == Phase::DrawStart && self.inputs(p, i) && !o.stop;
         o.texture_invalidate = i.ce && !o.stop && p.phase == Phase::Exec && op == 9;
@@ -178,6 +187,11 @@ impl Draw {
                 payload >> 7 == 0 && (66..=79).contains(&state_d) && !(op == 5 && state_d == 79)
             };
             match op {
+                #[cfg(feature = "geometry-control-upload")]
+                1 if size == 3 => check(
+                    payload & 0xc19 == 0 && p.all_fence,
+                    "CP program DMA alignment or missing render fence",
+                )?,
                 1 => {
                     let source = ((p.command >> 10) & 0x3ffff) << 5;
                     let bytes = 32u32 << size;
@@ -199,7 +213,8 @@ impl Draw {
                     "CP mesh DMA contract",
                 )?,
                 3 => check(
-                    payload >> 3 == 0
+                    (payload >> 3 == 0
+                        || cfg!(feature = "geometry-control-upload") && payload >> 8 == 1)
                         && (payload & 4 == 0 || payload & 2 != 0)
                         && self.global_valid
                         && self.render_valid

@@ -28,6 +28,9 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  input [6:0] vertex_count,input [5:0] uniform_base,input [8:0] config_base,
  input world_transform,input billboard_vertical,
  input [9:0] vertex_base,input [31:0] triangle_descriptor,input cull_negative,
+`ifdef GPU_V2_CONTROL_UPLOAD
+ input program_we,input [5:0]draw_entry,
+`endif
  input dma_we,input [9:0] dma_addr,input [63:0] dma_data,input output_ready,
  input packet_ready,word_ready,
  output reg busy,done_v,done_t,output reg [2:0] error,
@@ -90,7 +93,12 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
 `else
  wire compact_invalid=SP_COMPACT&&(uniform_base[5]||config_base[8]||vertex_base[9]||vertex_last_word>1024);
 `endif
+`ifdef GPU_V2_CONTROL_UPLOAD
+ wire [8:0] default_entry=vertex_billboard?9'd320:(BOUNDS_CULL?9'd256:9'd0);
+ wire [8:0] vertex_resume=draw_entry[5]?{draw_entry[4:0],4'd0}:default_entry;
+`else
  wire [8:0] vertex_resume=vertex_billboard?9'd320:(BOUNDS_CULL?9'd256:9'd0);
+`endif
  wire [8:0] vertex_start=WORLD_PREPARE&&world_transform?9'd192:vertex_resume;
  wire launch_v=ce&&start_v&&!busy&&!reset;
  wire launch_t=ce&&start_t&&!busy&&!start_v&&!queue_full&&!reset;
@@ -100,7 +108,15 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  assign drained=!busy&&queue_empty&&!import_active&&!reset;
  wire source_take=ce&&source_re&&source_ready;
  reg [53:0]acc;wire [35:0]lq,rq;
+`ifdef GPU_V2_CONTROL_UPLOAD
+ // Static wire aliases only. The existing V/M and T enables select the consumer.
+ wire [63:0] instruction;
+ wire [71:0] control={instruction[60],instruction[63],1'b0,instruction[34],
+                      instruction[59:55],instruction[62:61],2'b0,instruction[58:0]};
+ wire [71:0] triangle_control={1'b0,instruction[63],instruction[49:43],instruction[62:0]};
+`else
  wire [71:0] control;
+`endif
  `include "control_fields.vh"
  wire t32_active=triangle_mode;
  wire vertex_emit=!t32_active&&emit!=0&&!(vfield==3&&emit==1);
@@ -144,7 +160,13 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  if(matrix_active&&control[68]&&vertex_billboard)next_pc=target|{4'd0,billboard_vertical,4'd0};
  if(t32_active)next_pc=t32_next;
  end
- shared_control_rom #(.SP_COMPACT(SP_COMPACT)) rom(.clk(clk),.reset(reset),.en(launch||step),.addr(launch?(launch_v?vertex_start:9'd128):next_pc),.q(control));
+ shared_control_rom #(.SP_COMPACT(SP_COMPACT)) rom(
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .program_we(program_we),.program_addr(dma_addr[8:0]),.program_data(dma_data),.q(instruction),
+ .clk(clk),.reset(reset),.en(launch||step),.addr(launch?(launch_v?vertex_start:9'd128):next_pc));
+`else
+ .clk(clk),.reset(reset),.en(launch||step),.addr(launch?(launch_v?vertex_start:9'd128):next_pc),.q(control));
+`endif
  wire[5:0]read_uniform=control[61]?6'd23:ub;
  wire [9:0] la=l_src==1?{read_uniform,u_off[4:1]}:l_src==3?{cb,cfg_off[1]}:vp[10:1];
  wire [9:0] ra=(work_en||work_we)?{(SP_COMPACT?4'b0110:4'b1000),work_addr}:r_src==1?{read_uniform,u_off[4:1]}:r_src==3?{cb,cfg_off[1]}:vp[10:1];
@@ -214,7 +236,12 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  wire [11:0] packed_normal12=normal12(packed_normal,normal18);
  reg [53:0] packed_buffer;
 
- shared_t32_core t32(.clk(clk),.reset(reset),.ce(ce&&(step||launch_t)),.start(launch_t),.active(t32_active&&busy),.pc(pc),.ins(control),
+ shared_t32_core t32(.clk(clk),.reset(reset),.ce(ce&&(step||launch_t)),.start(launch_t),.active(t32_active&&busy),.pc(pc),
+`ifdef GPU_V2_CONTROL_UPLOAD
+  .ins(triangle_control),
+`else
+  .ins(control),
+`endif
   .cull(cull),.refs(refs),.pq(pq),.work_q(rq),.rf_b(pack_value),.unpacked(unpacked),
   .acc(acc),.mac_y(acc_next),
   .next_pc(t32_next),.pos_re(t32_pos_re),.pos_addr(t32_paddr),

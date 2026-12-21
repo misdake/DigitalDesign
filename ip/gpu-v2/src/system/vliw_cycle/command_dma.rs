@@ -45,6 +45,8 @@ pub struct Output {
     pub uniform_done: bool,
     pub uniform_bank: u8,
     pub ram_write: bool,
+    #[cfg(feature = "geometry-control-upload")]
+    pub program_write: bool,
     pub ram_address: u16,
     pub ram_data: u64,
     pub request: Request,
@@ -141,6 +143,11 @@ impl Dma {
     pub fn outputs(&self, i: Input) -> Output {
         let (jobs, returns) = self.occupancy();
         let head = self.jobs[(self.retired & 1) as usize];
+        let write = returns != 0 && i.response.valid && !i.stop;
+        let program = cfg!(feature = "geometry-control-upload")
+            && !self.cache_return[(self.rh & 1) as usize]
+            && !head.mesh
+            && head.size == 3;
         let other = self.jobs[((self.retired & 1) ^ 1) as usize];
         Output {
             cache_ready: !self.offer.valid && returns < 2 && !i.stop && i.cache.valid,
@@ -150,7 +157,9 @@ impl Dma {
             mesh_loading: jobs != 0
                 && head.mesh
                 && (jobs == 1 || other.mesh && other.page == head.page),
-            ram_write: returns != 0 && i.response.valid && !i.stop,
+            ram_write: write && !program,
+            #[cfg(feature = "geometry-control-upload")]
+            program_write: write && program && !i.reset && !i.response.error && !i.response_bad,
             ram_address: self.cursor,
             ram_data: i.response.data,
             request: Request {
@@ -180,6 +189,11 @@ impl Dma {
                 require(
                     w.source_halfword & 15 == 0
                         && (w.mesh
+                            || (cfg!(feature = "geometry-control-upload")
+                                && size == 3
+                                && !w.slot
+                                && w.destination & 3 == 0
+                                && w.source_halfword & 63 == 0)
                             || size != 3
                                 && (size != 1 || w.source_halfword & 16 == 0)
                                 && (size != 2 || w.source_halfword & 48 == 0)),
@@ -301,7 +315,7 @@ impl Dma {
                     }
                 }
             }
-            if o.ram_write {
+            if returns != 0 && i.response.valid && !i.stop {
                 n.cursor = (self.cursor + 1) & 511;
             }
             if take && returns == 0 {
@@ -325,7 +339,7 @@ impl Dma {
                         if j.mesh {
                             n.pulses.mesh_done = true;
                             n.pulses.mesh_done_slot = j.page;
-                        } else if j.destination >> 4 == 5 && j.destination & 3 == 0 {
+                        } else if j.size != 3 && j.destination >> 4 == 5 && j.destination & 3 == 0 {
                             n.pulses.uniform_done = true;
                             n.pulses.uniform_bank = (j.destination >> 2) & 3;
                         }
@@ -339,5 +353,50 @@ impl Dma {
         }
         *self = n;
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "geometry-control-upload"))]
+#[test]
+fn writable_store_is_not_a_uniform_or_scratch_write() {
+    for destination in [60, 64, 80, 124] {
+        let mut dma = Dma::default();
+        let mut i = Input {
+            ce: true,
+            work: Work {
+                valid: true,
+                size: 3,
+                destination,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        dma.clock(i).unwrap();
+        i.work.valid = false;
+        dma.clock(i).unwrap();
+        assert_eq!(dma.outputs(i).request.count, 3);
+        i.request_ready = true;
+        dma.clock(i).unwrap();
+        i.request_ready = false;
+        for beat in 0..16 {
+            i.response = Response {
+                valid: true,
+                last: beat == 15,
+                ..Default::default()
+            };
+            let o = dma.outputs(i);
+            assert_eq!(o.ram_address, u16::from(destination) * 4 + beat);
+            assert!(o.program_write && !o.ram_write);
+            let mut broken = i;
+            broken.response.error = true;
+            assert!(!dma.outputs(broken).program_write);
+            broken.response.error = false;
+            broken.response_bad = true;
+            assert!(!dma.outputs(broken).program_write);
+            assert!(!dma.outputs(Input { reset: true, ..i }).program_write);
+            dma.clock(i).unwrap();
+        }
+        let o = dma.outputs(Input::default());
+        assert!(o.work_done && o.idle && !o.uniform_done && !o.mesh_done);
     }
 }

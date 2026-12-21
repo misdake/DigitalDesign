@@ -58,6 +58,9 @@ module gpu_v2_vliw_command(
  wire[21:0]work_source;wire[6:0]work_destination;wire[1:0]work_size;wire[2:0]work_blocks;
  wire cache_valid,cache_ready,cache_bank,cache_done,cache_done_bank;wire[21:0]cache_source;
  wire mesh_begin,mesh_done,mesh_slot,mesh_begin_slot,mesh_done_slot,uniform_done;wire[1:0]uniform_bank;
+`ifdef GPU_V2_CONTROL_UPLOAD
+ wire program_we;wire [5:0] draw_entry;
+`endif
  wire header_we=dma_we&&dma_addr[8:3]==6'd32&&dma_addr[1:0]==0;
  wire[31:0]cfg_far_z;wire signed[7:0]cfg_lod_bias;
  wire[15:0]texture_base;wire[3:0]texture_n;wire[1:0]texture_min_n;wire texture_mip,texture_rgba4444,texture_clamp,texture_fb400240;wire[1:0]texture_filter;
@@ -88,6 +91,9 @@ module gpu_v2_vliw_command(
  assign idle=!busy&&compute_idle&&!memory_busy&&dma_idle;
  assign fault=stop||compute_fault||memory_fault||dma_fault;
  gpu_command_processor processor(
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .draw_entry(draw_entry),
+`endif
  .billboard_vertical(billboard_vertical),
  .prepared_light_we(prepared_light_we),.prepared_light_select(prepared_light_select),.prepared_light_data(prepared_light_data),
  .clk(clk),.reset(reset),.ce(ce),.abort(abort),.load_count(load_count),.submit(submit),.control_data(device_write_data),
@@ -118,6 +124,9 @@ module gpu_v2_vliw_command(
  .cache_valid(cache_valid),.cache_ready(cache_ready),.cache_source(cache_source),.cache_bank(cache_bank),.cache_done(cache_done),.cache_done_bank(cache_done_bank),
  .work_valid(work_valid),.work_ready(work_ready),.work_mesh(work_mesh),.work_source(work_source),.work_destination(work_destination),.work_size(work_size),.work_blocks(work_blocks),.work_slot(work_slot),
  .work_busy(work_busy),.work_done(work_done),.mesh_begin(mesh_begin),.mesh_done(mesh_done),.mesh_slot(mesh_slot),.mesh_begin_slot(mesh_begin_slot),.mesh_done_slot(mesh_done_slot),.mesh_loading(mesh_loading),
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .program_we(program_we),
+`endif
  .uniform_done(uniform_done),.uniform_bank(uniform_bank),.dma_we(dma_we),.dma_addr(dma_local_addr),.dma_data(dma_data),
  .request_valid(control_request_valid),.request_ready(control_request_ready),.request_address(control_request_address),.request_count(control_request_count),
  .response_valid(control_response_valid),.response_last(control_response_last),.response_error(control_response_error),.response_bad(control_response_bad),.response_data(control_data),.idle(dma_idle),.fault(dma_fault));
@@ -162,6 +171,9 @@ module gpu_v2_vliw_command(
  .start(start_fire),
  .prepared_light_we(prepared_light_we),.prepared_light_select(prepared_light_select),.prepared_light_data(prepared_light_data),
  .slot(slot),
+`ifdef GPU_V2_CONTROL_UPLOAD
+ .program_we(program_we),.draw_entry(draw_entry),
+`endif
  .dma_we(dma_we),
  .dma_ready(dma_ready),
  .dma_addr(dma_addr),

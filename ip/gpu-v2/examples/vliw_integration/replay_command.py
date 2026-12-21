@@ -18,7 +18,9 @@ class CommandBuffer:
     def __init__(self):
         self.records = []
 
-    def emit(self, name, slot=0, a=0, b=0, c=0):
+    def emit(self, name, slot=0, a=0, b=0, c=0, *, entry=None):
+        if entry is not None and (name != 'DRAW_MESHLET' or entry not in range(0, 512, 16)):
+            raise ValueError('vertex entry must be a 16-word aligned PC on DRAW_MESHLET')
         op = self.OPS[name]
         if name == 'DMA':
             assert b in (32,64,128) and a % b == 0 and slot % 4 == 0
@@ -28,6 +30,8 @@ class CommandBuffer:
             word = (op<<28) | ((a//128)<<12) | ((b//128-1)<<1) | slot
         elif name == 'DRAW_MESHLET':
             word = (op<<28) | slot
+            if entry is not None:
+                word |= 0x100 | (entry >> 1)
         elif name == 'CLEAR':
             assert slot in (0,1) and 0 <= a <= 65535
             word = (op<<28) | (slot<<16) | a
@@ -40,6 +44,13 @@ class CommandBuffer:
         else:
             word = (op<<28) | (a if name == 'WAIT' else 0)
         self.records.append(dict(name=name, slot=slot, args=[a,b,c], word=word))
+
+    def upload_program(self, pc, source):
+        """Experimental compact profile. One 16-word block per DMA."""
+        if pc not in range(0, 512, 16) or source not in range(0, 0x800000, 128):
+            raise ValueError('unaligned or out-of-range geometry block')
+        word = (1 << 28) | ((source // 32) << 10) | (pc << 1) | 6
+        self.records.append(dict(name='DMA_PROGRAM', slot=pc, args=[source], word=word))
 
     def encode(self):
         return b''.join(struct.pack('<I', r['word']) for r in self.records)

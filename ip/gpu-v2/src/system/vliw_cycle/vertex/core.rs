@@ -4,6 +4,31 @@ use super::{check, mask, signed, Bits, Error, InputRam, RamPorts};
 use super::{Export, Triangle};
 use std::{collections::BTreeMap, sync::OnceLock};
 
+// Reconstruct the logical fields used by the existing arithmetic model.
+// The compact schedule reserves PC 128..191 for T and 192..255 / 448..511 for M.
+#[cfg(feature = "geometry-control-upload")]
+fn unpack_control(pc: u16, word: u64) -> u128 {
+    let w = u128::from(word);
+    let high = (w >> 63) << 70;
+    if (128..192).contains(&pc) {
+        return high
+            | (w & ((1 << 43) - 1))
+            | (w & (1 << 50))
+            | (w & (0x3ff << 53))
+            | (((w >> 43) & 127) << 63);
+    }
+    let v = high | (w & ((1 << 55) - 1)) | (w & (3 << 61)) | (((w >> 60) & 1) << 71);
+    let work = w & (15 << 55);
+    if (192..256).contains(&pc) || pc >= 448 {
+        (v & !(1 << 34))
+            | (((w >> 34) & 1) << 68)
+            | (((w >> 55) & 31) << 63)
+            | if w & (3 << 53) != 0 { work } else { 0 }
+    } else {
+        v | work
+    }
+}
+
 fn rom() -> &'static [u128; 512] {
     static ROM: OnceLock<[u128; 512]> = OnceLock::new();
     ROM.get_or_init(|| {
@@ -116,6 +141,8 @@ pub struct CoreInput {
     pub vertex_billboard: bool,
     pub world_transform: bool,
     pub billboard_vertical: bool,
+    #[cfg(feature = "geometry-control-upload")]
+    pub vertex_entry: Option<u16>,
     pub start_t: bool,
     pub triangle_descriptor: u32,
     pub cull_negative: bool,
@@ -246,6 +273,9 @@ pub struct Core {
     pub export: Export,
     pub position_q: Bits,
     triangles_enabled: bool,
+    // Allocate only on first write. Soft reset leaves the BSRAM image intact.
+    #[cfg(feature = "geometry-control-upload")]
+    program: Option<std::sync::Arc<[u128; 512]>>,
     rf: [Bits; 16],
     positions: [Bits; 512],
     attributes: [Bits; 512],
@@ -260,6 +290,8 @@ impl Default for Core {
             export: Export::default(),
             position_q: Bits::default(),
             triangles_enabled: false,
+            #[cfg(feature = "geometry-control-upload")]
+            program: None,
             rf: [Bits::new(0, 32); 16],
             positions: [Bits::default(); 512],
             attributes: [Bits::default(); 512],
@@ -284,6 +316,19 @@ struct Comb {
     mac_b: Bits,
     mac_y: Bits,
     normal12: Bits,
+}
+impl CoreInput {
+    fn vertex_resume(&self) -> u16 {
+        #[cfg(feature = "geometry-control-upload")]
+        if let Some(entry) = self.vertex_entry {
+            return entry;
+        }
+        if self.vertex_billboard {
+            320
+        } else {
+            256
+        }
+    }
 }
 impl Core {
     pub(crate) fn observe(&self, i: CoreInput, trace: &mut super::super::trace::Trace) -> bool {
@@ -340,6 +385,20 @@ impl Core {
     }
     pub fn rom_word(address: u16) -> u128 {
         rom()[(address & 511) as usize]
+    }
+    #[cfg(feature = "geometry-control-upload")]
+    pub(crate) fn write_control(&mut self, pc: u16, word: u64) {
+        let image = self
+            .program
+            .get_or_insert_with(|| std::sync::Arc::new(*rom()));
+        std::sync::Arc::make_mut(image)[pc as usize] = unpack_control(pc, word);
+    }
+    fn fetch_control(&self, pc: u16) -> u128 {
+        #[cfg(feature = "geometry-control-upload")]
+        if let Some(program) = &self.program {
+            return program[(pc & 511) as usize];
+        }
+        Self::rom_word(pc)
     }
     pub fn rf_word(&self, address: u8) -> Bits {
         self.rf[(address & 15) as usize]
@@ -503,7 +562,7 @@ impl Core {
         if r.triangle_mode {
             next_pc = t.next_pc;
         } else if matrix_active && c.bit(71) {
-            next_pc = if i.vertex_billboard { 320 } else { 256 };
+            next_pc = i.vertex_resume();
         }
         if matrix_active && c.bit(68) && i.vertex_billboard {
             next_pc = c.target() | (u16::from(i.billboard_vertical) << 4);
@@ -722,14 +781,12 @@ impl Core {
         }
         let vertex_start = if i.world_transform {
             192
-        } else if i.vertex_billboard {
-            320
         } else {
-            256
+            i.vertex_resume()
         };
         let mut n = r.clone();
         if x.launch || x.launch_t || x.step {
-            n.control = Self::rom_word(if x.launch {
+            n.control = self.fetch_control(if x.launch {
                 vertex_start
             } else if x.launch_t {
                 128
@@ -971,6 +1028,86 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "geometry-control-upload")]
+    #[test]
+    fn writable_store_matches_all_logical_words_and_survives_reset() {
+        let image = include_str!("../../../frontend/vliw/vertex/control_store64.v");
+        let chunks: Vec<_> = image
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("256'h"))
+            .collect();
+        assert_eq!(chunks.len(), 128);
+        let mut core = Core::with_triangles();
+        let initial = core.clone();
+        for pc in 0..512 {
+            let bank = |b: usize| {
+                let row = chunks[b * 64 + 63 - pc / 8];
+                let offset = (7 - pc % 8) * 8;
+                u64::from_str_radix(&row[offset..offset + 8], 16).unwrap()
+            };
+            let physical = (bank(1) << 32) | bank(0);
+            core.write_control(pc as u16, physical);
+            assert_eq!(
+                core.fetch_control(pc as u16),
+                Core::rom_word(pc as u16),
+                "PC {pc}"
+            );
+        }
+        // Exercise the word around the two high work-address bits that
+        // the legacy compact ROM used to mask out.
+        core.write_control(511, 0x1f << 55);
+        core.write_control(256, (1 << 40) | (56 << 43) | (2 << 51));
+        core.clock(CoreInput {
+            reset: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(core.fetch_control(511), 31 << 63);
+        assert_eq!(initial.fetch_control(511), 0);
+        for start in [true, false] {
+            core.clock(CoreInput {
+                ce: true,
+                start_v: start,
+                vertex_count: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        assert_eq!(core.regs.pc, 312);
+    }
+
+    #[cfg(feature = "geometry-control-upload")]
+    #[test]
+    fn cb_entry_is_per_draw_and_world_returns_to_it() {
+        for (billboard, entry, resume) in [
+            (false, None, 256),
+            (true, None, 320),
+            (true, Some(0), 0),
+            (false, Some(336), 336),
+        ] {
+            let mut core = Core::with_triangles();
+            let mut i = CoreInput {
+                ce: true,
+                start_v: true,
+                vertex_count: 1,
+                vertex_billboard: billboard,
+                vertex_entry: entry,
+                ..Default::default()
+            };
+            core.clock(i).unwrap();
+            assert_eq!(core.regs.pc, resume);
+            assert_eq!(core.regs.control, Core::rom_word(resume));
+            let mut world = Core::with_triangles();
+            i.world_transform = true;
+            world.clock(i).unwrap();
+            assert_eq!(world.regs.pc, 192);
+            i.start_v = false;
+            world.regs.pc = 480;
+            world.regs.control = Core::rom_word(480);
+            assert_eq!(world.comb(i).next_pc, resume);
+        }
+    }
 
     #[test]
     fn billboard_zero_normal_needs_no_uniform_tail() {

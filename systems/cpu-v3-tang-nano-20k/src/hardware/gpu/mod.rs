@@ -135,6 +135,10 @@ impl Module for CpuV3Gpu {
 // One production layout serves POT textures and fixed 400x240 framebuffer views.
 fn command_source() -> Result<String, String> {
     let mut source = include_str!("gpu.v").to_owned();
+    // The experimental port changes the command RTL only. The normal
+    // board and the software command ABI keep DMA_LOCAL size 3 reserved.
+    #[cfg(feature = "geometry-control-upload")]
+    source.push_str("`define GPU_V2_CONTROL_UPLOAD\n");
     source.push_str(&gpu_v2::system::command::verilog(
         gpu_v2::framebuffer::ports::MaterializedSurface {
             color_base_bytes: 0x100000,
@@ -144,6 +148,8 @@ fn command_source() -> Result<String, String> {
         },
         gpu_v2::system::pixel::quad_ingress::rtl::Backend::Native,
     )?);
+    #[cfg(feature = "geometry-control-upload")]
+    source.push_str("\n`undef GPU_V2_CONTROL_UPLOAD\n");
     Ok(source)
 }
 
@@ -164,6 +170,10 @@ mod tests {
     fn production_device_uses_the_command_closure() {
         digital_design_hardware::VerilogProject::generate::<super::CpuV3Gpu>().unwrap();
         let source = super::CpuV3Gpu::verilog_source().unwrap();
+        assert_eq!(
+            source.contains("`define GPU_V2_CONTROL_UPLOAD\n"),
+            cfg!(feature = "geometry-control-upload")
+        );
         assert!(source.contains("gpu_v2_vliw_command core("));
         assert!(source.contains("module gpu_command_processor("));
         assert!(source.contains("texture_fb400240"));
