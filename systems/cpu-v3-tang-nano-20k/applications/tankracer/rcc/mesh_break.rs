@@ -386,21 +386,16 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                 // Bounce has already changed this face's angular velocity.
                 // Reuse its six exact lookup values for all three/four vertices;
                 // retain the Y, X, Z arithmetic and truncation for each vertex.
-                j = 0;
-                while j < 3 {
-                    let mut axis = j;
-                    if j == 0 {
-                        axis = 1;
-                    } else if j == 1 {
-                        axis = 0;
-                    }
-                    let angle = fmul_lo32(frame.dt, fix32::load_words(face, (3 + axis) * 2));
-                    let index = (angle.lo_bits() & 65532) >> 2;
-                    let angles = trig_lookup::pair(frame.sine, 4096 + index, index);
-                    turn[j * 2] = angles.lo_bits();
-                    turn[j * 2 + 1] = angles.hi_bits();
-                    j += 1;
-                }
+                let y = fmul_lo32(frame.dt, fix32::load_words(face, 8)).lo_bits() >> 2;
+                let x = fmul_lo32(frame.dt, fix32::load_words(face, 6)).lo_bits() >> 2;
+                let z = fmul_lo32(frame.dt, fix32::load_words(face, 10)).lo_bits() >> 2;
+                // quarter_pairs packs sine first. The vertex loop takes cosine first.
+                let yx = trig_lookup::quarter_pairs(frame.sine, y, x);
+                turn[0u16] = yx.x().hi_bits();
+                turn[1u16] = yx.x().lo_bits();
+                turn[2u16] = yx.y().hi_bits();
+                turn[3u16] = yx.y().lo_bits();
+                fix32::store_words(turn, 4, trig_lookup::pair(frame.sine, 4096 + z, z));
                 let has_tail = paired && i + 1 < state.count;
                 let tail = if has_tail {
                     state.faces.as_ptr().add(((i + 1) * 16 + 14) as i16)

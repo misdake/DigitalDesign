@@ -16,8 +16,7 @@ pub struct Queues {
 pub struct Pass {
     pub current: fix32,
     pub position: u16,
-    work_lo: u16,
-    work_hi: u16,
+    remaining: fix32,
     pub status: u16,
 }
 pub struct Drain {
@@ -147,8 +146,7 @@ pub fn begin(t: &Ticks, limit: fix32) -> Pass {
     let mut pass = Pass {
         current: n(-1),
         position: 0,
-        work_lo: 0,
-        work_hi: 0,
+        remaining: limit,
         status: 0,
     };
     if limit == n(0) {
@@ -161,7 +159,7 @@ pub fn begin(t: &Ticks, limit: fix32) -> Pass {
     pass
 }
 // Save the successor before dispatch. The caller resumes only after success.
-pub fn prepare(t: &mut Ticks, pass: &mut Pass, limit: fix32) -> u16 {
+pub fn prepare(t: &mut Ticks, pass: &mut Pass) -> u16 {
     if pass.status != 0 {
         return pass.status;
     }
@@ -172,14 +170,11 @@ pub fn prepare(t: &mut Ticks, pass: &mut Pass, limit: fix32) -> u16 {
         t.next = fix32::from_words(65535, 65535);
         return 0;
     }
-    let limit_hi = limit.hi_bits();
-    if pass.work_hi > limit_hi || (pass.work_hi == limit_hi && pass.work_lo >= limit.lo_bits()) {
+    // The pass owns one unsigned budget, including work queued during dispatch.
+    if pass.remaining == fix32::zero() {
         return 3;
     }
-    pass.work_lo += 1;
-    if pass.work_lo == 0 {
-        pass.work_hi += 1;
-    }
+    pass.remaining = pass.remaining - fix32::from_words(1, 0);
     let mut index = pass.position;
     let order = t.order.items;
     let count = t.order.count;

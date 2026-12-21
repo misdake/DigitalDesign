@@ -96,7 +96,7 @@ fn run_lifecycle(input: Array<u16>, out: Array<u16>) {
             status = pass.status;
             if status == 0 {
                 loop {
-                    status = lifecycle::prepare(&mut ticks, &mut pass, limit);
+                    status = lifecycle::prepare(&mut ticks, &mut pass);
                     if status != 1 {
                         break;
                     }

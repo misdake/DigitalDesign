@@ -321,7 +321,7 @@ fn run_car_scenery(input: Array<u16>, out: Array<u16>, sine: Array<i16>, angle: 
             let mut pass = lifecycle::begin(&runtime.ticks, components.work_limit);
             loop {
                 let progress =
-                    lifecycle::prepare(&mut runtime.ticks, &mut pass, components.work_limit);
+                    lifecycle::prepare(&mut runtime.ticks, &mut pass);
                 if progress == 0 {
                     break;
                 }

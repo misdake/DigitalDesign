@@ -128,7 +128,7 @@ fn compile(label: &str, body: &str, output: &Path) -> Result<CpuV3Program, Box<d
     let folder = output.join(label);
     fs::create_dir_all(&folder)?;
     let placement = if label == "finish-drive" {
-        "#![link_csegs(default=\"parents\",parents=0)]\n"
+        "#![link_csegs(default=\"world\",world=0)]\n"
     } else if label == "collision" {
         "#![link_csegs(default=\"app\",app=0,world=1)]\n"
     } else {

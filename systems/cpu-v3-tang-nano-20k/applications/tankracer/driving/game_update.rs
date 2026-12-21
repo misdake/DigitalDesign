@@ -271,7 +271,7 @@ pub fn tick(
         let mut far_opponent = false;
         if frame.ordered {
             let progress =
-                lifecycle::prepare(&mut state.runtime.ticks, &mut pass, components.work_limit);
+                lifecycle::prepare(&mut state.runtime.ticks, &mut pass);
             if progress == 0 {
                 break;
             }

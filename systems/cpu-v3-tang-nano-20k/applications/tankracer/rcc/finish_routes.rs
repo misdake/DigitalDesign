@@ -25,7 +25,7 @@ fn dynamic_gate(
     width: fix32,
 ) -> i16 {
     let raw: Buf<u16, 60> = Buf::new([0; 60]);
-    if !finish_drive::load_collider(r, world, object, raw.as_array()) {
+    if !finish_drive::load_gate(r, world, object, raw.as_array()) {
         return -4;
     }
     player_route::inside_gate(raw.as_array(), vec3::load_words(position, 0), width) as i16

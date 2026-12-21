@@ -62,18 +62,18 @@ pub struct Input {
 }
 #[inline]
 fn n(v: i16) -> fix32 {
-    integer::from_i16(v)
+    fix32::from_words(v as u16, (v >> 15) as u16)
 }
 fn at(v: Array<u16>, word: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(word as i16).as_u16_array() }
 }
 #[inline]
 fn g(v: Array<u16>, i: u16) -> fix32 {
-    attitude::get(v, i)
+    fix32::load_words(v, i * 2)
 }
 #[inline]
 fn p(v: Array<u16>, i: u16, x: fix32) {
-    attitude::put(v, i, x);
+    fix32::store_words(v, i * 2, x);
 }
 fn copy(mut dst: Array<u16>, src: Array<u16>, count: u16) {
     let mut i = 0u16;
@@ -407,21 +407,13 @@ pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
     let sample = state.sample;
     let player = input.player;
     let dt = input.dt;
-    vec3::store_words(
-        state.previous,
-        0,
-        vec3::load_words(state.poses.physical_position, 0),
-    );
-    let mut i = 0u16;
-    while i < 3 {
-        p(
-            state.poses.physical_position,
-            i,
-            g(state.poses.physical_position, i)
-                + integer::trunc_shift(fmul_lo32(g(state.velocity, i), dt), 14),
-        );
-        i += 1;
-    }
+    let position = vec3::load_words(state.poses.physical_position, 0);
+    vec3::store_words(state.previous, 0, position);
+    // Keep the low word pair of each product, then truncate toward zero by 14 bits.
+    let v = vec3::load_words(state.velocity, 0);
+    let product = vec3::new(fmul_lo32(v.x(), dt), fmul_lo32(v.y(), dt), fmul_lo32(v.z(), dt));
+    let delta = integer::trunc_scale3(product, fix32::from_words(4, 0));
+    vec3::store_words(state.poses.physical_position, 0, position + delta);
     // Attitude is a source-local transaction; failed normalization retains only
     // the earlier ground alignment and integrated physical position.
     let controls: Buf<u16, 3> = Buf::new([0; 3]);
@@ -474,7 +466,7 @@ pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
         vec3::load_words(state.poses.physical_position, 0),
     );
     let mut sum = n(0);
-    i = 0;
+    let mut i = 0u16;
     while i < 4 {
         sum = sum + drive::gain(g(state.travel, i * state.travel_stride), pose, 0);
         i += 1;

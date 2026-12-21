@@ -560,11 +560,13 @@ fn sample_points(
             transform_pair(track, &points[i], &points[i + 1], transformed);
         }
         let point = &mut points[i];
-        point.x = fix32::load_words(transformed, rear * 6);
-        point.y = fix32::load_words(transformed, rear * 6 + 2);
-        point.z = fix32::load_words(transformed, rear * 6 + 4);
-        let sx = point.x * scale;
-        let sz = point.z * scale;
+        let position = vec3::load_words(transformed, rear * 6);
+        point.x = position.x();
+        point.y = position.y();
+        point.z = position.z();
+        let scaled = position * scale;
+        let sx = scaled.x();
+        let sz = scaled.z();
         let cell = world.terrain.cell_scaled(sx, sz);
         if cell != bound_cell {
             world.bind_cell(cell);

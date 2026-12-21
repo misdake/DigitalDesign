@@ -70,16 +70,14 @@ fn g(v: Array<u16>, i: u16) -> fix32 {
 fn p(v: Array<u16>, i: u16, x: fix32) {
     attitude::put(v, i, x);
 }
+// Steering and rail motion use arithmetic >> 14 after a wrapping product.
+fn predict(position: Array<u16>, velocity: Array<u16>, gain: fix32) -> vec3 {
+    let v = vec3::load_words(velocity, 0);
+    let delta = vec3::new(fmul_lo32(v.x(), gain), fmul_lo32(v.y(), gain), fmul_lo32(v.z(), gain));
+    vec3::load_words(position, 0) + delta * SHIFT_14
+}
 pub fn advance_rail(position: Array<u16>, velocity: Array<u16>, dt: fix32) {
-    let mut axis = 0u16;
-    while axis < 3 {
-        p(
-            position,
-            axis,
-            g(position, axis) + (integer::mul(g(velocity, axis), dt) * SHIFT_14),
-        );
-        axis += 1;
-    }
+    vec3::store_words(position, 0, predict(position, velocity, dt));
 }
 fn at(v: Array<u16>, w: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(w as i16).as_u16_array() }
@@ -365,6 +363,23 @@ fn rule(value: fix32, distance: fix32, rules: Array<u16>, count: u16, controls: 
         }
     }
 }
+// Steering and checkpoint tests only need the origin, X/Z basis rows and validity.
+// Dynamic obstacles keep the paged collider path.
+pub fn load_gate(r: &Routes, world: &scene_world::World, id: u16, out: Array<u16>) -> bool {
+    if id >= world.fixed_count || id >= world.count {
+        return load_collider(r, world, id, out);
+    }
+    let saved = read_dseg_page(2);
+    let switch = r.collider_page != 65535 && r.collider_page != saved;
+    if switch { unsafe { write_dseg_page(2, r.collider_page); } }
+    let row = at(world.colliders, id * 60);
+    vec3::store_words(out, 2, vec3::load_words(row, 2));
+    vec3::store_words(out, 26, vec3::load_words(row, 26));
+    vec3::store_words(out, 38, vec3::load_words(row, 38));
+    fix32::store_words(out, 58, fix32::load_words(row, 58));
+    if switch { unsafe { write_dseg_page(2, saved); } }
+    true
+}
 pub fn steer(
     car: &Car,
     r: &Routes,
@@ -386,7 +401,7 @@ pub fn steer(
     }
     let raw: Buf<u16, 60> = Buf::new([0; 60]);
     let collider = raw.as_array();
-    if !load_collider(r, world, id.lo_bits(), collider) {
+    if !load_gate(r, world, id.lo_bits(), collider) {
         return n(-4);
     }
     if g(collider, 29) == n(0) {
@@ -394,15 +409,7 @@ pub fn steer(
     }
     let position = at(collider, 2);
     let basis = at(collider, 26);
-    let mut i = 0u16;
-    while i < 3 {
-        p(
-            car.state,
-            4 + i,
-            g(car.position, i) + (integer::mul(g(config.values, 2), g(car.velocity, i)) * SHIFT_14),
-        );
-        i += 1;
-    }
+    vec3::store_words(car.state, 8, predict(car.position, car.velocity, g(config.values, 2)));
     if g(car.state, 2).lo_bits() & 4 != 0 {
         return n(0);
     }
