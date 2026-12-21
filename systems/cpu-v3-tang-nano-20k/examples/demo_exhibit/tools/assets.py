@@ -3,7 +3,7 @@
 Planetary maps by Solar System Scope (CC BY 4.0). See README.md.
 """
 from pathlib import Path
-from math import atan2, cos, sin, asin, hypot, sqrt, pi, tau
+from math import ceil, atan2, cos, sin, asin, hypot, sqrt, pi, tau
 import argparse
 
 import struct
@@ -11,7 +11,8 @@ import subprocess
 
 import numpy as np
 from native_asset_source import Vertex
-from visibility import ExhibitSources
+from visibility import ExhibitSources, record_table
+from mesh_source import PositionEncoding, encode_mesh
 
 ROOT = Path(__file__).resolve().parents[5]
 MAPS = ROOT / 'target' / 'solmaps'
@@ -342,6 +343,27 @@ def polar_mesh(assets,name,r,h,inner,bands,copies,n,steps):
                     g.t.extend([(k-6,k-5,k-1),(k-1,k-5,k)])
     g.export(assets,name)
 
+def arm_sections(profiles, sides, origin, roll=0):
+    """Pack one meshlet per section, with identical grid phase and step at joins."""
+    sections=[]
+    for profile in profiles:
+        g=Geometry()
+        g.lathe(profile,sides,origin=origin,roll=roll)
+        points=np.rint(np.array([v.position for v in g.v])*65536)
+        sections.append((g,points))
+    # Q16.16 position -> unsigned 10-bit offsets. Snap around zero so
+    # diametrically opposite vertices remain symmetric about the rod axis.
+    for shift in range(32):
+        grids=[np.rint(points/(1<<shift)) for _,points in sections]
+        if all(np.ptp(grid,axis=0).max()<=1023 for grid in grids):
+            break
+    for (g,_),grid in zip(sections,grids):
+        encoding=PositionEncoding(tuple(grid.min(axis=0)*(1<<shift)/65536),shift)
+        data,count,offsets=encode_mesh(g.v,g.t,encoding)
+        assert count==1
+        yield bytes(data[offsets[0][1]:])
+
+
 def make_case(a):
     case=Geometry()
     # Mahogany plinth, stepped brass edging and stacked coaxial sleeves.
@@ -378,18 +400,34 @@ def make_case(a):
     gear(a,'GEAR',14,1.04)
     gear(a,'WHEEL',10,.743)
     for i,r in enumerate(R[1:]):
-        g=Geometry()
+        # The planet is the local origin. A long radial link must not set
+        # the quantization step of its narrow upright or its central collar.
         s=[.09,.105,.118,.145,.45,.36,.28,.28][i]
         h=-.21-i*.42
-        g.lathe([(.084*s,0,1,0,DARK),(.076*s,r-.12*s,1,0,GOLD),
-                 (.097*s,r,1,0,LIGHT)],8,roll=-pi/2,origin=(0,h,0))
+        # Keep the horizontal step at most 1/256 and the post at most
+        # 1/512. Leave room for the end fittings inside the 10-bit extent.
+        cuts=ceil(r/3.95)
+        shaft=[((.084-.008*t)*s,(r-.12*s)*t,1,0,
+                tuple(round(a+(b-a)*t) for a,b in zip(DARK,GOLD)))
+               for t in np.linspace(0,1,cuts+1)]
+        links=[shaft[j:j+2] for j in range(cuts)]
+        links[-1].append((.097*s,r,1,0,LIGHT))
+        sections=list(arm_sections(links,8,(-r,h,0),-pi/2))
         k=-SIZE[i+1]*.77
-        g.lathe([(.09*s,h-.13*s,1,0,DARK),(.142*s,h-.04*s,1,0,LIGHT),
-                 (.138*s,h+.10*s,.7,.6,GOLD),(.052*s,h+.22*s,1,0,DARK),
-                 (.051*s,k-.15*s,1,0,LIGHT),(.108*s,k-.09*s,1,0,GOLD),(.09*s,k,1,0,LIGHT)],8,origin=(r,0,0))
-        g.lathe([(.038,h-.047,1,0,DARK),(.054,h-.029,.7,.7,LIGHT),
-                 (.054,h+.033,1,0,GOLD),(.039,h+.045,.32,1,DARK)],12)
-        g.export(a,'ARM'+str(i+1))
+        post=[(.09*s,h-.13*s,1,0,DARK),(.142*s,h-.04*s,1,0,LIGHT),
+              (.138*s,h+.10*s,.7,.6,GOLD),(.052*s,h+.22*s,1,0,DARK),
+              (.051*s,k-.15*s,1,0,LIGHT),(.108*s,k-.09*s,1,0,GOLD),(.09*s,k,1,0,LIGHT)]
+        if k-h>1.95:
+            middle=(.0515*s,(h+k)/2,1,0,tuple((a+b)//2 for a,b in zip(DARK,LIGHT)))
+            posts=[post[:4]+[middle],[middle]+post[4:]]
+        else:
+            posts=[post]
+        sections.extend(arm_sections(posts,8,(0,0,0)))
+        collar=[(.038,h-.047,1,0,DARK),(.054,h-.029,.7,.7,LIGHT),
+                (.054,h+.033,1,0,GOLD),(.039,h+.045,.32,1,DARK)]
+        sections.extend(arm_sections([collar],12,(-r,0,0)))
+        payload,count,pointers=record_table(sections)
+        a.mesh('ARM'+str(i+1),payload,0,count,pointers)
     g=Geometry()
     g.lathe([(.002,0,1,0,GOLD),(.002,.066,1,0,LIGHT)],8,roll=-pi/2)
     g.export(a,'MOONARM')

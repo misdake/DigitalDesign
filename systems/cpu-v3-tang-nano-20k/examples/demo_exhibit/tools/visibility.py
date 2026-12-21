@@ -92,6 +92,10 @@ def directory(raw, offsets, masks):
             assert first < 1024 and size < 64
             ranges[key] = first | (size << 10)
         spans.append(ranges[key])
+    return (*record_table(entries), spans)
+
+
+def record_table(entries):
     payload = bytearray((4 * len(entries) + 127) // 128 * 128)
     pointers, cache = [], {}
     for i, record in enumerate(entries):
@@ -100,7 +104,7 @@ def directory(raw, offsets, masks):
             payload.extend(record)
         pointers.append((i * 4, cache[record]))
         struct.pack_into('<HH', payload, i * 4, 0, len(record) // 128 - 1)
-    return payload, len(entries), pointers, spans
+    return payload, len(entries), pointers
 
 
 class ExhibitSources(Sources):

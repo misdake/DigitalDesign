@@ -458,6 +458,8 @@ fn main() {
             sun_p.set_pose(Pose::translation(loc6).with_rotation(vec(spin, 0)));
         }
 
+        // Keep each brass post at the exact planet position. Only the
+        // link back to the central pivot needs the quantized yaw and stretch.
         if visible & 2 != 0 {
             mercury_p.set_pose(
                 Pose::translation(Vec3::new(q(cue, 9), q(h, 0), q(cue, 10)))
@@ -466,7 +468,7 @@ fn main() {
         }
         if parts & 1 != 0 {
             mercury_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 0), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 9), q(h, 0), q(cue, 10)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 11), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 12), q(h, 9), fix!(1))),
             );
@@ -479,7 +481,7 @@ fn main() {
         }
         if parts & 2 != 0 {
             venus_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 1), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 12), q(h, 1), q(cue, 13)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 14), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 13), q(h, 10), fix!(1))),
             );
@@ -492,7 +494,7 @@ fn main() {
         }
         if parts & 4 != 0 {
             earth_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 2), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 15), q(h, 2), q(cue, 16)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 17), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 14), q(h, 11), fix!(1))),
             );
@@ -505,7 +507,7 @@ fn main() {
         }
         if parts & 8 != 0 {
             mars_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 3), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 18), q(h, 3), q(cue, 19)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 20), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 15), q(h, 12), fix!(1))),
             );
@@ -518,7 +520,7 @@ fn main() {
         }
         if parts & 16 != 0 {
             jupiter_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 4), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 21), q(h, 4), q(cue, 22)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 23), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 16), q(h, 13), fix!(1))),
             );
@@ -531,7 +533,7 @@ fn main() {
         }
         if parts & 32 != 0 {
             saturn_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 5), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 24), q(h, 5), q(cue, 25)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 26), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 17), q(h, 14), fix!(1))),
             );
@@ -544,7 +546,7 @@ fn main() {
         }
         if parts & 64 != 0 {
             uranus_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 6), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 27), q(h, 6), q(cue, 28)))
                     .with_rotation(Vec3::new(fix!(0), q(cue, 29), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 18), q(h, 15), fix!(1))),
             );
@@ -557,7 +559,7 @@ fn main() {
         }
         if parts & 128 != 0 {
             neptune_a.set_pose(
-                Pose::translation(Vec3::new(fix!(0), q(h, 7), fix!(0)))
+                Pose::translation(Vec3::new(q(cue, 30), q(h, 7), q(cue, 31)))
                     .with_rotation(Vec3::new(fix!(0), q(optic, 24), fix!(0)))
                     .with_scale(Vec3::new(q(optic, 19), q(h, 16), fix!(1))),
             );
