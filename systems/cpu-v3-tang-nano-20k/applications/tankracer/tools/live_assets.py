@@ -378,7 +378,8 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             remap.extend(append_private_mesh(model_rows, pending, meshlets, relocations,
                                               mutable_meshlets, model, points))
         gun_map = []
-        gun_slots = [65535, 0, 0] * 2
+        gun_models = [65535, 65535]
+        gun_words = 0
         for shape in track_slots[2:]:
             model = len(model_rows) // 10
             offsets = append_private_mesh(model_rows, pending, meshlets, relocations, mutable_meshlets,
@@ -386,9 +387,13 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
                                           {index * 3 for index in gun_tips})
             if offsets[1] != 1:
                 raise ValueError('one opponent gun meshlet must contain the moving tip')
-            gun_slots.extend((model, len(track_slots) * 3 + len(gun_map), len(offsets)))
+            # Every opponent uses the same tip layout. Index by slot, without
+            # a second directory of model IDs, lengths and offsets in RAM.
+            if gun_words and len(offsets) != gun_words:
+                raise ValueError('opponent gun vertex maps must have a common stride')
+            gun_words = len(offsets)
+            gun_models.append(model)
             gun_map.extend(offsets)
-        gun_map = gun_slots + gun_map
         assets.bytes('LIVE_GUN_MAP', struct.pack(f'<{len(gun_map)}H', *gun_map))
         if remap:
             assets.bytes('LIVE_PLAYER_VERTEX_MAP', struct.pack(f'<{len(remap)}H', *remap))
@@ -550,10 +555,19 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         radius, distance = struct.unpack_from('<2h', model_rows, link_model[model] * 16 + 12)
         if 0 <= radius <= 512 and 0 <= distance <= 4800:
             box[obj >> 4] |= 1 << (obj & 15)
-    car_rows = [link_model[roles['vehicle_parts'][index][0]] for index in roles['slots']]
-    if any(link_model[m] != car_rows[slot] + part for slot, row in enumerate(roles['slots'])
-           for part, m in enumerate(roles['vehicle_parts'][row])):
-        raise ValueError('live car parts must be contiguous')
+    # Resolve the seven pose sources in their publication order. Slot 1 is
+    # the finish handoff and retains its absent gun sentinel.
+    car_parts = []
+    for slot, shape in enumerate(track_slots):
+        body, turret, gun, _, _, first, second = (
+            link_model[m] for m in roles['vehicle_parts'][shape])
+        if slot == 0 and player_models:
+            body, turret, gun = range(player_first, player_first + 3)
+        elif slot != 0:
+            gun = gun_models[slot]
+        left, right = track_models[slot * 4:slot * 4 + 4:2]
+        car_parts.extend((body, turret, gun, left, right, first, second))
+    track_strides = track_models[1::2]
     # 80 pickup, 48 projected blast and up to 64 blast sprite faces.
     instances, projected_faces = 112, 128
     alpha_words = 1 + instances + projected_faces + live_sprite_assets.SHIELD_OWNERS * abilities.pop("shield_faces")
@@ -583,7 +597,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             f'pub const LIVE_FLOCK_NEUTRAL:u16={neutral_flock};\n'
             f'pub const LIVE_FLOCK_FLAP:u16={flap_model};\n'
             f'pub static LIVE_PLACED_BOX:Buf<u16,15>=Buf::new({box});\n'
-            f'pub static LIVE_TRACK_MODELS:Buf<u16,{len(track_models)}>=Buf::new({track_models});\n'
+            f'pub static LIVE_TRACK_STRIDES:Buf<u16,{len(track_strides)}>=Buf::new({track_strides});\n'
             f'pub const LIVE_SURFACE_COUNT:u16={len(surfaces)};\n'
             'pub const LIVE_ROLLS_VERTEX_WORDS:u16=300;\n'
             '#[static_buffer] pub const LIVE_ROLLS_VERTICES:StaticBuffer=StaticBuffer::new(2400,32768);\n'
@@ -604,7 +618,8 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         code += '    let desc = TextureDesc { memory, size_log2:8, full_mip:false, format:TextureFormat::Rgba4444 };\n'
         code += f'    output[{len(symbols) + 1 + page}u16] = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);\n'
     code += '}\n'
-    code += 'pub static LIVE_CAR_MODELS:Buf<u16,9>=Buf::new([' + ','.join(map(str, car_rows)) + ']);\n'
+    code += f'pub static LIVE_CAR_PARTS:Buf<u16,{len(car_parts)}>=Buf::new({car_parts});\n'
+    code += f'pub const LIVE_GUN_WORDS:u16={gun_words};\n'
     code += f'pub const LIVE_GUN_TIP_Z:u16={gun_tips[0] * 3 + 2};\n'
     code += (f'pub const LIVE_PLAYER_MESH:u16={player_first};\n'
              f'pub const LIVE_PLAYER_VERTEX_WORDS:u16={len(remap)};\n'
@@ -635,7 +650,7 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         fragment_objects=len(fragments), fragment_meshlets=fragment_meshlets,
         shatter_objects=len(shatter_rows), shatter_meshlets=shatter_meshlets,
         fragment_scratch_words=fragment_scratch,
-        vehicle_scratch_words=max(len(remap), max(gun_slots[2::3])),
+        vehicle_scratch_words=max(len(remap), gun_words),
         surface_scratch_words=surface_scratch, surfaces=len(surfaces),
         texture_count=len(symbols), placed_objects=len(placed),
         source_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())

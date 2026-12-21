@@ -525,7 +525,7 @@ class NativeAssets(unittest.TestCase):
             ring = json.loads(package.read('props.json'))['props']
         prop_rows = [prop['id'] - 1 for prop in ring]
         captured = Capture()
-        build_live(captured, ASSETS, prop_rows)
+        code, _ = build_live(captured, ASSETS, prop_rows)
         native = dict(captured.rows)
         placed = words(native['LIVE_PLACED_MODELS'])
         self.assertTrue(all(placed[row] == 65535 for row in prop_rows))
@@ -545,7 +545,25 @@ class NativeAssets(unittest.TestCase):
             # The high bit marks live depth ranges eligible for tint batching.
             self.assertEqual([opaque & 0x7fff, cutout & 0x7fff, alpha], counts)
         guns = words(native['LIVE_GUN_MAP'])
-        records = [guns[start:start + count] for start, count in zip(guns[7:27:3], guns[8:27:3])]
+
+        def table(name):
+            match = re.search(rf'{name}:Buf<u16,\d+>=Buf::new\(\[(.*?)\]\)', code)
+            return list(map(int, match[1].split(',')))
+
+        parts = table('LIVE_CAR_PARTS')
+        strides = table('LIVE_TRACK_STRIDES')
+        self.assertEqual(len(parts), 9 * 7)
+        self.assertEqual(len(strides), 9 * 2)
+        self.assertEqual([i for i, at in enumerate(parts) if at == 65535], [7 + 2])
+        self.assertTrue(all(i == 65535 or i * 8 < len(models) for i in parts))
+        self.assertEqual(len({parts[slot * 7 + 2] for slot in range(2, 9)}), 7)
+        for side, stride in enumerate(strides):
+            at = parts[side // 2 * 7 + 3 + side % 2] * 8
+            self.assertEqual(stride, models[at + 2] - models[at])
+
+        stride = int(re.search(r'LIVE_GUN_WORDS:u16=(\d+)', code)[1])
+        self.assertEqual(len(guns), 7 * stride)
+        records = [guns[start:start + stride] for start in range(0, len(guns), stride)]
         self.assertEqual(len(records), 7)
         self.assertEqual(len({record[2] for record in records}), 7)
         for record in records:

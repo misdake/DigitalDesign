@@ -323,38 +323,22 @@ impl Renderer {
                 let shell = fix32::load_words(scene.prefixes[owner].spin, 16) != fix32::zero();
                 let first = self.models.part_count();
                 let styling = shade | if shell { SHELL_PART } else { 0 };
-                let first_model = LIVE_CAR_MODELS[car.slot];
-                let deform = LIVE_PLAYER_MESH != 65535 && car.slot == 0;
-                let mut part = 0u16;
-                while part < 7 {
-                    let mut pose = car.attitude.as_ptr().add(18);
-                    if part == 1 {
-                        pose = car.effects.as_ptr();
-                    } else if part == 2 {
-                        pose = car.effects.as_ptr().add(24);
-                    } else if part == 3 {
-                        pose = car.tracks.as_ptr();
-                    } else if part == 4 {
-                        pose = car.tracks.as_ptr().add(24);
-                    } else if part >= 5 {
-                        pose = car.effects.as_ptr().add(48 + (part - 5) as i16 * 24);
-                    }
-                    let mut model = first_model + part;
-                    if deform && part < 3 {
-                        model = LIVE_PLAYER_MESH + part;
-                    } else if part == 2 && car.slot != 0 {
-                        model = self.opponent_guns.model(car.slot);
-                    } else if part == 3 || part == 4 {
-                        model = LIVE_TRACK_MODELS[car.slot * 4 + (part - 3) * 2];
-                    }
-                    let source = unsafe { pose.as_u16_array() };
-                    let before = self.models.part_count();
-                    self.models.publish_vehicle_part(source, model | styling, view);
-                    if (part == 3 || part == 4) && self.models.part_count() != before {
-                        track_parts[owner * 2 + part - 3] = before;
-                    }
-                    part += 1;
-                }
+                // The linked row follows body, turret, gun, tracks, attachments.
+                // Keep the original publication order for equal-depth ties.
+                let parts = unsafe { LIVE_CAR_PARTS.as_ptr().add((car.slot * 7) as i16).as_u16_array() };
+                let body = unsafe { car.attitude.as_ptr().add(18).as_u16_array() };
+                let effects = car.effects.as_ptr();
+                let gun = unsafe { effects.add(24).as_u16_array() };
+                let right = unsafe { car.tracks.as_ptr().add(24).as_u16_array() };
+                let attachment0 = unsafe { effects.add(48).as_u16_array() };
+                let attachment1 = unsafe { effects.add(72).as_u16_array() };
+                self.models.publish_vehicle_part(body, parts[0u16] | styling, view);
+                self.models.publish_vehicle_part(car.effects, parts[1u16] | styling, view);
+                self.models.publish_vehicle_part(gun, parts[2u16] | styling, view);
+                track_parts[owner * 2] = self.models.publish_vehicle_part(car.tracks, parts[3u16] | styling, view);
+                track_parts[owner * 2 + 1] = self.models.publish_vehicle_part(right, parts[4u16] | styling, view);
+                self.models.publish_vehicle_part(attachment0, parts[5u16] | styling, view);
+                self.models.publish_vehicle_part(attachment1, parts[6u16] | styling, view);
                 if LIVE_PLAYER_AERIAL != 65535 && car.slot == 0 {
                     self.publish_player_aerial(car, LIVE_PLAYER_AERIAL | styling, sine, view);
                 }
@@ -367,7 +351,6 @@ impl Renderer {
                     phases[owner] = left | (right << 6);
                 }
                 if shell {
-                    let body = unsafe { car.attitude.as_ptr().add(18).as_u16_array() };
                     self.models.add_vehicle_shell(first, live_pose::part_position(body, 18), view);
                 }
             }
@@ -397,10 +380,10 @@ impl Renderer {
                 let slot = cars[owner].slot;
                 let phase = self.track_phase[slot];
                 if left != 65535 {
-                    self.models.select_track_draw(left, (phase & 63) * LIVE_TRACK_MODELS[slot * 4 + 1]);
+                    self.models.select_track_draw(left, (phase & 63) * LIVE_TRACK_STRIDES[slot * 2]);
                 }
                 if right != 65535 {
-                    self.models.select_track_draw(right, (phase >> 6) * LIVE_TRACK_MODELS[slot * 4 + 3]);
+                    self.models.select_track_draw(right, (phase >> 6) * LIVE_TRACK_STRIDES[slot * 2 + 1]);
                 }
             }
             owner += 1;

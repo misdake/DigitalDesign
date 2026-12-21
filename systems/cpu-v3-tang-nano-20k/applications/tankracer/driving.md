@@ -1652,6 +1652,19 @@ The live renderer caches 32 immutable model descriptors in the renderer heap.
 The index mixes low and high bits of the model ID to reduce collisions between
 adjacent variants. Each cache tag holds the full ID.
 
+The linker resolves each vehicle slot to seven model IDs in publication order
+(body, turret, gun, left and right tracks, two attachments). The player uses
+private meshes when available. Slot 1 has no opponent gun during the finish
+handoff. All opponent slots use the same gun vertex-map stride. The packer checks
+that invariant before emitting the maps. Track phase,
+visibility, tint and pose still come from the live frame.
+
+Transparent recording walks the sorted list in order. A vehicle shell cuts the
+list at its depth, so adjacent copies of a sprite can share one material on
+either side. A shield run shares one transform and texture only across consecutive
+faces of that owner. Both runs stop before the next depth cut. When a separate
+effects stream needs per-item merging, it takes priority over batching.
+
 The build artifact's boot map accounts for installed COPY and ZERO ranges.
 The selection layout in the render asset manifest accounts for the DSEG2
 heap and scratch. Measure stack and heap peaks during cold startup and

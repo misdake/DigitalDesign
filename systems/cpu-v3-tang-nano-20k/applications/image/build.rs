@@ -55,33 +55,38 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
     };
     if tankracer && !options.gpu_debug {
         if std::env::var("CPU_V3_BOOT_EXAMPLE").as_deref() == Ok("tankracer_combined") {
-            // Shift hot bank ranges by whole 16-word I-cache lines. Resolve
-            // the boundaries after local copies and call relaxation.
+            // Offsets in 16-word lines, one per CSEG. A different tick rate
+            // changes the generated code and therefore the conflicting sets.
+            // Apply only after local copies and call relaxation.
+            let lines = if std::env::var("TANKRACER_PRESET").as_deref() == Ok("30fps") {
+                [16, 43, 24, 44, 6, 8, 28]
+            } else {
+                [20, 51, 62, 3, 11, 18, 44]
+            };
             options.function_padding = [
-                (1, "gpu_scene_math.rs", "gpu_scene_light_encode", 256),
-                (2, "finish_drive.rs", "finish_drive::n", 688),
-                (3, "vehicle_boot.rs", "vehicle_boot::g", 384),
+                (1, "gpu_scene_math.rs", "gpu_scene_light_encode"),
+                (2, "finish_drive.rs", "finish_drive::n"),
+                (3, "vehicle_boot.rs", "vehicle_boot::g"),
                 (
                     4,
                     "scene_vehicle_transfer.rs",
                     "scene_vehicle_transfer::dispatch",
-                    704,
                 ),
-                (5, "terrain.rs", "slope_quotient", 96),
+                (5, "terrain.rs", "slope_quotient"),
                 (
                     6,
                     "frame_output/live_renderer/dynamic.rs",
                     "depth_writer_tie",
-                    128,
                 ),
-                (7, "deformation.rs", "deformation::p", 448),
+                (7, "deformation.rs", "deformation::p"),
             ]
             .into_iter()
-            .map(|(segment, source, function, words)| FunctionPadding {
+            .zip(lines)
+            .map(|((segment, source, function), lines)| FunctionPadding {
                 segment,
                 source,
                 function,
-                words,
+                words: lines * 16,
             })
             .collect();
             options.code_replicas = [

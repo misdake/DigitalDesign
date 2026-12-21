@@ -440,13 +440,14 @@ impl Models {
         } else {
             fix32::from_words(distance_q8 << 8, ((distance_q8 as i16) >> 8) as u16)
         };
-        // Translation adds an exact Q16 multiple before the FDOT narrows.
+        // The homogeneous lane adds an exact Q16 multiple before FDOT narrows.
         let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
-        let z = -fdot(vec3::load_words(axes, 16), point) - view.row2.w;
+        let position = vec4::new(point.x(), point.y(), point.z(), fix32::one());
+        let z = -fdot(vec4::load_words(axes, 16), position);
         if z > -radius
             && z < distance + radius
-            && (fdot(vec3::load_words(axes, 0), point) + view.row0.w).abs() < z * fix!(0.8) + radius
-            && (fdot(vec3::load_words(axes, 8), point) + view.row1.w).abs() < z * fix!(0.5) + radius
+            && fdot(vec4::load_words(axes, 0), position).abs() < z * fix!(0.8) + radius
+            && fdot(vec4::load_words(axes, 8), position).abs() < z * fix!(0.5) + radius
         {
             return self.publish_visible(model, token, item, flags, z);
         }
@@ -558,10 +559,14 @@ impl Models {
         self.finish_columns(source, basis, point, pose);
     }
 
-    pub fn publish_vehicle_part(&mut self, source: Array<u16>, token: u16, view: &Mat3x4) {
+    // Tracks need the published index for phase selection after the finish handoff.
+    #[inline(never)]
+    pub fn publish_vehicle_part(&mut self, source: Array<u16>, token: u16, view: &Mat3x4) -> u16 {
+        let item = self.next_live;
         let point = live_pose::part_position(source, 18);
-        let pose = self.publish_position(token, point, self.next_live, view, VEHICLE_RANGE);
+        let pose = self.publish_position(token, point, item, view, VEHICLE_RANGE);
         self.finish_columns(source, 0, point, pose);
+        if pose == 65535 { 65535 } else { item }
     }
 
     #[inline]
@@ -1081,26 +1086,75 @@ impl Models {
     ) {
         let mut word = batch.word;
         unsafe { self.transform.set_unlit_world(position) };
-        let data: Buf<u16, 5> = Buf::new([0; 5]);
-        let draw = data.as_array();
+        // One position per part. Keep the linked material order and adjust
+        // opacity in a local batch, without changing the immutable draw asset.
+        let data: Buf<u16, 40> = Buf::new([0; 40]);
+        let mut rows = data.as_array();
         let mut remaining = batch.count;
         while remaining != 0 {
-            if !gpu_window_asset_read(draw, DYN_DRAWS.first_sector, word, 5) {
+            let count = if remaining > 8 { 8 } else { remaining };
+            let words = count * 5;
+            if !gpu_window_asset_read(rows, DYN_DRAWS.first_sector, word, words) {
                 halt(0x7c15);
             }
-            let mut rg = draw[3u16];
-            let mut b = draw[4u16] & 255;
-            if batch.half_color {
-                rg = (rg >> 1) & 0x7f7f;
-                b >>= 1;
+            let mut at = 0u16;
+            while at < words {
+                let ba = rows[at + 4];
+                let mut blue = ba & 255;
+                if batch.half_color {
+                    rows[at + 3] = (rows[at + 3] >> 1) & 0x7f7f;
+                    blue >>= 1;
+                }
+                let alpha = (fix32::from_int((ba >> 8) as i16) * VEHICLE_OPACITY).to_int() as u16;
+                rows[at + 4] = blue | (alpha << 8);
+                at += 5;
             }
-            let alpha = (fix32::from_int((draw[4u16] >> 8) as i16)
-                * VEHICLE_OPACITY).to_int() as u16;
-            let row = UnlitDraw { first: draw[0u16], length: draw[1u16], rg, ba: b | (alpha << 8) };
-            pass.draw_unlit_material_from_owners(&self.transform, &self.mesh, &materials[draw[2u16]], &row);
-            word += 5;
-            remaining -= 1;
+            unsafe { pass.draw_unlit_batch(self.transform.ptr(), self.mesh.ptr(), materials, rows, count) };
+            word += words;
+            remaining -= count;
         }
+    }
+
+    // Faces are sorted individually. Only a consecutive run on the same
+    // shield shares a transform, tint and texture. Preserve the index order.
+    #[inline(never)]
+    fn record_shield_run(
+        &mut self, pass: &mut Pass, start: u16, alpha_min: fix32, position: Array<u16>,
+    ) -> u16 {
+        let visible = self.alpha_parts();
+        let shield = pickup_mesh::shield_order();
+        let mut next = start;
+        let owner = (visible[next] - SHIELD_FACE_FIRST) / SHIELD_FACES_PER_OWNER;
+        let first = SHIELD_FACE_FIRST + owner * SHIELD_FACES_PER_OWNER;
+        let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
+        let data: Buf<u16, 40> = Buf::new([0; 40]);
+        let mut rows = data.as_array();
+        let mut words = 0u16;
+        loop {
+            let face = (visible[next] - SHIELD_FACE_FIRST) * SHIELD_FACE_WORDS;
+            rows[words] = shield[face + 2];
+            rows[words + 1] = 1;
+            rows[words + 2] = 0;
+            rows[words + 3] = shield[pose + 15];
+            rows[words + 4] = shield[pose + 16];
+            words += 5;
+            next += 1;
+            if FX_ENABLED != 0 || words == 40 || next > visible[0u16] { break; }
+            let id = visible[next];
+            if id < first || id >= first + SHIELD_FACES_PER_OWNER
+                || fix32::load_words(shield, (id - SHIELD_FACE_FIRST) * SHIELD_FACE_WORDS) < alpha_min
+            {
+                break;
+            }
+        }
+        expand_world(position, shield, pose);
+        let material = light_texture(live_shield_texture_sector(), 6);
+        unsafe {
+            self.transform.set_unlit_world(position);
+            pass.draw_unlit_batch(self.transform.ptr(), self.mesh.ptr(),
+                addr_of(&material).as_array::<UnlitMaterial>(), rows, words / 5);
+        }
+        next
     }
 
     fn record_alpha(&mut self, pass: &mut Pass, camera: CameraPtr, effects: MeshPtr, filter: u16) {
@@ -1132,11 +1186,9 @@ impl Models {
             let at = (filter - 1) * SHELL_WORDS;
             alpha_min = fix32::load_words(shell, at);
         }
-        let mut shield_owner = 65535u16;
         let mut instance = self.next_alpha;
         while instance <= count_visible {
             let mut part = visible[instance];
-            if part & 0x3fff < SHIELD_FACE_FIRST { shield_owner = 65535; }
             if pickup_face(part) {
                 let z = pickup_mesh::depth(part);
                 if z < alpha_min {
@@ -1176,7 +1228,6 @@ impl Models {
             if part & 0x3fff >= SHIELD_FACE_FIRST {
                 let logical_face = part - SHIELD_FACE_FIRST;
                 let face = logical_face * SHIELD_FACE_WORDS;
-                let meshlet = shield[face + 2];
                 let z = fix32::load_words(shield, face);
                 if z < alpha_min {
                     break;
@@ -1185,18 +1236,7 @@ impl Models {
                     pass.set_state(self.light.ptr());
                     light_state = true;
                 }
-                let owner = logical_face / SHIELD_FACES_PER_OWNER;
-                let pose = SHIELD_FACE_COUNT * SHIELD_FACE_WORDS + owner * SHIELD_POSE_WORDS;
-                // Only adjacent faces can share the current unlit World binding.
-                if shield_owner != owner || FX_ENABLED != 0 {
-                    expand_world(position, shield, pose);
-                    unsafe { self.transform.set_unlit_world(position) };
-                    shield_owner = owner;
-                }
-                let sector = live_shield_texture_sector();
-                let draw = UnlitDraw { first: meshlet, length: 1, rg: shield[pose + 15], ba: shield[pose + 16] };
-                draw_light_texture(pass, &self.transform, &self.mesh, &draw, sector, 6);
-                instance += 1;
+                instance = self.record_shield_run(pass, instance, alpha_min, position);
                 continue;
             }
             let at = part & 0x3fff;
@@ -1365,26 +1405,27 @@ impl Models {
             }
             batch.half_color = part & 32768 != 0;
             if FX_ENABLED == 0 && GROUP_SCRATCH_WORDS >= 7 * 24
-                && self.shell_count == 0 && count == 1 && sprite_options == 0 && instance < count_visible
+                && count == 1 && sprite_options == 0 && instance < count_visible
             {
-                let next = visible[instance + 1];
-                let next_at = next & 0x3fff;
+                // Never consume a neighbor across the next shell's depth cut.
+                // The run is synchronous, so it can reuse selection scratch.
                 let flags = records[at + 5];
-                if same_single_alpha_row(records, next, next_at, part, word, flags) {
-                    // The run is synchronous. No other draw uses selection scratch here.
-                    let scratch = map_stage::groups_scratch();
-                    let following = unsafe { scratch.as_u16_array() };
-                    let mut more = 0u16;
-                    while more < 7 && instance + more < count_visible {
-                        let next = visible[instance + more + 1];
-                        let next_at = next & 0x3fff;
-                        if !same_single_alpha_row(records, next, next_at, part, word, flags) {
-                            break;
-                        }
-                        let pose = unsafe { scratch.add((more * 24) as i16).as_u16_array() };
-                        expand_world(pose, records, next_at + PART_POSE);
-                        more += 1;
+                let scratch = map_stage::groups_scratch();
+                let mut more = 0u16;
+                while more < 7 && instance + more < count_visible {
+                    let next = visible[instance + more + 1];
+                    let next_at = next & 0x3fff;
+                    if !same_single_alpha_row(records, next, next_at, part, word, flags)
+                        || fix32::load_words(records, next_at + PART_DEPTH) < alpha_min
+                    {
+                        break;
                     }
+                    let pose = unsafe { scratch.add((more * 24) as i16).as_u16_array() };
+                    expand_world(pose, records, next_at + PART_POSE);
+                    more += 1;
+                }
+                if more != 0 {
+                    let following = unsafe { scratch.as_u16_array() };
                     batch.count = 1;
                     batch.word = word;
                     unsafe {
@@ -1657,13 +1698,17 @@ fn expand_wide_sprite_world(
     }
 }
 
-fn draw_light_texture(
-    pass: &mut Pass, world: &Transform, mesh: &Mesh, draw: &UnlitDraw, sector: u16, size_log2: u16,
-) {
+fn light_texture(sector: u16, size_log2: u16) -> UnlitMaterial {
     let sectors = if size_log2 == 6 { 64 } else if size_log2 == 5 { 16 } else { 4 };
     let memory = unsafe { GpuMemory::from_sectors(sector, sectors) };
     let desc = TextureDesc { memory, size_log2, full_mip: false, format: TextureFormat::Rgba4444 };
-    let material = UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge);
+    UnlitMaterial::textured(desc, TextureAddressMode::ClampToEdge)
+}
+
+fn draw_light_texture(
+    pass: &mut Pass, world: &Transform, mesh: &Mesh, draw: &UnlitDraw, sector: u16, size_log2: u16,
+) {
+    let material = light_texture(sector, size_log2);
     pass.draw_unlit_material_from_owners(world, mesh, &material, draw);
 }
 
@@ -1894,7 +1939,11 @@ fn sort_alpha_depth_buckets(mut visible: Array<u16>, keys: Array<u16>, count: u1
 
 fn sort_cached_alpha_keys(mut visible: Array<u16>, keys: Array<u16>, count: u16) {
     let mut gap = 1u16;
-    while gap * 3 + 1 < count { gap = gap * 3 + 1; }
+    // Small depth buckets start in publication order. For short runs the
+    // extra Shell pass costs more than inserting directly into the prefix.
+    if count > 12 {
+        while gap * 3 + 1 < count { gap = gap * 3 + 1; }
+    }
     while gap != 0 {
         let mut item = 1 + gap;
         while item <= count {
@@ -1923,6 +1972,7 @@ fn sort_cached_alpha_keys(mut visible: Array<u16>, keys: Array<u16>, count: u16)
             visible[slot] = entry;
             item += 1;
         }
+        if gap == 1 { break; }
         gap = (gap - 1) / 3;
     }
 }

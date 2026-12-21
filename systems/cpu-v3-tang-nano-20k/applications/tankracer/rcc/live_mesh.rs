@@ -144,7 +144,6 @@ impl PlayerMesh {
 }
 
 pub struct OpponentGuns {
-    slots: Ptr,
     tip_z: Buf<i16, 9>,
     ready: u16,
     pending: Buf<u16, 9>,
@@ -152,27 +151,17 @@ pub struct OpponentGuns {
 
 impl OpponentGuns {
     pub fn new() -> Self {
-        let slots = malloc(27);
-        if !gpu_window_asset_read(unsafe { slots.as_u16_array() }, LIVE_GUN_MAP.first_sector, 0, 27) {
-            halt(0x7e36);
-        }
-        Self { slots, tip_z: Buf::new([0; 9]), ready: 0, pending: Buf::new([0; 9]) }
+        Self { tip_z: Buf::new([0; 9]), ready: 0, pending: Buf::new([0; 9]) }
     }
 
     pub fn reset(&mut self) {
         self.ready = 0;
     }
 
-    pub fn model(&self, slot: u16) -> u16 {
-        let slots = unsafe { self.slots.as_u16_array() };
-        slots[slot * 3]
-    }
-
     pub fn update(&mut self, car: &driving::Car, scratch: Array<u16>, second: bool) {
         let slot = car.slot;
-        let at = slot * 3;
-        let slots = unsafe { self.slots.as_u16_array() };
-        if slots[at] == 65535 {
+        // Slots 0 and 1 belong to the player and the finish handoff.
+        if slot < 2 {
             return;
         }
         // The game translates the four tip vertices by the same integer Z offset.
@@ -185,8 +174,8 @@ impl OpponentGuns {
         if self.pending[slot] & slot_bit == 0 {
             return;
         }
-        let count = slots[at + 2];
-        if !gpu_window_asset_read(scratch, LIVE_GUN_MAP.first_sector, slots[at + 1], count)
+        let count = LIVE_GUN_WORDS;
+        if !gpu_window_asset_read(scratch, LIVE_GUN_MAP.first_sector, (slot - 2) * count, count)
             || scratch[0u16] != 24 || scratch[1u16] != 1 || scratch[3u16] + 4 != count {
             halt(0x7e36);
         }

@@ -1665,16 +1665,21 @@ fn quads(
         }
         // Pickup and blast pool entries retain their original geometry.
         // Their live owners project them directly for the render camera.
-        let pickup = (q[24u16] == 5 || q[24u16] == 6) && q[28u16] == 13621
-            && q[29u16] == 2613 && q[30u16] == 2570 && q[31u16] == 13578;
-        let band = q[24u16] == 24 && q[28u16] == 0 && q[29u16] == 16128
-            && q[30u16] == 16191 && q[31u16] == 63;
-        let ring = (q[24u16] == 5 || q[24u16] == 19 || q[24u16] == 25) && q[28u16] == 16128
-            && q[29u16] == 0 && q[30u16] == 31 && q[31u16] == 16159;
-        if q[24u16] != 0 && q[25u16] == 0 && !pickup && !band && !ring {
-            publish_quad(models, sprites, q, definitions);
-        }
         index += 1;
+        let material = q[24u16];
+        if material == 0 || q[25u16] != 0 { continue; }
+        // Their first packed UVs are distinct, so check just one signature.
+        let uv = q[28u16];
+        if uv == 13621 {
+            if (material == 5 || material == 6)
+                && q[29u16] == 2613 && q[30u16] == 2570 && q[31u16] == 13578 { continue; }
+        } else if uv == 0 {
+            if material == 24 && q[29u16] == 16128 && q[30u16] == 16191 && q[31u16] == 63 { continue; }
+        } else if uv == 16128 {
+            if (material == 5 || material == 19 || material == 25)
+                && q[29u16] == 0 && q[30u16] == 31 && q[31u16] == 16159 { continue; }
+        }
+        publish_quad(models, sprites, q, definitions);
     }
     pool.set_active_end(end);
 }
