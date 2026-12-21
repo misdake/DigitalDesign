@@ -973,7 +973,9 @@ required. Simulation checks address stability across descriptor lifetime,
 including proposal CE pauses. The standalone generic component factories retain
 their separately tested interfaces and calendars.
 
-The cache has 16 sets, four ways and four synchronous 1024 × 16 banks. Keys are
+The [command cache](commands.md) uses eight four-way sets indexed by physical
+line. The standalone generic cache described here has 16 sets, four ways
+and four synchronous 1024 × 16 banks. Keys are
 slot/level/tile XY; set=`((tile_y&3)<<2)|(tile_x&3)`. Invalid ways precede
 tree-PLRU. Bank=`{y0 XOR x1,x0}`, local=`{y2:0,x2}`; form virtual +1 taps before
 bank selection. Only old READY tags hit. Captured reads pin the owner and retain

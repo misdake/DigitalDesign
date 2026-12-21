@@ -5,6 +5,13 @@ use super::{
     super::{require, vertex::Bits, ContractError},
     word::Word,
 };
+
+// Keep the low three bits invertible given the physical tag (line >> 3).
+// Use the same mapping for the speculative next head and the active head.
+fn texture_set(line: u16) -> u8 {
+    ((line ^ (line >> 4) ^ (line >> 6)) & 7) as u8
+}
+
 fn or(a: Bits, b: Bits) -> Bits {
     let ones = (a.value & a.known) | (b.value & b.known);
     Bits {
@@ -150,7 +157,7 @@ impl Cache {
     }
     pub fn outputs(&self, i: Input) -> Output {
         let h = i.payload.slice(0, 15).value as u16;
-        let set = (h & 7) as u8;
+        let set = texture_set(h);
         let state_set = if self.desc_valid {
             self.desc_line.value as u8 >> 2
         } else {
@@ -341,7 +348,7 @@ impl Cache {
             tag_read,
             tag_write,
             tag_set: if read_issue && i.next_valid {
-                i.next_key as u8 & 7
+                texture_set(i.next_key)
             } else {
                 set
             },

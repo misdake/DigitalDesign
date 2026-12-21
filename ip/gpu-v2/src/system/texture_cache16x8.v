@@ -36,7 +36,13 @@ module gpu_v2_texture_runtime_cache_unique # (parameter NATIVE=@NATIVE@)(
  reg[1:0]o0,o1;
  wire[14:0]head_sector=head_payload[14:0];
  wire[3:0]head_tlx=head_payload[18:15];wire[2:0]head_tly=head_payload[21:19];
- wire[2:0]head_set=head_sector[2:0];
+ // Fold column-stride bits into the set. The tag still contains
+ // every folded bit, so (set, tag) uniquely identifies the line.
+ function [2:0] texture_set;
+  input [14:0] line;
+  begin texture_set=line[2:0]^line[6:4]^line[8:6];end
+ endfunction
+ wire[2:0]head_set=texture_set(head_sector);
  wire[31:0]hk_addr={9'd0,head_sector,8'd0};
  wire running=proposal_ce&&!reset&&!fault&&!abort;
  wire req_present=!reset&&desc_valid&&!desc_started&&(!fault||desc_presented);
@@ -95,7 +101,7 @@ module gpu_v2_texture_runtime_cache_unique # (parameter NATIVE=@NATIVE@)(
  wire tag_write=advance&&head_valid&&tag_valid&&!desc_valid&&!hit_ready&&!look_filling&&vic_valid;
  // Speculative tag port only: Pool ownership is unchanged until read_issue.
  wire tag_read=!reset&&!fault_eff&&head_valid&&!tag_write;
- wire[2:0]tag_set=(read_issue&&next_valid)?next_key[2:0]:head_set;
+ wire[2:0]tag_set=(read_issue&&next_valid)?texture_set(next_key):head_set;
  wire result_pop=advance&&out_ready&&res_valid;
  wire return_capture=rd_valid&&(!res_valid||result_pop);
  generate if(NATIVE)begin:tags_native

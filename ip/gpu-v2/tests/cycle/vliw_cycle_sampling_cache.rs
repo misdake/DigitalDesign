@@ -32,9 +32,43 @@ fn weights(a: usize) -> Bits {
     }
     v
 }
+#[test]
+fn physical_tags_identify_unique_lines_and_column_strides_spread() {
+    let cache = Cache::native();
+    let set = |line: u16| {
+        cache
+            .outputs(Input {
+                payload: Word::new(u128::from(line), 35),
+                ..Input::default()
+            })
+            .tag_set
+    };
+    // The tag RAM stores only bits 14:3. The set must disambiguate bits 2:0.
+    for tag in 0..4096 {
+        let mut seen = 0u8;
+        for low in 0..8 {
+            seen |= 1 << set((tag << 3) | low);
+        }
+        assert_eq!(seen, u8::MAX, "tag {tag}");
+    }
+    for stride in [16, 32, 64, 128, 256] {
+        assert_ne!(set(0), set(stride), "stride {stride}");
+    }
+}
+
+// Physical line numbers. A 512-line stride leaves the set unchanged.
+// FIRST_LINE and its sibling share set zero, including after invalidation.
+const FIRST_LINE: u16 = 512;
+const SIBLING: u16 = FIRST_LINE + 8;
+
 fn group(n: usize) -> Word {
     // Six colliding tags exceed four ways, interspersed repeated hits and other sets.
-    let h = 0x30 + 8 * ((n / 3) % 6) + (if n % 11 == 7 { 3 } else { 0 });
+    let stride = if n % 11 == 7 {
+        [16, 32, 64, 128, 256][(n / 11) % 5]
+    } else {
+        0
+    };
+    let h = usize::from(FIRST_LINE) + 512 * ((n / 3) % 6) + stride;
     let x = (n * 7) % 16;
     let y = (n * 3) % 8;
     let mut g = Word::new(h as u128 | ((x as u128) << 15) | ((y as u128) << 19), 35);
@@ -333,7 +367,11 @@ fn abort_tape(case: usize) -> Vec<Vec<Pin>> {
         if o.data_write {
             let row = usize::from(i.mem_resp_index) + usize::from(c.desc_sector) * 16;
             written[row] = Some(std::array::from_fn::<_, 4, _>(|b| {
-                texel(0x3000 + row as u32 * 8 + (b ^ (if row & 4 != 0 { 2 } else { 0 })) as u32 * 2)
+                texel(
+                    u32::from(FIRST_LINE) * 256
+                        + row as u32 * 8
+                        + (b ^ (if row & 4 != 0 { 2 } else { 0 })) as u32 * 2,
+                )
             }));
             writes += 1;
         }
@@ -419,7 +457,7 @@ fn monitor_tape(case: usize) -> (Vec<Vec<Pin>>, &'static str) {
             match case {
                 0 => i.mem_resp_index = 1,
                 1 => i.mem_resp_ok = false,
-                2 => i.payload.set(0, 15, Bits::new(0x38, 15)),
+                2 => i.payload.set(0, 15, Bits::new(u64::from(SIBLING), 15)),
                 _ => unreachable!(),
             }
         }
@@ -515,7 +553,7 @@ fn pin_tape() -> Vec<Vec<Pin>> {
     for wall in 0..500 {
         let mut g = group(0);
         if head == 2 {
-            g.set(0, 15, Bits::new(0x38, 15));
+            g.set(0, 15, Bits::new(u64::from(SIBLING), 15));
         }
         let invalidate = head == 2 && c.rd_valid && c.res_valid && !c.desc_valid && !invalidated;
         let mut i = Input {
@@ -526,7 +564,7 @@ fn pin_tape() -> Vec<Vec<Pin>> {
             payload: g,
             texture_invalidate: invalidate,
             next_valid: head < 2,
-            next_key: if head == 1 { 0x38 } else { 0x30 },
+            next_key: if head == 1 { SIBLING } else { FIRST_LINE },
             out_ready: full_lines >= 2,
             mem_req_ready: true,
             mem_resp_ok: true,

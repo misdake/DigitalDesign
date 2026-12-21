@@ -184,8 +184,11 @@ local-X18:15, local-Y21:19, owner29:22 (lane2, quad4, last1, first1),
 weight-bank parity30 and texture-tap mask34:31. Parity belongs to the mip level,
 not the physical address; it selects the fine/coarse weight bank.
 
-The8KiB cache has32 physical256B lines,8 sets and4 ways. Low3 line bits select
-the set and high12 bits form the tag; lookahead carries15 address bits. Both128B
+The 8 KiB texture cache holds 32 physical 256 B lines in eight four-way sets.
+For the current and lookahead 15-bit line keys H, the set is
+`H[2:0] ^ H[6:4] ^ H[8:6]` and the tag is `H[14:3]`. Folding higher bits
+spreads power-of-two column strides across sets. Each tag fixes the fold,
+so the set still distinguishes all eight low-bit patterns. Both 128 B
 children must succeed before the parent line becomes Ready. A failed or aborted
 child cannot publish partial data. Tag comparison, return and queue retirement
 perform no texture pitch or base arithmetic. Four data banks and the existing

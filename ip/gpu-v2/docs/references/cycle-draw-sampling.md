@@ -131,9 +131,9 @@ Each child clocks once from old wiring, even if a sibling reports an error.
 
 ## Physical cache, weights and paid DO
 
-Thirty-two 256-byte texture lines form eight sets of four ways. H15 supplies
-the set from its low three bits and an eighteen-bit zero-extended physical
-tag from the remaining bits. Each set has four two-bit invalid/filling/ready
+Thirty-two 256-byte texture lines form eight sets of four ways. Head and lookahead use
+the [physical set index](../commands.md) of the 15-bit line key H. The
+18-bit tag is zero-extended from H[14:3]. Each set has four two-bit invalid/filling/ready
 states and a three-bit tree PLRU row, with separate initialized masks. Reset
 and texture invalidation clear these masks while retaining RAM contents.
 The lowest unpinned invalid way wins; otherwise tree PLRU selects a way or its
