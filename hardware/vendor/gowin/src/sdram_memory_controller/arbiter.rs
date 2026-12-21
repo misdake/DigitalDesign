@@ -11,11 +11,11 @@
 //! single 16-bit word transactions. Read payload is broadcast; each client
 //! qualifies it with its own response-valid/error rather than a wide zero mux.
 //!
-//! Display has strict priority at each grant decision. The other six
-//! requesters share a circular first-ready schedule. The cursor advances only
-//! after an accepted non-display grant; the active response owner remains fixed
-//! until an accepted last/error response. Fairness is bounded in accepted
-//! non-display transactions, excluding display demand and stalled memory.
+//! Display wins every new grant. Otherwise the two CPU caches alternate
+//! with the boot DMA and three GPU ports. Each group rotates independently
+//! and can use every slot when the other is idle. A persistent cache request
+//! wins within four accepted non-display grants, a DMA/GPU request within
+//! eight. These are transaction bounds, not limits on beats or elapsed cycles.
 
 use digital_design_circuit::{input_const, mux2_w, mux8_w, reg_w, CircuitWires, Wire, Wires};
 use digital_design_hardware::{HardwareIdentity, Module, ModuleIo, VerilogIdentity};
@@ -150,7 +150,7 @@ enum Owner {
     GpuFbW,
 }
 
-/// Non-display requesters in rotation order. Index `i` maps to the same slot
+/// CPU then DMA/GPU requesters in group rotation order. Index `i` maps to the same slot
 /// in [`OWNER_CODES`].
 const REQUESTER_OWNERS: [Owner; 6] = [
     Owner::Instruction,
@@ -205,8 +205,10 @@ pub struct CpuV3MemoryArbiterState {
     owner: Owner,
     /// One irrevocably granted request waiting behind the active response.
     reserved: Owner,
-    /// Round-robin service cursor over the six non-display requesters.
-    rotate: u8,
+    /// First candidate within each group. Display never changes the turn.
+    next_cpu: usize,
+    next_io: usize,
+    io_first: bool,
 }
 
 impl Module for CpuV3MemoryArbiter {
@@ -244,7 +246,9 @@ impl Module for CpuV3MemoryArbiter {
         let zero = input_const(0);
         let owner = reg_w::<3>();
         let reserved = reg_w::<3>();
-        let rotate = reg_w::<3>();
+        let cpu_cursor = reg_w::<1>();
+        let io_cursor = reg_w::<2>();
+        let io_first = reg_w::<1>();
 
         let requests: [Wire; 6] = [
             input.instruction_request_valid,
@@ -254,23 +258,29 @@ impl Module for CpuV3MemoryArbiter {
             input.gpu_fb_r_request_valid,
             input.gpu_fb_w_request_valid,
         ];
-        // Prefer the first request at/after the cursor. If none is present,
-        // wrap to the first request before it. No scores or wait counters.
-        let cursor_at: [Wire; 6] = std::array::from_fn(|i| eq_const(rotate.out, i as u8));
-        let mut cursor_before = zero;
-        let masked: [Wire; 6] = std::array::from_fn(|i| {
-            cursor_before = cursor_before | cursor_at[i];
-            requests[i] & cursor_before
+        // One group wins the grant. The four-way mask wraps only when
+        // no request is ready at or after the DMA/GPU cursor.
+        let cpu = requests[0] | requests[1];
+        let io = requests[2] | requests[3] | requests[4] | requests[5];
+        let io_wins = io & (io_first.out.wires[0] | !cpu);
+        let mut mask = zero;
+        let masked: [Wire; 4] = std::array::from_fn(|i| {
+            mask = mask | eq_const(io_cursor.out, i as u8);
+            requests[i + 2] & mask
         });
-        let masked_any = masked.iter().fold(zero, |acc, &request| acc | request);
-        let mut earlier_any = zero;
+        let masked_any = masked.iter().fold(zero, |a, &b| a | b);
+        let mut earlier = zero;
         let mut earlier_masked = zero;
-        let wins: [Wire; 6] = std::array::from_fn(|i| {
-            let win = (masked[i] & !earlier_masked) | (!masked_any & requests[i] & !earlier_any);
-            earlier_any = earlier_any | requests[i];
+        let mut wins = [zero; 6];
+        wins[0] = requests[0] & (!requests[1] | !cpu_cursor.out.wires[0]) & !io_wins;
+        wins[1] = requests[1] & (!requests[0] | cpu_cursor.out.wires[0]) & !io_wins;
+        for i in 0..4 {
+            wins[2 + i] = ((masked[i] & !earlier_masked)
+                | (!masked_any & requests[2 + i] & !earlier))
+                & io_wins;
             earlier_masked = earlier_masked | masked[i];
-            win
-        });
+            earlier = earlier | requests[2 + i];
+        }
 
         let mut selected_bits = [zero; 3];
         for index in 0..6 {
@@ -350,22 +360,23 @@ impl Module for CpuV3MemoryArbiter {
         ));
 
         let non_display_accepted = accepted & !selected_display;
-        let mut rotate_bits = [zero; 3];
-        for (index, owner_code) in OWNER_CODES.iter().copied().enumerate() {
-            let selected_this = eq_const(selected, owner_code);
-            let next_rotate = ((index + 1) % 6) as u8;
-            for (bit, rotate_bit) in rotate_bits.iter_mut().enumerate() {
-                if (next_rotate >> bit) & 1 == 1 {
-                    *rotate_bit = *rotate_bit | selected_this;
-                }
-            }
-        }
-        let next_rotate = mux2_w(
-            rotate.out,
-            Wires { wires: rotate_bits },
-            non_display_accepted,
+        let serve_cpu = non_display_accepted & !io_wins;
+        let serve_io = non_display_accepted & io_wins;
+        // One-hot winners DMA, RO, FB read and FB write advance the
+        // local cursor to 1, 2, 3 and 0 respectively.
+        let next_io = mux2_w(
+            io_cursor.out,
+            Wires {
+                wires: [wins[2] | wins[4], wins[3] | wins[4]],
+            },
+            serve_io,
         );
-        rotate.set_in(mux2_w(next_rotate, const_wires::<3>(0), input.reset));
+        io_cursor.set_in(mux2_w(next_io, const_wires::<2>(0), input.reset));
+        let next_cpu = mux2_w(cpu_cursor.out, Wires { wires: [wins[0]] }, serve_cpu);
+        cpu_cursor.set_in(mux2_w(next_cpu, const_wires::<1>(0), input.reset));
+        io_first.set_in(Wires {
+            wires: [!input.reset & (serve_cpu | (!non_display_accepted & io_first.out.wires[0]))],
+        });
 
         let selected_write = (selected_data & input.data_write)
             | (selected_dma & input.dma_write)
@@ -523,19 +534,27 @@ fn request_bits(input: &CpuV3MemoryArbiterInputValue) -> [bool; 6] {
     ]
 }
 
-/// Circular first-ready selection, independently described from the RTL mask.
-fn select(input: &CpuV3MemoryArbiterInputValue, rotate: u8) -> (Owner, Option<usize>) {
+/// Scan each group from its saved cursor, independently of the RTL mask.
+fn select(
+    input: &CpuV3MemoryArbiterInputValue,
+    state: &CpuV3MemoryArbiterState,
+) -> (Owner, Option<usize>) {
     if input.display_request_valid {
         return (Owner::Display, None);
     }
     let requests = request_bits(input);
-    for offset in 0..6 {
-        let index = (usize::from(rotate) + offset) % 6;
-        if requests[index] {
-            return (REQUESTER_OWNERS[index], Some(index));
-        }
-    }
-    (Owner::None, None)
+    let cpu = (0..2)
+        .map(|n| (state.next_cpu + n) % 2)
+        .find(|&i| requests[i]);
+    let io = (0..4)
+        .map(|n| 2 + (state.next_io + n) % 4)
+        .find(|&i| requests[i]);
+    let winner = if state.io_first {
+        io.or(cpu)
+    } else {
+        cpu.or(io)
+    };
+    (winner.map_or(Owner::None, |i| REQUESTER_OWNERS[i]), winner)
 }
 
 fn owner_response_ready(owner: Owner, input: &CpuV3MemoryArbiterInputValue) -> bool {
@@ -557,7 +576,7 @@ pub(crate) fn advance_state(
         *state = CpuV3MemoryArbiterState::default();
         return;
     }
-    let (selected, winner) = select(input, state.rotate);
+    let (selected, winner) = select(input, state);
     let release = state.owner != Owner::None
         && input.memory_response_valid
         && owner_response_ready(state.owner, input)
@@ -577,7 +596,12 @@ pub(crate) fn advance_state(
                     || (selected == Owner::Dma && input.dma_write))))
     {
         if let Some(index) = winner {
-            state.rotate = ((index + 1) % 6) as u8;
+            state.io_first = index < 2;
+            if state.io_first {
+                state.next_cpu = 1 - index;
+            } else {
+                state.next_io = (index - 2 + 1) % 4;
+            }
         }
         if state.owner == Owner::None {
             state.owner = selected;
@@ -591,7 +615,7 @@ pub(crate) fn compute_output(
     state: &CpuV3MemoryArbiterState,
     input: &CpuV3MemoryArbiterInputValue,
 ) -> CpuV3MemoryArbiterOutputValue {
-    let (selected, _) = select(input, state.rotate);
+    let (selected, _) = select(input, state);
     let scalar_write = (selected == Owner::Data && input.data_write && !input.data_line)
         || (selected == Owner::Dma && input.dma_write);
     let requesting = state.reserved == Owner::None
@@ -1401,14 +1425,14 @@ mod tests {
         input.gpu_fb_w_request_valid = true;
         // The display wins the selection immediately and keeps winning.
         for _ in 0..40 {
-            let (selected, _) = select(&input, state.rotate);
+            let (selected, _) = select(&input, &state);
             assert_eq!(selected, Owner::Display);
             advance_state(&mut state, &input);
         }
     }
 
     #[test]
-    fn persistent_clients_are_served_within_six_non_display_acceptances() {
+    fn persistent_groups_alternate_without_starving_any_port() {
         let mut input = idle();
         input.memory_request_ready = true;
         for i in 0..6 {
@@ -1416,8 +1440,8 @@ mod tests {
         }
         let mut state = CpuV3MemoryArbiterState::default();
         for transaction in 0..120 {
-            let expected = transaction % 6;
-            assert_eq!(select(&input, state.rotate).0, REQUESTER_OWNERS[expected]);
+            let expected = [0, 2, 1, 3, 0, 4, 1, 5][transaction % 8];
+            assert_eq!(select(&input, &state).0, REQUESTER_OWNERS[expected]);
             advance_state(&mut state, &input);
             assert_eq!(state.owner, REQUESTER_OWNERS[expected]);
             let mut response = idle();
@@ -1437,19 +1461,22 @@ mod tests {
         input.data_request_valid = true;
         input.gpu_fb_w_request_valid = true;
         let mut state = CpuV3MemoryArbiterState {
-            rotate: 3,
+            next_io: 1,
+            io_first: true,
             ..CpuV3MemoryArbiterState::default()
         };
         for _ in 0..20 {
             advance_state(&mut state, &input);
         }
-        assert_eq!(state.rotate, 3);
-        assert_eq!(select(&input, state.rotate).0, Owner::GpuFbW);
+        assert_eq!(state.next_io, 1);
+        assert!(state.io_first);
+        assert_eq!(select(&input, &state).0, Owner::GpuFbW);
         input.memory_request_ready = true;
         input.display_request_valid = true;
         advance_state(&mut state, &input);
         assert_eq!(state.owner, Owner::Display);
-        assert_eq!(state.rotate, 3);
+        assert_eq!(state.next_io, 1);
+        assert!(state.io_first);
         input.display_response_ready = true;
         input.memory_response_valid = true;
         input.memory_response_last = true;
@@ -1457,7 +1484,8 @@ mod tests {
         input.display_request_valid = false;
         advance_state(&mut state, &input);
         assert_eq!(state.owner, Owner::GpuFbW);
-        assert_eq!(state.rotate, 0);
+        assert_eq!(state.next_io, 0);
+        assert!(!state.io_first);
     }
 
     #[test]
@@ -1597,7 +1625,9 @@ mod tests {
     fn mixed_lengths_persistent_and_temporary_requests_match_independent_schedule() {
         let mut state = CpuV3MemoryArbiterState::default();
         let mut owner = Owner::None;
-        let mut cursor = 0usize;
+        // Model the schedule with queues, not the hardware cursor encoding.
+        let mut groups = [vec![0, 1], vec![2, 3, 4, 5]];
+        let mut first = 0;
         let mut beats_left = 0usize;
         let mut rng = 0x8af931d2u32;
         let mut steps = vec![reset_step()];
@@ -1650,8 +1680,10 @@ mod tests {
                     Owner::Display
                 } else {
                     let requests = request_bits(&input);
-                    (0..6)
-                        .map(|n| (cursor + n) % 6)
+                    groups[first]
+                        .iter()
+                        .chain(&groups[1 - first])
+                        .copied()
                         .find(|&i| requests[i])
                         .map_or(Owner::None, |i| REQUESTER_OWNERS[i])
                 };
@@ -1671,7 +1703,10 @@ mod tests {
                     if input.memory_request_ready {
                         owner = expected;
                         if let Some(index) = REQUESTER_OWNERS.iter().position(|&o| o == owner) {
-                            cursor = (index + 1) % 6;
+                            let group = usize::from(index >= 2);
+                            let pos = groups[group].iter().position(|&i| i == index).unwrap();
+                            groups[group].rotate_left(pos + 1);
+                            first = 1 - group;
                             served[index] += 1;
                         } else {
                             display_served += 1;
@@ -1732,7 +1767,9 @@ mod tests {
             advance_state(&mut state, &input);
             steps.push(TestStep::new(input.clone(), compute_output(&state, &input)));
             assert_eq!(state.owner, owner);
-            assert_eq!(usize::from(state.rotate), cursor);
+            assert_eq!(state.next_cpu, groups[0][0]);
+            assert_eq!(state.next_io + 2, groups[1][0]);
+            assert_eq!(usize::from(state.io_first), first);
         }
         assert!(served.iter().all(|&n| n > 10));
         assert!(display_served > 0 && error_releases > 0 && held > 100);

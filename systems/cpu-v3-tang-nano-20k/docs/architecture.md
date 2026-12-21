@@ -180,9 +180,14 @@ larger architectural physical addresses instead of truncating or aliasing them.
 
 `CpuV3MemoryArbiter` serializes display, fixed boot loader, I-cache, D-cache, GPU command reads, GPU
 framebuffer reads, and GPU framebuffer writes onto the CPU-side memory port. Display has strict
-priority at transaction boundaries. The other six owners use round-robin selection with one
-three-bit cursor; no age or score arrays remain. An accepted owner remains selected through its
-last response or error. GPU framebuffer reads and writes are both active cache traffic. The I-cache,
+priority at each grant. The CPU caches and the DMA/GPU group alternate transactions when both
+groups request service. Each group rotates independently (I-cache, D-cache in one group and boot
+DMA, GPU RO, FB read, FB write in the other). An idle group gives up its turn. Only an accepted
+non-display grant advances the winning cursor and gives the other group priority. Counting accepted
+non-display grants across both groups, a persistent cache request wins within four grants and a
+DMA or GPU request within eight. These bounds exclude stalls and display traffic. A reserved
+successor cannot be displaced, and the active owner retains its response through the last beat
+or error. GPU framebuffer reads and writes are both active cache traffic. The I-cache,
 D-cache, and display paths transfer fixed 4x64-bit lines; fixed boot loader retains its narrow-word mode.
 The three GPU ports use `line_count_minus_one` to request 32, 64 or 128 bytes; encoding 2 is
 reserved and the adapter rejects it. Each burst is naturally aligned. Reads return 4, 8 or 16
