@@ -27,7 +27,7 @@ foreach ($relativePath in $sourceFiles) {
 
     $texts = [System.Collections.Generic.List[string]]::new()
     try {
-        if ([System.IO.Path]::GetExtension($path) -eq '.zip') {
+        if ([System.IO.Path]::GetExtension($path) -in @('.zip', '.npz')) {
             $zip = [System.IO.Compression.ZipFile]::OpenRead($path)
             try {
                 foreach ($entry in $zip.Entries) {
