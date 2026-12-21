@@ -319,7 +319,7 @@ pub fn start(
         i += 1;
     }
     let b = at(state.banks, selected * 816);
-    if g(b, 0) != n(0) {
+    if !crate::BAKED_PICKUP_LIGHTS && g(b, 0) != n(0) {
         i = 0;
         while i < 10 {
             let r = ray(b, i);
@@ -361,6 +361,11 @@ pub fn start(
             i += 1;
         }
         p(b, 14, collision::distance(velocity.as_array()));
+    }
+    // The baked renderer needs only the origin, follow state and lifetime.
+    // Never allocate quads it would have to recognize and discard.
+    if crate::BAKED_PICKUP_LIGHTS {
+        return n(0);
     }
     p(b, 16, n(1500));
     p(b, 15, n(100));
@@ -496,6 +501,34 @@ fn fade_bank(
         }
         p(b, 14, speed);
     }
+    if !crate::BAKED_PICKUP_LIGHTS {
+        let status = fade_geometry(b, dt, tuning, quads, lines);
+        if status != n(0) {
+            return status;
+        }
+    }
+    let life = g(b, 6) - fmul_lo32(dt, n(192));
+    p(b, 6, life);
+    if life < n(1) {
+        if !crate::BAKED_PICKUP_LIGHTS {
+            let status = retire(ray(b, 0), 44, 5, quads, lines);
+            if status != n(0) {
+                return status;
+            }
+            let status = retire(ring(b, 0), 34, 0, quads, lines);
+            if status != n(0) {
+                return status;
+            }
+        }
+        p(b, 0, n(0));
+    }
+    n(0)
+}
+
+fn fade_geometry(
+    b: Array<u16>, dt: fix32, tuning: Array<u16>,
+    quads: &mut quad_pool::Pool, lines: &effect_pool::Pool,
+) -> fix32 {
     p(
         b,
         16,
@@ -543,18 +576,6 @@ fn fade_bank(
         if status != n(0) {
             return status;
         }
-    }
-    p(b, 6, g(b, 6) - fmul_lo32(dt, n(192)));
-    if g(b, 6) < n(1) {
-        let status = retire(ray(b, 0), 44, 5, quads, lines);
-        if status != n(0) {
-            return status;
-        }
-        let status = retire(ring(b, 0), 34, 0, quads, lines);
-        if status != n(0) {
-            return status;
-        }
-        p(b, 0, n(0));
     }
     n(0)
 }

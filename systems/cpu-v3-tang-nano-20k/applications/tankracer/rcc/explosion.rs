@@ -9,6 +9,7 @@ pub struct State {
     pub uv: Array<u16>,
     pub sprite: Array<u16>,
     // Ten 34-word rows: sprite[22], velocity[6], lift[2], angular[2], active/pad.
+    // The first pad tags the compact smoke bank for emitter bombs.
     pub smoke: Array<u16>,
     // Fifteen 18-word rows: position[6], velocity[6], size[2], angular[2], rotation/pad.
     pub fragments: Array<u16>,
@@ -243,16 +244,7 @@ pub fn begin_tick(state: &State, frame: &Frame, ctx: &Context) -> bool {
             particle_sprite::put_uv(s, 3, particle_sprite::uv(s, 3) + 32);
         } else {
             p(state.core, 3, n(0));
-            let mut alive = false;
-            let mut i = 0u16;
-            while i < 10 {
-                if at(state.smoke, i * 34)[32u16] != 0 {
-                    alive = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !alive {
+            if !smoke_available(state.smoke) {
                 return true;
             }
         }
@@ -306,9 +298,22 @@ pub fn finish_tick(state: &State, frame: &Frame, ctx: &Context) {
     update_puffs(state.smoke, frame.dt);
 }
 
+const BOMBER_SMOKE: u16 = 33;
+
+pub fn mark_bomber(state: &State) {
+    let mut smoke = state.smoke;
+    smoke[BOMBER_SMOKE] = 1;
+}
+
+#[inline]
+pub fn smoke_end(smoke: Array<u16>) -> u16 {
+    if crate::LIVE_RACE_EFFECTS && smoke[BOMBER_SMOKE] != 0 { 4 * 34 } else { 10 * 34 }
+}
+
 fn smoke_available(smoke: Array<u16>) -> bool {
     let mut offset = 32u16;
-    while offset < 340 {
+    let end = smoke_end(smoke);
+    while offset < end {
         if smoke[offset] != 0 {
             return true;
         }
@@ -326,7 +331,8 @@ fn update_puffs(smoke: Array<u16>, dt: fix32) {
     let spin_step = fmul_lo32(dt, fix32::from_words(2, 0));
     let fade = dt * fix32::from_words(4096, 0);
     let mut offset = 0u16;
-    while offset < 340 {
+    let end = smoke_end(smoke);
+    while offset < end {
         let mut puff = at(smoke, offset);
         offset += 34;
         if puff[32u16] != 0 {
@@ -398,7 +404,15 @@ fn spawn_smoke(state: &State, frame: &Frame, ctx: &Context, count: u16) {
     let a = projectile::random_word(ctx.seed);
     let b = projectile::random_word(ctx.seed);
     fix32::store_words(core, 8, fix32::zero());
-    let mut puff = at(state.smoke, count * 34);
+    fix32::store_words(core, 10, fix32::from_words(count + 1, 0));
+    // Keep events 0, 3, 6 and 9. All ten still advance the shared RNG
+    // and timer, so neither the next weapon nor the final puff shifts.
+    let mut slot = count;
+    if crate::LIVE_RACE_EFFECTS && state.smoke[BOMBER_SMOKE] != 0 {
+        if count % 3 != 0 { return; }
+        slot = count / 3;
+    }
+    let mut puff = at(state.smoke, slot * 34);
     let position = if !attached {
         let origin = vec3::load_words(frame.origin, 0);
         vec3::new(origin.x(), origin.y() - fix32::from_words(1024, 0), origin.z())
@@ -430,7 +444,6 @@ fn spawn_smoke(state: &State, frame: &Frame, ctx: &Context, count: u16) {
     if !attached {
         fix32::store_words(puff, 28, fix32::from_words(1536, 0));
     }
-    fix32::store_words(core, 10, fix32::from_words(count + 1, 0));
 }
 // Public ordinary-explosion kernel: nonempty shared blast references require
 // the scene's middle stage and preserve the original -5 failure prefix.

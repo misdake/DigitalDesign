@@ -91,7 +91,7 @@ pub fn release(
     }
     let entity = g(row, owner + 1);
     let mut i = 0u16;
-    while i < 12 {
+    while i < 12 && (ring || !crate::LIVE_RACE_EFFECTS) {
         let mut handle = g(row, 8 + i);
         if ring {
             handle = g(row, 9 + i * 5);
@@ -429,6 +429,9 @@ pub fn band(
     if start.flipped {
         p(row, 7, n(1));
     }
+    // The live renderer projects the band directly from this row. Only
+    // the reference path needs twelve persistent quad handles per band.
+    if crate::LIVE_RACE_EFFECTS { return out; }
     let appearance: Buf<u16, 8> = Buf::new([0; 8]);
     band_appearance(appearance.as_array(), row, true, ctx);
     if PRECOMPUTED_INITIAL_BAND

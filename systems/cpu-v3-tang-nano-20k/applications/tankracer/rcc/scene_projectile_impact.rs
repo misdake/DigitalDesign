@@ -232,6 +232,9 @@ pub fn begin(
         let mut target = scene_creation::record(weapons, index, 3);
         target[7u16] = 1;
         p(at(target, 8), 0, emitter);
+        if crate::LIVE_RACE_EFFECTS && kind == 4 {
+            explosion::mark_bomber(&explosion::view(at(target, 30)));
+        }
         unsafe {
             write_dseg_page(3, saved);
         }

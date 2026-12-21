@@ -97,6 +97,11 @@ mod pickup_runtime;
 use pickup_runtime::*;
 mod pickup_check;
 mod pickup_light;
+// Interactive races start with empty effect banks. Recorded physics fixtures
+// still own the original shared quad slots and must release them normally.
+const LIVE_RACE_EFFECTS: bool = DRIVING_LIVE_INPUT && frame_output::LIVE_VIEW;
+const BAKED_PICKUP_LIGHTS: bool = LIVE_RACE_EFFECTS;
+const DRAW_DAMAGE_SMOKE: bool = !LIVE_RACE_EFFECTS;
 mod player_control;
 mod player_input;
 mod player_route;

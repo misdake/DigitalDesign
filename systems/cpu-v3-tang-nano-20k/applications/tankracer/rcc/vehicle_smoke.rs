@@ -176,6 +176,16 @@ pub fn step(
         live ^= bit;
         let row = at(state, 20 + slot * 22);
         count += 1;
+        let life = (row[12u16] - life_step) as i16;
+        p(row, 6, n(life));
+        if life <= 0 {
+            surviving ^= bit;
+        }
+        // A hidden damage puff still occupies its slot until the original
+        // expiry. Traction smoke and impacts share this allocation order.
+        if !crate::DRAW_DAMAGE_SMOKE && row[20u16] == 0 {
+            continue;
+        }
         let vx = trunc_scale(fmul_lo32(fix32::load_words(row, 6), drag), shift10);
         let vz = trunc_scale(fmul_lo32(fix32::load_words(row, 10), drag), shift10);
         let vy = fix32::load_words(row, 8) + fix32::from_words(20, 0);
@@ -190,11 +200,6 @@ pub fn step(
             )
         };
         vec3::store_words(row, 0, vec3::load_words(row, 0) + displacement);
-        let life = (row[12u16] - life_step) as i16;
-        p(row, 6, n(life));
-        if life <= 0 {
-            surviving ^= bit;
-        }
         if g(row, 10) != fix32::zero() {
             p(row, 7, fix32::from_words(row[14u16] + size_step, 0));
         }
@@ -240,31 +245,35 @@ pub fn step(
             if g(state, 8 + body) >= threshold {
                 p(state, 8 + body, n(0));
                 let row = at(state, 20 + slot * 22);
-                velocity(row, input, true);
-                p(row, 8, rotation(c.seed));
+                // Keep the shared race RNG in step even without a visible puff.
+                let angle = rotation(c.seed);
                 p(row, 6, n(2048));
-                remember(cache, slot);
-                p(row, 7, n(5600));
-                let socket = g(state, 6 + body);
-                if socket.hi_bits() != 0 || socket.lo_bits() >= 6 {
-                    return n(-1);
-                }
-                let mut pose = input.turret;
-                if body != 0 {
-                    pose = input.body;
-                }
-                collision::transform(
-                    row,
-                    pose,
-                    at(sockets, (body * 18 + socket.lo_bits() * 3) * 2),
-                    false,
-                );
-                vec3::store_words(
-                    row,
-                    0,
-                    vec3::load_words(row, 0) + vec3::load_words(pose, 18),
-                );
                 p(row, 10, n(0));
+                remember(cache, slot);
+                if crate::DRAW_DAMAGE_SMOKE {
+                    velocity(row, input, true);
+                    p(row, 8, angle);
+                    p(row, 7, n(5600));
+                    let socket = g(state, 6 + body);
+                    if socket.hi_bits() != 0 || socket.lo_bits() >= 6 {
+                        return n(-1);
+                    }
+                    let mut pose = input.turret;
+                    if body != 0 {
+                        pose = input.body;
+                    }
+                    collision::transform(
+                        row,
+                        pose,
+                        at(sockets, (body * 18 + socket.lo_bits() * 3) * 2),
+                        false,
+                    );
+                    vec3::store_words(
+                        row,
+                        0,
+                        vec3::load_words(row, 0) + vec3::load_words(pose, 18),
+                    );
+                }
             } else if free == 65535 {
                 free = slot;
             }

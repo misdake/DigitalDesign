@@ -245,6 +245,10 @@ fn sprite_rotation(sprites: &Sprites, angle: u16) -> fix32 {
 
 #[inline]
 fn flat_card_axes(sprites: &Sprites, rotation: u16, pose: Ptr, width: fix32, height: fix32) {
+    card_axes(sprites, rotation, pose, width, height, false);
+}
+
+fn card_axes(sprites: &Sprites, rotation: u16, pose: Ptr, width: fix32, height: fix32, packed: bool) {
     let angle = rotation >> 2;
     let trig = sprite_rotation(sprites, angle);
     let sn = trig.lo_bits() as i16;
@@ -253,14 +257,20 @@ fn flat_card_axes(sprites: &Sprites, rotation: u16, pose: Ptr, width: fix32, hei
     let c = fix32::from_words((cs as u16) << 4, (cs >> 12) as u16);
     let right = vec3::load_words(sprites.card_basis, 12);
     let up = vec3::load_words(sprites.card_basis, 18);
-    let x = (right * c - up * s) * width;
-    let y = (right * s + up * c) * height;
-    store_card_axes(unsafe { pose.as_u16_array() }, 0, x, y);
+    let mut x = (right * c - up * s) * width;
+    let mut y = (right * s + up * c) * height;
+    if !packed {
+        x = x * fix!(0.0625);
+        y = y * fix!(0.0625);
+    }
+    write_card_axes(unsafe { pose.as_u16_array() }, 0, x, y);
 }
 
-fn store_card_axes(mut row: Array<u16>, base: u16, x: vec3, y: vec3) {
-    let u = x * fix!(0.0625);
-    let v = y * fix!(0.0625);
+fn store_card_axes(row: Array<u16>, base: u16, x: vec3, y: vec3) {
+    write_card_axes(row, base, x * fix!(0.0625), y * fix!(0.0625));
+}
+
+fn write_card_axes(mut row: Array<u16>, base: u16, u: vec3, v: vec3) {
     row[base] = u.x().lo_bits();
     row[base + 1] = u.y().lo_bits();
     row[base + 2] = u.z().lo_bits();
@@ -475,6 +485,14 @@ fn smoke_sprite(
     let mut draw_depth = depth;
     let mut tail = 0u16;
     if biased {
+        // Before the wide divide, reject only unambiguous misses. A half-unit
+        // pull at z >= 2 retains >= 3/4 of the distance to each side plane.
+        // 2.5 covers the 1.75 draw radius / 0.75 plus fixed-point rounding.
+        if depth >= fix!(2) && bias >= fix!(-0.5) && bias < fix32::zero()
+            && (depth > fix!(67) || outside_sides(&sprites.view, center, depth, fix!(2.5)))
+        {
+            return;
+        }
         shifted = (depth + bias).max(EFFECT_NEAR_DEPTH * scale);
         let factor = if shifted >= depth { shifted * frcp(depth) } else { fix32::one() };
         wide_scale = wide_card_scale(r, center, depth, shifted, bias, factor);
@@ -860,7 +878,8 @@ fn tire_smoke(models: &mut Models, sprites: &Sprites, smoke: Array<u16>, mut sou
     while i < 15 {
         let particle = words_at(smoke, 20 + i * 22);
         let life = particle[12u16] as i16;
-        if life > 0 {
+        // Only expanding puffs come from tyre slip. Fixed-size rows are damage smoke.
+        if life > 0 && (crate::DRAW_DAMAGE_SMOKE || particle[20u16] != 0) {
             let gray = (life as u16) >> 4;
             particle_sprite::rgb(source, gray, gray, gray);
             particle_size(source, integer::from_i16((particle[14u16] as i16) >> 4), particle[16u16]);
@@ -1355,6 +1374,26 @@ fn project_prepared_band(points: Array<u16>, band: Array<u16>, ctx: &explosion_b
     explosion_blasts::project_band_points(points, band, ctx);
 }
 
+// Reject the whole disk only when it is clear of one side plane. The source
+// radius uses the same grid as the center (64 * map scale). The side-plane
+// normals have length <= sqrt(1 + 0.8^2); 1.5 leaves room for the Q12 basis.
+// Another 1/32 covers point rounding and the baked radius lookup tolerance.
+fn band_outside_view(view: &Mat3x4, center: vec3, depth: fix32, band: Array<u16>) -> bool {
+    if depth < EFFECT_NEAR_DEPTH {
+        return false;
+    }
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    let radius = (fix32::load_words(band, 0) * fix!(64)) * scale;
+    outside_sides(view, center, depth, radius * fix!(1.5) + fix!(0.03125))
+}
+
+fn outside_sides(view: &Mat3x4, center: vec3, depth: fix32, margin: fix32) -> bool {
+    let axes = unsafe { addr_of(&view.row0.x).as_u16_array() };
+    let position = vec4::new(center.x(), center.y(), center.z(), fix32::one());
+    fdot(vec4::load_words(axes, 0), position).abs() > depth * fix!(0.8) + margin
+        || fdot(vec4::load_words(axes, 8), position).abs() > depth * fix!(0.5) + margin
+}
+
 fn publish_projected_band(
     models: &mut Models, sprites: &Sprites, band: Array<u16>,
     ctx: &explosion_blasts::Context, camera: Array<u16>, points: Array<u16>,
@@ -1553,7 +1592,7 @@ fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
             let band = words_at(state.bands, index * 40);
             if preset {
                 publish_band(models, sprites, band, center);
-            } else {
+            } else if !band_outside_view(&sprites.view, center, depth, band) {
                 publish_projected_band(models, sprites, band, &ctx, frame.camera_pose, scratch);
             }
             slot += 1;
@@ -1850,16 +1889,15 @@ fn projectile_trails(models: &mut Models, sprites: &Sprites, state: &projectile:
             let gray = color & 255;
             if linked && source[0u16] == GLOW && source[1u16] == 0 && gray != 0 && gray <= 64
                 && color >> 8 == gray && source[19u16] & 255 == gray
-                && source[8u16] == 1 && source[9u16] == 0 && source[16u16] == 0 && source[17u16] == 16191
-                && source[10u16] == 0 && source[11u16] == 0
             {
-                let size = vec2::load_words(source, 12) * fix!(8);
-                let width = size.x();
-                let height = size.y();
-                if width > fix32::zero() && height > fix32::zero() {
-                    let center = live_pose::sprite_position(words_at(source, 2));
-                    let pose = models.trail_pose(table, (gray - 1) >> 5, center, &sprites.view);
-                    if pose.addr() != 0 { flat_card_axes(sprites, source[20u16], pose, width, height); }
+                // emit fixes the full UVs, flags and zero bias. All trails are
+                // square, with even initial sizes and growth of 2 * dt.
+                // Fold the Q16 -> Q12 packing shift into one shared scale.
+                let center = live_pose::sprite_position(words_at(source, 2));
+                let pose = models.trail_pose(table, (gray - 1) >> 5, center, &sprites.view);
+                if pose.addr() != 0 {
+                    let scale = fix32::load_words(source, 12) * fix!(0.5);
+                    card_axes(sprites, source[20u16], pose, scale, scale, true);
                 }
             } else {
                 models.append_alpha_range(first);
@@ -1956,7 +1994,8 @@ fn weapons(models: &mut Models, sprites: &Sprites, frame: &Frame, trail_rows: &T
 fn explosion_smoke(models: &mut Models, sprites: &Sprites, smoke: Array<u16>) {
     let mut first = models.trail_start();
     let mut offset = 0u16;
-    while offset < 340 {
+    let end = explosion::smoke_end(smoke);
+    while offset < end {
         let puff = words_at(smoke, offset);
         offset += 34;
         if puff[32u16] == 0 { continue; }
