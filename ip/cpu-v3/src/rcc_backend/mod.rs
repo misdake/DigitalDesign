@@ -435,6 +435,7 @@ fn reachable_functions(
 mod abi;
 mod cseg;
 mod linker;
+mod loop_layout;
 mod lowering;
 mod program;
 use abi::CPU_V3_REGISTER_CONVENTION;

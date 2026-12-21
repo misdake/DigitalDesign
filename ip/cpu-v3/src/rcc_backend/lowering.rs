@@ -260,7 +260,10 @@ pub(super) fn lower_function(
     let mut lines = Lines::new();
     let mut static_addresses = vec![];
     let register = |vreg: VReg| allocation.reg[&vreg];
-    let layout = function.rpo();
+    let super::loop_layout::Layout {
+        blocks: layout,
+        enter_body,
+    } = super::loop_layout::layout(function);
     let frame = FrameLayout::new(function, allocation, &layout);
     let aligned_spills = frame.aligned_spills;
 
@@ -374,7 +377,7 @@ pub(super) fn lower_function(
         {
             Terminator::Jmp { target } => {
                 emit_edge_moves(function, block_id, *target, &register, &mut lines);
-                if layout.get(layout_index + 1) != Some(target) {
+                if !enter_body[block_id] && layout.get(layout_index + 1) != Some(target) {
                     lines.jump(*target);
                 }
             }

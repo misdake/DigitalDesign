@@ -34,7 +34,7 @@ ownership follows state and physical ports:
 | Owner | Responsibility |
 | --- | --- |
 | `rcc_backend/mod.rs` | Reachability, optimization/allocation and compilation orchestration |
-| `rcc_backend/abi.rs`, `lowering.rs` | Target register convention and symbolic instruction selection |
+| `rcc_backend/abi.rs`, `loop_layout.rs`, `lowering.rs` | Target register convention and symbolic instruction selection |
 | `rcc_backend/linker.rs`, `program.rs` | Branch relaxation, image/debug layout, validation and result/error types |
 | `hardware/cache/storage.rs` | Parity-split data BSRAM, tags, valid/victim and dirty metadata leaves |
 | `hardware/cache/instruction.rs`, `data.rs` | Read-only instruction/refill owner and independent write-allocate/maintenance owner |

@@ -170,3 +170,18 @@ covers aggregate code above 128 KiB and per-bank overflow. Bloxorz fits within
 the default CSEG7 and does not request additional code banks. Multi-bank linking
 is exercised by the dedicated compiler examples. Functional instruction simulation
 and native CPU/cache/SDRAM emulation use the same packaged program and functional GPU.
+
+## Loop layout within a segment
+
+After register allocation, the backend prefers to place the successor that
+continues a loop immediately after its conditional branch. This is a layout
+hint only. Both edges still target their original blocks.
+
+For a loop with an empty test block and an unconditional entry, the backend
+can also move the test next to the exit. It resolves the test operands on
+the entry edge only, using 16-bit integer constants and the comparison's
+signedness. If the first iteration is guaranteed, the preheader performs
+the original phi moves and falls into the body. The latch falls through to
+the relocated test, which branches back to the body or falls out. A
+`continue` still reaches the test. Unknown entry values, zero-trip loops,
+FPU comparisons and headers with instructions retain their entry check.
