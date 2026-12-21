@@ -234,34 +234,38 @@ fn gpu_mesh_draw_template(
     total: u16,
 ) -> bool {
     let render = GPU_SCRATCH_RENDER;
-    let raster = c[GPU_CB_RENDER] != native[render]
-        || c[GPU_CB_RENDER + 1] != native[render + 1]
-        || c[GPU_CB_RENDER + 4] != native[render + 4];
     let ready = GPU_NATIVE_TEMPLATE_READY[0u16];
     let revision = GPU_MODEL_REVISION;
     let current = GPU_CB_MODEL_REVISION;
-    // A staged World belongs to an earlier draw in this same synchronous batch.
-    let world = ready == GPU_NATIVE_TEMPLATE_POSITION
-        || raster
+    // A raster change includes World. Otherwise a World-only upload shares
+    // the first meshlet's data wait. Keep just the prefix length across calls.
+    let prefix = if c[GPU_CB_RENDER] != native[render]
+        || c[GPU_CB_RENDER + 1] != native[render + 1]
+        || c[GPU_CB_RENDER + 4] != native[render + 4]
+    {
+        8u16
+    } else if ready == GPU_NATIVE_TEMPLATE_POSITION
         || c[GPU_CB_RENDER + 8] != native[render + 8]
         || c[GPU_CB_RENDER + 9] != native[render + 9]
         || (ready != GPU_NATIVE_TEMPLATE_WORLD
             && (c[current] != model[revision]
                 || c[current + 1] != model[revision + 1]
                 || c[current + 2] != model[revision + 2]
-                || c[current + 3] != model[revision + 3]));
+                || c[current + 3] != model[revision + 3]))
+    {
+        2u16
+    } else {
+        0u16
+    };
     let capacity = c[GPU_RECORD_PUSH_CAPACITY];
     let mut end = c[GPU_RECORD_PUSH_USED];
-    let mut prefix: u16 = 0;
-    let mut offset: u16 = 0;
-    if world {
-        offset = (end + 63) & 65472;
+    if prefix != 0 {
+        // The next full 64-word packet starts at the next sector boundary.
+        let offset = (end + 63) & 65472;
         if offset > capacity || 64 > capacity - offset {
             return false;
         }
         end = offset + 64;
-        // A World-only update and the first meshlet share the stream's data wait.
-        prefix = if raster { 8u16 } else { 2u16 };
     } else if c[GPU_RECORD_INSTANCE_WORD] == 0 {
         return false;
     }
@@ -278,7 +282,7 @@ fn gpu_mesh_draw_template(
             .add(GPU_SCRATCH_COMMAND as i16)
             .as_u16_array()
     };
-    if world {
+    if prefix != 0 {
         if ready != GPU_NATIVE_TEMPLATE_WORLD {
             if ready != GPU_NATIVE_TEMPLATE_POSITION {
                 gpu_bind_world_prepare(model, native, true);
@@ -286,26 +290,24 @@ fn gpu_mesh_draw_template(
             GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_WORLD;
         }
         let src = native.as_ptr().add(GPU_SCRATCH_INSTANCE as i16);
-        let sector = c[GPU_RECORD_PUSH_BASE] + (offset >> 6);
+        let sector = c[GPU_RECORD_PUSH_BASE] + ((end - 64) >> 6);
         if !gpu_window_write_world(sector, src) {
             c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
             return false;
         }
         let mut at = 0u16;
-        if raster {
+        if prefix == 8 {
             code[0u16] = 3;
             code[1u16] = 0x4000;
             at = 2;
+            code[4u16] = 1;
+            code[5u16] = 0x4000;
             code[6u16] = 128 | 83;
             code[7u16] = 0x6000;
         }
         code[at] =
             (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
         code[at + 1] = 0x1000 | (sector >> 4);
-        if raster {
-            code[at + 2] = 1;
-            code[at + 3] = 0x4000;
-        }
     }
     if total == 1 {
         if !gpu_window_write_world_meshlet(c[GPU_RECORD_COMMAND_BASE], used, code, prefix, entries)
