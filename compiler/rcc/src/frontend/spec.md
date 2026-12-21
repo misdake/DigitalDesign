@@ -56,9 +56,8 @@ Only these types exist; no other primitive types are supported:
   low four bits; register-count shifts are rejected for CpuV2, whose ISA has only immediate shifts).
 - `*` multiplication works on integers: CpuV3 lowers it to the hardware `MUL0` (or `MULI` for a
   constant operand); CpuV2 calls the rcc_std `mul_16x16` library.
-- `/` and `%` work on integers: neither ISA has a divide, so both lower to the rcc_std `div`
-  module (a 16-step shift-subtract routine, see §1.2). A literal power-of-two divisor on `u16`
-  becomes a shift or a mask instead of a call.
+- `/` and `%` work on integers. Both normally call the rcc_std `div` module.
+  Constant powers of two on `i16` and `u16` use shifts and simple arithmetic (see §1.2).
 - The source-level FPU scalar is **`fix32`**: 32-bit storage holding a signed
   Q16.16 value (16 fractional bits, range `[-32768, +32767.9999847]`), not the
   retired Q8.8 format. Arithmetic wraps; there is no saturation, exception
@@ -95,10 +94,16 @@ power of two becomes a shift (`/`) or a mask (`%`), and any other constant becom
 shifts — `q = mulhi(x, m) >> s` when the magic fits 16 bits, or the 17-bit form
 `q = ((x & t) + ((x ^ t) >> 1)) >> (s - 1)` with `t = mulhi(x, m)`, which averages `x + t` without a
 17-bit intermediate. The compiler verifies each candidate magic against **every** 16-bit numerator
-before using it and falls back to the routine otherwise. `i16` always calls the routine, because an
-arithmetic shift rounds toward negative infinity. The magic path uses `MUL16`, which CpuV2 lacks, so
+before using it and falls back to the routine otherwise. The magic path uses `MUL16`, which CpuV2 lacks, so
 a CpuV2 build of a program with a non-power-of-two constant divisor is rejected by the V2 backend
 (§12.1).
+
+For a literal or named `i16` divisor of magnitude `2^k`, the compiler adds
+`2^k - 1` to negative dividends before the arithmetic right shift. This rounds
+toward zero. A negative divisor negates the quotient, with `-32768 / -1`
+wrapping to `-32768`. The remainder subtracts the shifted-back positive-divisor
+quotient from the dividend. The same rules apply to `/=` and `%=`.
+Other signed divisors still use the library.
 
 A zero divisor is **defined**: `x / 0` is `0` and `x % 0` is `x`, on both the target and (through the
 `dsl_rt` entry points) the host. `div_u16` / `rem_u16` / `div_i16` / `rem_i16` are real functions in

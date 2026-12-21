@@ -157,6 +157,65 @@ fn constant_divisor_magic_divide_runs_on_the_machine() {
 }
 
 #[test]
+fn signed_power_of_two_division_truncates_toward_zero() {
+    let divisors: Vec<_> = (0..15)
+        .map(|shift| 1i16 << shift)
+        .chain((0..16).map(|shift| -1i16 << shift))
+        .collect();
+    let mut source = String::from("const NEGATIVE_MIN: i16 = -32768i16;\n");
+    for (index, &divisor) in divisors.iter().enumerate() {
+        let operand = match divisor {
+            2 => "2".to_owned(),
+            i16::MIN => "NEGATIVE_MIN".to_owned(),
+            _ => format!("{divisor}i16"),
+        };
+        source.push_str(&format!(
+            "#[inline(never)] fn check_{index}(a:i16,q:i16,r:i16)->bool {{\n\
+             let mut cq=a; cq/={operand}; let mut cr=a; cr%={operand};\n\
+             a/{operand}==q && a%{operand}==r && cq==q && cr==r }}\n"
+        ));
+    }
+    source.push_str("fn main(){\n");
+    for (index, &divisor) in divisors.iter().enumerate() {
+        let magnitude = i32::from(divisor).abs();
+        let mut dividends = vec![i16::MIN, i16::MIN + 1, -1, 0, 1, i16::MAX];
+        for a in [
+            -magnitude - 1,
+            -magnitude,
+            -magnitude + 1,
+            magnitude - 1,
+            magnitude,
+            magnitude + 1,
+        ] {
+            if let Ok(a) = i16::try_from(a) {
+                dividends.push(a);
+            }
+        }
+        dividends.sort_unstable();
+        dividends.dedup();
+        for a in dividends {
+            let q = a.wrapping_div(divisor);
+            let r = a.wrapping_rem(divisor);
+            source.push_str(&format!(
+                "if !check_{index}({a}i16,{q}i16,{r}i16) {{halt({}u16);}}\n",
+                index + 2
+            ));
+        }
+    }
+    source.push_str("halt(1);}");
+    for opt in [rcc::Opts::default(), rcc::Opts::disabled()] {
+        let options = CompilerOptions {
+            opt,
+            ..CompilerOptions::default()
+        };
+        // Compile without the standard library: none of these operators
+        // should need a call to the software division routines.
+        let program = compile(&source, options);
+        assert_eq!(execute_capped(program, 100_000).0, 1);
+    }
+}
+
+#[test]
 fn compound_assignments_run() {
     let source = r#"
             struct P { scale: u16 }

@@ -4002,11 +4002,9 @@ fn divmod_value(
     rhs_value: Option<(VReg, Ty)>,
     remainder: bool,
 ) -> Result<Val, syn::Error> {
-    // Neither ISA has a divide, so `/` and `%` lower to the
-    // rcc_std software routine (the `mul_16x16` precedent). A
-    // constant divisor on unsigned values is cheaper: a power of
-    // two becomes a shift or a mask, and any other constant that
-    // has a 16-bit round-up magic becomes one `MUL16` plus a shift.
+    // Without a hardware divide, `/` and `%` usually call the rcc_std
+    // software routine. Powers of two can use shifts for both signed and
+    // unsigned words; other unsigned constants can use a magic multiply.
 
     let (rhs, rt) = match rhs_value {
         Some((value, ty)) => (value, ty),
@@ -4037,6 +4035,41 @@ fn divmod_value(
             ),
         )
     })?;
+    if ty == Ty::I16 {
+        if let Some((value, _)) = immediate_operand(l, right) {
+            let divisor = value as i16;
+            let magnitude = divisor.unsigned_abs();
+            if magnitude.is_power_of_two() {
+                let shift = magnitude.trailing_zeros() as u8;
+                if remainder && shift == 0 {
+                    return Ok(Val::V(l.b.load_imm(0), ty));
+                }
+                // ASR rounds negative values down. Add magnitude - 1 only
+                // when the dividend is negative to truncate toward zero.
+                let quotient = if shift == 0 {
+                    lhs
+                } else {
+                    let bias = if shift == 1 {
+                        l.b.shift(ShiftOp::Lsr, lhs, 15)
+                    } else {
+                        let sign = l.b.shift(ShiftOp::Asr, lhs, 15);
+                        l.b.shift(ShiftOp::Lsr, sign, 16 - shift)
+                    };
+                    let biased = l.b.bin(BinOp::Add, lhs, bias);
+                    l.b.shift(ShiftOp::Asr, biased, shift)
+                };
+                let lowered = if remainder {
+                    let product = l.b.shift(ShiftOp::Lsl, quotient, shift);
+                    l.b.bin(BinOp::Sub, lhs, product)
+                } else if divisor < 0 {
+                    l.b.un(UnOp::Neg, quotient)
+                } else {
+                    quotient
+                };
+                return Ok(Val::V(lowered, ty));
+            }
+        }
+    }
     if ty == Ty::U16 {
         if let Some((value, _)) = immediate_operand(l, right) {
             if value != 0 && value.is_power_of_two() {
