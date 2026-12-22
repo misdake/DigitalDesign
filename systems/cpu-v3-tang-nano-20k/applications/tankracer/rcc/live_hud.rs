@@ -9,6 +9,8 @@ use boot_resources::*;
 use gpu_api::*;
 use gpu_board::board_ui_memory;
 
+const RANK_X: u16 = 1;
+const LAP_X: u16 = 32;
 const START_X: u16 = 22;
 const START_Y: u16 = 4;
 const START_WIDTH: u16 = 6;
@@ -74,11 +76,11 @@ impl Hud {
         let atlas = UiAtlas::from_desc(RACE_FONT);
         let mut grid = UiGrid::from_memory(board_ui_memory(second), &atlas);
         grid.clear();
-        tile_pair(&mut grid, 1, HUD_HEADING);       // lap flag
-        grid.write_glyph(4, 0, (HUD_HEADING + 7) as u8); // lap separator
-        grid.write_glyph(5, 0, (HUD_DIGITS + 3) as u8);
-        grid.write_glyph(6, 0, (HUD_HEADING + 6) as u8);
-        tile_pair(&mut grid, 33, HUD_HEADING + 2);  // position trophy
+        tile_pair(&mut grid, RANK_X, HUD_HEADING + 2); // position trophy
+        tile_pair(&mut grid, LAP_X, HUD_HEADING); // lap flag
+        grid.write_glyph(LAP_X + 3, 0, (HUD_HEADING + 7) as u8); // lap separator
+        grid.write_glyph(LAP_X + 4, 0, (HUD_DIGITS + 3) as u8);
+        grid.write_glyph(LAP_X + 5, 0, (HUD_HEADING + 6) as u8);
         clock_bezel(&mut grid, 39, 0);
         let mut tile = 0u16;
         while tile < 8 {
@@ -155,11 +157,11 @@ impl Hud {
         let laps = fix32::load_words(player.fields, offset + 6);
         let lap = if laps < fix32::zero() { 1 } else if laps.lo_bits() >= 2 { 3 } else { laps.lo_bits() + 1 };
         let rank = finish_driver::primary_rank(state, player, owner);
-        self.digit(0, 3, 0, lap);
+        self.digit(0, LAP_X + 2, 0, lap);
         if self.last[1u16] != rank {
             self.last[1u16] = rank;
-            self.grid.write_glyph(35, 0, (HUD_DIGITS + rank) as u8);
-            tile_pair(&mut self.grid, 36, ordinal(rank));
+            self.grid.write_glyph(RANK_X + 2, 0, (HUD_DIGITS + rank) as u8);
+            tile_pair(&mut self.grid, RANK_X + 3, ordinal(rank));
         }
         let clock = clock_digits(fix32::load_words(player.fields, offset + 22));
         self.digit(3, 41, 0, clock[0u16]);
