@@ -433,6 +433,8 @@ fn reachable_functions(
 }
 
 mod abi;
+mod cache_layout;
+pub use cache_layout::{FunctionOrder, Rotation};
 mod cseg;
 mod linker;
 mod loop_layout;

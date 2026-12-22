@@ -480,6 +480,20 @@ pub(super) fn link(
         }
         body_ranges.push((bank, start..start + ordinary_bodies));
     }
+    let layout_enabled = !options.opt.is_disabled()
+        && !options.gpu_debug
+        && !matches!(options.function_order, super::FunctionOrder::Default)
+        && options.code_padding.is_empty()
+        && options.function_padding.is_empty();
+    // Relaxation can delete a tail jump. Never split that fallthrough,
+    // regardless of what the preceding instruction word decodes to.
+    let original_lengths = layout_enabled.then(|| {
+        banks
+            .values()
+            .flatten()
+            .map(|f| (f.name, f.lines.len()))
+            .collect()
+    });
     let code_base = usize::from(options.code_base);
     // A smaller relative layout can still widen another bank's absolute stub
     // loads. Compare the fully relaxed banks before accepting the new order.
@@ -489,8 +503,8 @@ pub(super) fn link(
         (original, addresses)
     });
     if !options.opt.is_disabled() {
-        for (bank, range) in body_ranges {
-            place_near_calls(banks.get_mut(&bank).unwrap(), range, code_base);
+        for (bank, range) in &body_ranges {
+            place_near_calls(banks.get_mut(bank).unwrap(), range.clone(), code_base);
         }
     }
     let mut addresses = relax_banks(&mut banks, code_base);
@@ -513,6 +527,30 @@ pub(super) fn link(
         reset_bank_relaxation(&mut banks);
         addresses = relax_banks(&mut banks, code_base);
     }
+    let mut order = Vec::new();
+    if let Some(lengths) = original_lengths {
+        let mut candidate = banks.clone();
+        if let Some(steps) = super::cache_layout::reorder(
+            &mut candidate,
+            &body_ranges,
+            &lengths,
+            code_base,
+            &options.function_order,
+        ) {
+            reset_bank_relaxation(&mut candidate);
+            let relocated = relax_banks(&mut candidate, code_base);
+            let words =
+                |fs: &[LoweredFunction]| fs.iter().map(LoweredFunction::size_words).sum::<usize>();
+            if candidate
+                .iter()
+                .all(|(id, fs)| words(fs) <= words(&banks[id]))
+            {
+                order = steps;
+                banks = candidate;
+                addresses = relocated;
+            }
+        }
+    }
     if let Some(padded) = apply_code_padding(&mut banks, &addresses, options, &debug) {
         addresses = padded;
     }
@@ -534,6 +572,123 @@ pub(super) fn link(
         }
     }
     let mut root = root.expect("default CSEG contains entry");
+    root.function_order = order;
     root.code_segments = segments;
     Ok(root)
+}
+
+#[cfg(test)]
+mod cache_layout_tests {
+    use super::*;
+    use crate::rcc_backend::FunctionOrder;
+
+    fn body(name: FuncName, words: usize) -> LoweredFunction {
+        let mut f = synthetic(name, vec![word(cpu::halt()); words]);
+        f.cseg = Some(7);
+        f
+    }
+
+    fn image(function_order: FunctionOrder) -> CpuV3Program {
+        let mut opts = CompilerOptions::for_separate_code_and_data_segments(0);
+        opts.function_order = function_order;
+        // Hot starts at 16, 1040 and 2064 alias in the same two-way set.
+        let mut functions = vec![
+            body("entry", 16),
+            body("a", 16),
+            body("cold", 1008),
+            body("b", 1024),
+            body("c", 16),
+            body("guard", 1),
+        ];
+        for (i, f) in functions.iter_mut().enumerate() {
+            f.lines[0] = word(cpu::immediate_unsigned(
+                ImmediateOp::LoadUnsigned,
+                1,
+                i as u8,
+            ));
+        }
+        link(
+            functions,
+            &opts,
+            FrontendDebug {
+                default_cseg: Some(7),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn train_and_replay_whole_functions_without_padding() {
+        let pcs = [16, 1040, 2064]
+            .repeat(8)
+            .into_iter()
+            .map(|pc| (7 << 16) | pc)
+            .collect();
+        let baseline = image(FunctionOrder::Default);
+        let trained = image(FunctionOrder::Train(pcs));
+        assert!(!trained.function_order.is_empty());
+        assert_ne!(baseline.words, trained.words);
+        assert_eq!(baseline.words.len(), trained.words.len());
+        assert_eq!(baseline.words[..16], trained.words[..16]);
+        let mut steps = trained.function_order;
+        let replay = image(FunctionOrder::Replay(steps.clone()));
+        assert_eq!(replay.words, trained.words);
+        steps.push([7, 17, 18, 19]);
+        let stale = image(FunctionOrder::Replay(steps));
+        assert!(stale.function_order.is_empty());
+        assert_eq!(stale.words, baseline.words);
+    }
+
+    #[test]
+    fn replay_long_layout_or_reject_the_entire_manifest() {
+        // Alternate two unequal runs. Each inverse uses the updated cut.
+        let mut steps = [[7, 16, 32, 1040], [7, 16, 1024, 1040]].repeat(20);
+        let baseline = image(FunctionOrder::Default);
+        let replay = image(FunctionOrder::Replay(steps.clone()));
+        assert_eq!(replay.function_order, steps);
+        assert_eq!(replay.words, baseline.words);
+        steps.push([7, 16, 32, 1040]);
+        let oversized = image(FunctionOrder::Replay(steps));
+        assert!(oversized.function_order.is_empty());
+        assert_eq!(oversized.words, baseline.words);
+    }
+
+    #[test]
+    fn reject_cuts_through_short_calls_and_elided_tail_jumps() {
+        for tail in [true, false] {
+            let mut functions = vec![
+                body("entry", 16),
+                body("a", 16),
+                body("b", 16),
+                body("c", 16),
+                body("last", 1),
+            ];
+            if tail {
+                functions[1].lines.push(Line::TailCall {
+                    function: "b",
+                    short: false,
+                    line: None,
+                });
+            } else {
+                functions[1].lines[0] = Line::Call {
+                    function: "b",
+                    short: false,
+                    line: None,
+                };
+            }
+            let mut opts = CompilerOptions::for_separate_code_and_data_segments(0);
+            opts.function_order = FunctionOrder::Replay(vec![[7, 16, 32, 48]]);
+            let output = link(
+                functions,
+                &opts,
+                FrontendDebug {
+                    default_cseg: Some(7),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(output.function_order.is_empty());
+        }
+    }
 }

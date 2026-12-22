@@ -9,6 +9,8 @@ pub struct CpuV3Program {
     pub gpu_debug: bool,
     /// Explicit entry CSEG; None retains the caller-selected legacy placement.
     pub cseg: Option<Word>,
+    /// Successful cache layout steps in execution order.
+    pub function_order: Vec<super::Rotation>,
     pub code_segments: Vec<CpuV3CodeSegment>,
     pub code_base: Word,
     pub words: Vec<Word>,

@@ -575,6 +575,7 @@ pub(super) fn link_segment(
     debug_lines.sort();
     Ok(CpuV3Program {
         cseg: None,
+        function_order: vec![],
         code_segments: vec![],
         gpu_debug: frontend_debug.gpu_debug,
         code_base: options.code_base,

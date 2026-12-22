@@ -1178,6 +1178,7 @@ mod tests {
     fn session(words: Vec<Word>) -> V3DebugSession {
         V3DebugSession::from_program(CpuV3Program {
             cseg: None,
+            function_order: vec![],
             code_segments: vec![],
             gpu_debug: false,
             code_base: 0,
@@ -1251,6 +1252,7 @@ mod tests {
         // a hand-built .dbg: one struct static `p` at data address 0x0040
         let program = CpuV3Program {
             cseg: None,
+            function_order: vec![],
             code_segments: vec![],
             gpu_debug: false,
             code_base: 0,

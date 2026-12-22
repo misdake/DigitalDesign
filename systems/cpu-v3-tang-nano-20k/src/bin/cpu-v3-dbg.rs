@@ -358,6 +358,7 @@ mod tests {
     fn session() -> V3DebugSession {
         V3DebugSession::from_program(CpuV3Program {
             cseg: None,
+            function_order: vec![],
             code_segments: vec![],
             gpu_debug: false,
             code_base: 0,

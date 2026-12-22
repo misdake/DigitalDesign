@@ -1,5 +1,5 @@
 #![allow(dead_code, unused_imports)]
-use cpu_v3::rcc_backend::{CodePadding, CodeReplica, CompilerOptions, FunctionPadding};
+use cpu_v3::rcc_backend::{CodeReplica, CompilerOptions, FunctionOrder};
 use cpu_v3_boot_format as boot;
 use rcc_modules::layout as gpu_layout;
 use std::path::PathBuf;
@@ -53,109 +53,65 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
         Ok(value) if value == "1" => true,
         _ => panic!("RCC_GPU_DEBUG must be 0 or 1"),
     };
-    if tankracer && !options.gpu_debug {
-        if std::env::var("CPU_V3_BOOT_EXAMPLE").as_deref() == Ok("tankracer_combined") {
-            // Offsets in 16-word lines, one per CSEG. A different tick rate
-            // changes the generated code and therefore the conflicting sets.
-            // Apply only after local copies and call relaxation.
-            let lines = if std::env::var("TANKRACER_PRESET").as_deref() == Ok("30fps") {
-                [16, 43, 24, 44, 6, 8, 28]
-            } else {
-                [20, 51, 62, 3, 11, 18, 44]
-            };
-            options.function_padding = [
-                (1, "gpu_scene_math.rs", "gpu_scene_light_encode"),
-                (2, "finish_drive.rs", "finish_drive::n"),
-                (3, "vehicle_boot.rs", "vehicle_boot::g"),
-                (
-                    4,
-                    "scene_vehicle_transfer.rs",
-                    "scene_vehicle_transfer::dispatch",
-                ),
-                (5, "terrain.rs", "slope_quotient"),
-                (
-                    6,
-                    "frame_output/live_renderer/dynamic.rs",
-                    "depth_writer_tie",
-                ),
-                (7, "deformation.rs", "deformation::p"),
-            ]
-            .into_iter()
-            .zip(lines)
-            .map(|((segment, source, function), lines)| FunctionPadding {
-                segment,
-                source,
-                function,
-                words: lines * 16,
-            })
-            .collect();
-            options.code_replicas = [
-                ("integer.rs", "sar", &[6][..]),
-                ("integer.rs", "integer::mul", &[2]),
-                ("integer.rs", "from_i16", &[2]),
-                ("integer.rs", "trunc_shift", &[5, 6]),
-                ("mem.rs", "mem_copy", &[1, 3, 4, 6]),
-                ("gpu_layout.rs", "gpu_asset_bank_end", &[1, 6]),
-                ("gpu_arena.rs", "gpu_arena_handle", &[6]),
-                ("scene_creation.rs", "component_kind", &[6]),
-                ("finish_driver.rs", "opponent", &[5]),
-                ("attitude.rs", "attitude::get", &[2, 3, 4, 6]),
-                ("attitude.rs", "attitude::put", &[2, 6]),
-                ("effect_pool.rs", "effect_pool::restore", &[2, 3]),
-                ("level_io.rs", "level_io::at", &[4]),
-                ("sampling.rs", "raw", &[5]),
-                ("gpu_window.rs", "gpu_window_low_valid", &[6]),
-                ("attitude.rs", "attitude::put", &[4]),
-                ("collision.rs", "collision::transform", &[2]),
-                ("effect_pool.rs", "effect_pool::released", &[5]),
-                ("entities.rs", "binding_for_tick", &[2]),
-                ("frame_output/live_fx/pickup_mesh.rs", "depth", &[1]),
-                (
-                    "frame_output/live_renderer/static_resources.rs",
-                    "live_blast_quad_base",
-                    &[6],
-                ),
-                ("integer.rs", "distance_xyz", &[2, 5]),
-                ("integer.rs", "from_i16", &[4, 6]),
-                ("integer.rs", "integer::mul", &[3, 4]),
-                ("integer.rs", "rate_step", &[2, 3]),
-                ("integer.rs", "sar", &[1, 2, 4, 5]),
-                ("integer.rs", "shl", &[5]),
-                ("integer.rs", "trunc_shift", &[4]),
-                ("level_io.rs", "level_io::copy", &[4, 5]),
-                ("random.rs", "random::next", &[5]),
-                ("rcc_std/heap.rs", "heap_allocated_size", &[1]),
-                ("rcc_std/heap.rs", "swap_heap", &[6]),
-                ("rcc_std/mem.rs", "mem_copy", &[2, 5]),
-                ("scene_creation.rs", "page", &[6]),
-                ("spatial.rs", "spatial::select", &[3, 4]),
-            ]
-            .into_iter()
-            .map(|(source, function, caller_segments)| CodeReplica {
-                source,
-                function,
-                caller_segments,
-            })
-            .collect();
-        } else {
-            // The two release-bank boundaries were measured with live opponents
-            // and the segmented GPU workload. Layout drift drops both offsets.
-            options.code_padding = vec![
-                CodePadding {
-                    segment: 5,
-                    before: 0x3449,
-                    source: "ground.rs",
-                    words: 288,
-                },
-                CodePadding {
-                    segment: 7,
-                    before: 0x6617,
-                    source: "frame_output/live_renderer/static_resources.rs",
-                    words: 426,
-                },
-            ];
-        }
+    let combined = tankracer && options.pack_storage && !options.gpu_debug;
+    if combined {
+        options.code_replicas = [
+            ("integer.rs", "sar", &[6][..]),
+            ("integer.rs", "integer::mul", &[2]),
+            ("integer.rs", "from_i16", &[2]),
+            ("integer.rs", "trunc_shift", &[5, 6]),
+            ("mem.rs", "mem_copy", &[1, 3, 4, 6]),
+            ("gpu_layout.rs", "gpu_asset_bank_end", &[1, 6]),
+            ("gpu_arena.rs", "gpu_arena_handle", &[6]),
+            ("scene_creation.rs", "component_kind", &[6]),
+            ("finish_driver.rs", "opponent", &[5]),
+            ("attitude.rs", "attitude::get", &[2, 3, 4, 6]),
+            ("attitude.rs", "attitude::put", &[2, 6]),
+            ("effect_pool.rs", "effect_pool::restore", &[2, 3]),
+            ("level_io.rs", "level_io::at", &[4]),
+            ("sampling.rs", "raw", &[5]),
+            ("gpu_window.rs", "gpu_window_low_valid", &[6]),
+            ("attitude.rs", "attitude::put", &[4]),
+            ("collision.rs", "collision::transform", &[2]),
+            ("effect_pool.rs", "effect_pool::released", &[5]),
+            ("entities.rs", "binding_for_tick", &[2]),
+            ("frame_output/live_fx/pickup_mesh.rs", "depth", &[1]),
+            (
+                "frame_output/live_renderer/static_resources.rs",
+                "live_blast_quad_base",
+                &[6],
+            ),
+            ("integer.rs", "distance_xyz", &[2, 5]),
+            ("integer.rs", "from_i16", &[4, 6]),
+            ("integer.rs", "integer::mul", &[3, 4]),
+            ("integer.rs", "rate_step", &[2, 3]),
+            ("integer.rs", "sar", &[1, 2, 4, 5]),
+            ("integer.rs", "shl", &[5]),
+            ("integer.rs", "trunc_shift", &[4]),
+            ("level_io.rs", "level_io::copy", &[4, 5]),
+            ("random.rs", "random::next", &[5]),
+            ("rcc_std/heap.rs", "heap_allocated_size", &[1]),
+            ("rcc_std/heap.rs", "swap_heap", &[6]),
+            ("rcc_std/mem.rs", "mem_copy", &[2, 5]),
+            ("scene_creation.rs", "page", &[6]),
+            ("spatial.rs", "spatial::select", &[3, 4]),
+        ]
+        .into_iter()
+        .map(|(source, function, caller_segments)| CodeReplica {
+            source,
+            function,
+            caller_segments,
+        })
+        .collect();
     }
+    let default_order = combined.then(|| {
+        let profile = match std::env::var("TANKRACER_PRESET").as_deref() {
+            Ok("30fps") => "layout-30fps.json",
+            _ => "layout-20fps.json",
+        };
+        root.join("applications/tankracer").join(profile)
+    });
+    options.function_order = function_order(default_order);
     let compiled = application.compile(&root, &output, &options, &resources)?;
     let buffers: Vec<_> = compiled
         .buffers
@@ -173,15 +129,20 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
     .unwrap();
     let options = compiled.options;
     let program = compiled.program;
-    if !options.function_padding.is_empty() {
-        let applied = std::iter::once(&program.debug)
-            .chain(program.code_segments.iter().map(|bank| &bank.debug))
-            .flat_map(|debug| &debug.functions)
-            .filter(|f| f.name.starts_with("<cseg-") && f.name.contains("-padding-"))
-            .count();
-        if applied != options.function_padding.len() {
-            println!("cargo:warning=Tank Racer I-cache layout inactive. Check the function anchors and bank capacity.");
+    match &options.function_order {
+        FunctionOrder::Train(_) => {
+            std::fs::write(
+                output.join("application.order.json"),
+                serde_json::to_vec(&program.function_order).unwrap(),
+            )
+            .unwrap();
         }
+        FunctionOrder::Replay(rows) if rows != &program.function_order => {
+            println!(
+                "cargo:warning=RCC function order no longer fits this image. Using normal layout."
+            );
+        }
+        _ => {}
     }
     let static_words = compiled.static_words;
     resources.extend(compiled.assets);
@@ -233,6 +194,9 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
     .into_iter()
     .map(str::to_owned)
     .collect();
+    if matches!(options.function_order, FunctionOrder::Train(_)) {
+        assets.push("application.order.json".into());
+    }
     // One complete existing-input recipe includes both declared and source assets.
     let mut repack = String::from("format 2\napplication app.rs\n");
     std::fs::create_dir_all(output.join("application.resources")).unwrap();
@@ -295,4 +259,40 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
     bindings.push_str("];\n");
     std::fs::write(output.join("boot_asset_bindings.rs"), bindings).unwrap();
     Ok(())
+}
+
+/// Only training needs an execution trace. Ordinary builds replay the small
+/// sequence of whole-function swaps produced by the linker.
+fn function_order(default: Option<PathBuf>) -> FunctionOrder {
+    println!("cargo:rerun-if-env-changed=RCC_LAYOUT_TRACE");
+    println!("cargo:rerun-if-env-changed=RCC_FUNCTION_ORDER");
+    if let Some(path) = std::env::var_os("RCC_LAYOUT_TRACE") {
+        assert!(
+            std::env::var_os("RCC_FUNCTION_ORDER").is_none(),
+            "set either RCC_LAYOUT_TRACE or RCC_FUNCTION_ORDER"
+        );
+        println!("cargo:rerun-if-changed={}", PathBuf::from(&path).display());
+        let bytes = std::fs::read(path).expect("read RCC_LAYOUT_TRACE");
+        assert!(
+            !bytes.is_empty() && bytes.len() % 4 == 0,
+            "expected a stream of u32 PCs"
+        );
+        return FunctionOrder::Train(
+            bytes
+                .chunks_exact(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect(),
+        );
+    }
+    let path = match std::env::var_os("RCC_FUNCTION_ORDER") {
+        Some(value) if value == "off" => return FunctionOrder::Default,
+        Some(value) => PathBuf::from(value),
+        None => match default {
+            Some(path) => path,
+            None => return FunctionOrder::Default,
+        },
+    };
+    println!("cargo:rerun-if-changed={}", path.display());
+    let bytes = std::fs::read(path).expect("read RCC function order");
+    FunctionOrder::Replay(serde_json::from_slice(&bytes).expect("parse RCC function order"))
 }

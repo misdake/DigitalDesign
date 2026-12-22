@@ -107,18 +107,38 @@ python -X utf8 -B systems/cpu-v3-tang-nano-20k/tools/application_artifact.py che
 This verifies the receipt and its recorded files, including failed runs; it is
 not a signature or a claim that unrecorded files were produced by the simulator.
 
-The combined Tank Racer release build places instruction-cache padding at
-named functions in the seven code segments. The linker resolves each name
-in its source file and bank. If the profile becomes invalid, the build logs
-a warning and uses the ordinary layout. Other Tank Racer builds use two
-fixed boundaries. GPU debug builds omit the padding.
+## Profile-guided instruction layout
 
-Check the emitted assembly in the application snapshot with
-`rg '^<cseg-[0-9]+-padding-' -g 'application*.asm'`. The combined profile
-emits one marker per bank. After code changes, compare the same recorded
-inputs with and without the profile. For shared-memory timing, start the
-cycle model one update early so the GPU executes the preceding command
-buffer. Report CPU work separately from the wait for Display.
+Tank Racer uses a separate generated function order for each combined
+release preset, [20 FPS](../applications/tankracer/layout-20fps.json) and
+[30 FPS](../applications/tankracer/layout-30fps.json). The two race clocks
+compile to different function boundaries. Never reuse rotations between
+presets. Neither layout adds padding. GPU debug builds skip this pass.
+
+To train another explicit CSEG application, use the same sources, preset
+and assets throughout. Set each environment variable only for its step.
+
+1. Build a baseline with `RCC_FUNCTION_ORDER=off`.
+2. In instruction mode add `--trace-submit N` to `cpu-v3-display-sim`.
+   The simulator writes `layout.pc` in its output directory. It records
+   the instruction after START N−1 through START N, inclusive. N is
+   one-based and counts all GPU submissions, including program uploads.
+   Select N from the matching replay events. In the profiled 20 FPS
+   recording the initial upload makes input 960 correspond to START 961.
+   For a multi-frame profile, concatenate the binary traces in a fixed order
+   and reserve other frames for validation. The 20 FPS profile uses inputs
+   500, 831, 960 and 964. The 30 FPS profile uses inputs 609, 1675, 2292,
+   2400 and 2793 from its own race recording.
+3. Build with `RCC_LAYOUT_TRACE` pointing to the resulting file. The
+   snapshot contains `application.order.json`. The execution trace stays
+   outside the snapshot. Use absolute environment values if the build
+   changes its working directory.
+4. Build with `RCC_FUNCTION_ORDER` pointing to that JSON to replay the
+   order without training. A failed boundary or size check drops the
+   entire order and emits a warning. Reprofile after changing code.
+5. Compare CPU cycles on both the training interval and a different
+   recorded interval. Warm up the preceding update, exclude active
+   Display waits and compare rendered output. Check per-bank sizes too.
 
 ## Build diagnostics
 

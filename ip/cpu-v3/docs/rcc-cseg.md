@@ -120,9 +120,26 @@ caller's bank capacity. Use `#[inline(never)]` for functions whose behavior
 requires execution in their declared bank, including placement-sensitive code.
 There is no automatic partitioning or migration when a bank is full.
 
-Application builders can tune the instruction-cache layout of an explicit
-multi-bank image. Each padding entry specifies a bank, source file, word
-count and one of two ways to identify a function boundary.
+### Instruction-cache layout
+
+For explicit CSEGs, `CompilerOptions::function_order` accepts a captured
+instruction stream via `FunctionOrder::Train`. Each little-endian u32 is
+`(CSEG << 16) | PC` at instruction start in the ordinary unpadded build.
+The linker scores swaps of adjacent function groups against a two-way
+FIFO instruction cache. It approximates sequential fetch with a three-word
+lookahead. The score ranks candidates. Use the cycle emulator for timing.
+
+`CpuV3Program::function_order` returns the accepted swaps for
+`FunctionOrder::Replay`. Each [bank, first, middle, end] row exchanges
+[first, middle) and [middle, end) in word addresses **at that step**.
+The first and last ordinary bodies, headers, stubs and replicas stay in
+place. A cut cannot split a short call from its target or break a
+fallthrough. The linker relaxes all banks again and rejects the whole
+plan if any cut fails or any bank grows. No data or padding is inserted.
+
+Legacy explicit padding disables reordering. Each padding entry specifies
+a bank, source file, word count and one of two ways to identify a function
+boundary.
 
 - `CompilerOptions::function_padding` uses the function name printed in the
   assembly listing. The name must be unique within that file and bank.

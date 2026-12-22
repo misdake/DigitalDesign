@@ -381,6 +381,7 @@ struct Options {
     package: Option<PathBuf>,
     artifact: Option<PathBuf>,
     freeze_submit: Option<usize>,
+    trace_submit: Option<usize>,
     stop_after_present: Option<usize>,
     output: PathBuf,
     frames: usize,
@@ -408,6 +409,7 @@ fn options() -> Result<Options, String> {
         package: None,
         artifact: None,
         freeze_submit: None,
+        trace_submit: None,
         stop_after_present: None,
         output: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/display-sim"),
         frames: 120,
@@ -460,6 +462,14 @@ fn options() -> Result<Options, String> {
                 options.package = Some(args.next().ok_or("--package requires a path")?.into())
             }
             "--out-dir" => options.output = args.next().ok_or("--out-dir requires a path")?.into(),
+            "--trace-submit" => {
+                options.trace_submit = Some(
+                    args.next()
+                        .ok_or("--trace-submit requires a one-based index")?
+                        .parse()
+                        .map_err(|_| "invalid --trace-submit")?,
+                );
+            }
             "--freeze-submit" => {
                 options.freeze_submit = Some(
                     args.next()
@@ -559,6 +569,9 @@ fn options() -> Result<Options, String> {
     if options.stop_after_present.is_some() && options.freeze_submit.is_some() {
         return Err("choose --stop-after-present or --freeze-submit".into());
     }
+    if options.trace_submit == Some(0) || (options.trace_submit.is_some() && options.native) {
+        return Err("--trace-submit requires instruction mode and a one-based index".into());
+    }
     if options.freeze_submit == Some(0) {
         return Err("--freeze-submit is one-based".into());
     }
@@ -612,6 +625,7 @@ fn run() -> Result<(), String> {
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
         println!("cpu-v3-display-sim --package EXISTING-CB06 [--cpu-mode instruction|native]\n  [--gpu-mode serial|parallel] [--raster-threads N]\n  [--frames N] [--max-cpu-steps N | --max-cpu-cycles N] [--out-dir DIR] [--ppm]\n  [--window] [--keyboard] [--xinput-slot 0..3] [--paced [--wall-seconds N]]\n  [--tankracer]  Tank Racer controller bindings and vblank title");
+        println!("  [--trace-submit N]  write layout.pc for the instruction interval ending at GPU START N");
         println!("  [--record-tankracer | --replay-tankracer INPUT.pad] --artifact SNAPSHOT");
         return Ok(());
     }
@@ -740,6 +754,8 @@ fn run() -> Result<(), String> {
     let mut deterministic = HostIo::default();
     let chunk = budget.div_ceil(options.frames);
     let mut pixels = Vec::new();
+    let trace_after = options.trace_submit.map(|n| n - 1);
+    let mut pcs = Vec::new();
     let mut executed = 0_usize;
     let mut halted = false;
     let mut cpu_fault = None;
@@ -815,6 +831,13 @@ fn run() -> Result<(), String> {
                 if !recording.before_step(sim, started, executed, pause.seen)? {
                     paced_stop = Some("replay-end");
                     break 'samples;
+                }
+            }
+            if trace_after == Some(pause.seen) {
+                if let CpuBackend::Instruction(sim) = &system {
+                    let cpu = sim.cpu();
+                    let pc = (u32::from(cpu.code_segment()) << 16) | u32::from(cpu.pc());
+                    pcs.extend_from_slice(&pc.to_le_bytes());
                 }
             }
             let stopped = match system.step(&mut pause) {
@@ -1170,6 +1193,16 @@ fn run() -> Result<(), String> {
     }
     if let Some(error) = cpu_fault.or_else(|| system.gpu_error()) {
         return Err(error);
+    }
+    if let Some(target) = options.trace_submit {
+        if pause.seen < target {
+            return Err(format!(
+                "trace requested START {target}, observed {}",
+                pause.seen
+            ));
+        }
+        std::fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
+        std::fs::write(options.output.join("layout.pc"), pcs).map_err(|e| e.to_string())?;
     }
     if let Some(error) = present_error {
         let detail = diagnostic
