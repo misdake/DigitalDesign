@@ -17,6 +17,7 @@ application_catalog! {
     bench_gpu => "../../examples/bench_gpu/application.rs",
     demo_showcase => "../../examples/demo_showcase/application.rs",
     demo_soldier => "../../examples/demo_soldier/application.rs",
+    demo_valley => "../../examples/demo_valley/application.rs",
     demo_exhibit => "../../examples/demo_exhibit/application.rs",
     sample_hello_gpu => "../../examples/sample_hello_gpu/application.rs",
     demo_box_rabbit => "../../examples/demo_box_rabbit/application.rs",

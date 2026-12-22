@@ -103,6 +103,7 @@ refill instead.
 
 ## Where to look
 
+- [Valley](../examples/demo_valley/README.md) shows music and one-shot scheduling.
 - [Display RTL](../src/hardware/display/display_hdmi.v) owns request selection,
   crossings, gain accumulation, channel status, BCH and HDMI symbol output.
 - [Table packing](../src/hardware/display/precode_table.rs) builds both RAM images.
