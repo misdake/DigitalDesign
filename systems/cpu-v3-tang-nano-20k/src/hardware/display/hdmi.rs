@@ -198,4 +198,32 @@ mod tests {
     fn framebuffer_faults_run_in_iverilog() {
         digital_design_hardware::verify_verilog_with_iverilog::<FramebufferHdmiFault>().unwrap();
     }
+    #[derive(Hardware)]
+    #[hardware(namespace = "tests/display_pcm")]
+    struct FramebufferHdmiPcm;
+    impl Module for FramebufferHdmiPcm {
+        type Input = FramebufferHdmiInput;
+        type Output = FramebufferHdmiOutput;
+        type EmuState = ();
+        const USES_MAIN_CLOCK: bool = true;
+        const EMU_AVAILABLE: bool = false;
+        fn execute_emu(_: &mut (), _: &mut CircuitWires, _: &Self::Input, _: &Self::Output) {
+            panic!("Verilog-only test");
+        }
+        fn verilog_source() -> Option<String> {
+            verilog_source_for(&crate::display::VGA_800X480_2X)
+                .map(|s| s.replace("FramebufferHdmi", "FramebufferHdmiPcm"))
+        }
+        fn verilog_testbench() -> Option<String> {
+            Some(include_str!("display_pcm_tb.v").to_string())
+        }
+        fn verilog_dependencies() -> Vec<VerilogDependency> {
+            FramebufferHdmi::verilog_dependencies()
+        }
+    }
+    #[test]
+    #[ignore = "external four-voice PCM address and queue checks"]
+    fn pcm_pages_run_in_iverilog() {
+        digital_design_hardware::verify_verilog_with_iverilog::<FramebufferHdmiPcm>().unwrap();
+    }
 }

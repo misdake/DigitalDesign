@@ -1,5 +1,6 @@
 //! Edge-driven production Display components. These components own no system clock or MC.
 
+mod audio;
 mod control;
 mod fill;
 mod timing;

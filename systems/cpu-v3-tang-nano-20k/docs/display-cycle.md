@@ -4,7 +4,9 @@ The `hardware::display_cycle` module provides edge-driven Rust mirrors of the pr
 `DisplayLineBuffer`, logic-domain fill/Device3, pixel timing control and the source/color
 read calendar/pixel register stage and three digital TMDS encoders. It owns no root clock,
 backing memory, MC, or device callbacks.
-The existing functional Display and Verilog-only hardware wrapper retain their behavior.
+DisplayControl also schedules [HDMI PCM](audio.md). During horizontal blanking it
+uses the same read ports for audio and packet templates. The standalone pixel
+and TMDS components model the video path before this override.
 
 ## Line RAM
 
@@ -16,7 +18,7 @@ passive `peek()` calls have no side effects.
 
 There are two 512-word banks. Q starts at zero. Only cells 416..511 are initialized from the
 same authoritative precode packing functions and linear-color table used by the RTL exporter.
-Data cells 0..399 and unused cells 400..415 start unknown in this behavioral model. The numeric
+Video cells 0..399 and PCM cells 400..415 start unknown in this behavioral model. The numeric
 placeholder in an unknown `RamWord` is not a defined read value. There is no RAM reset port;
 a Display reset does not clear storage or regenerate the tables.
 
@@ -213,8 +215,8 @@ The first source issue is four pixel rises before the active window. At its comp
 red/green registers and old blue Q form one completed pair; its first pixel bypasses the
 holding register. Phases 0/1 select the first pixel and 2/3 the second. Final source issue
 is at `active_end-8`, final completion at `active_end-4`; raw/R/G captures are guarded
-at and after the latter. Default reads can subsequently reach unused cell 400 and produce
-unknown lookup indices. Such unused reads do not invalidate the completed output pair.
+at and after the latter. Default reads can subsequently reach PCM cell 400 and produce
+unknown lookup indices if audio has not been fetched. Such unused reads do not invalidate the completed output pair.
 
 Power-up initializes calendar data registers to zero. Pixel reset and H=0 clear only phase
 and fetch cursor: bank/raw/R/G/completed-pair retain their values and provenance. Unknownness

@@ -62,13 +62,10 @@ impl Default for LineBuffer {
             }; 2],
         };
         for address in 416..512 {
-            let index = address - 416;
-            let value = if address < 448 {
-                precode::tmds_precode(((index << 3) | (index >> 2)) as u8)
-            } else {
-                precode::table_word(address - 448, &crate::display::LINEAR6_TO_SRGB8)
-            };
-            for bank in 0..2 {
+            for (bank, value) in precode::bank_words(address, &crate::display::LINEAR6_TO_SRGB8)
+                .into_iter()
+                .enumerate()
+            {
                 ram.words[bank][address] = value;
                 ram.known[bank][address] = true;
             }

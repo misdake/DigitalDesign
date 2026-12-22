@@ -34,6 +34,7 @@ pub struct ControlOutput {
 #[derive(Clone, Debug, Default)]
 pub struct DisplayControl {
     fill: Fill,
+    pcm: super::audio::AudioPixel,
     timing: Timing,
     ram: LineBuffer,
     read: PixelRead,
@@ -76,10 +77,18 @@ impl DisplayControl {
     }
     /// Passive current read ports. These never advance the RAM or pixel calendar.
     pub fn read_ports(&self) -> PixelReadOutput {
-        self.read.outputs(
-            &PixelReadInput::from(self.timing.outputs()),
-            self.ram.outputs(),
-        )
+        let timing = self.timing.outputs();
+        let mut ports = self
+            .read
+            .outputs(&PixelReadInput::from(timing), self.ram.outputs());
+        if ports.phase == 0 {
+            if let Some(address) = self.pcm.address(timing.h_count) {
+                ports.read_address = [address; 2];
+                ports.read_address_known = [true; 2];
+                ports.read_address_tainted = [false; 2];
+            }
+        }
+        ports
     }
     pub fn line_read_q(&self) -> [RamWord; 2] {
         self.ram.outputs()
@@ -97,7 +106,9 @@ impl DisplayControl {
         let old_q = self.ram.outputs();
         let old_video = self.pipe.outputs();
         let read_input = PixelReadInput::from(old_pixel);
-        let read_ports = self.read.outputs(&read_input, old_q);
+        let read_ports = self.read_ports();
+        let dma = self.fill.pcm;
+        let pixel = self.pcm;
         let timing_input = TimingInput {
             reset: input.reset,
             video_locked: input.video_locked,
@@ -110,10 +121,15 @@ impl DisplayControl {
         };
         if edges.logic_rise {
             self.fill.clock(&fill_input);
+            if !input.reset {
+                self.fill.pcm.sample_feedback(pixel);
+            }
         }
         if edges.pixel_rise {
             self.tmds
                 .clock(&TmdsInput::from_video(old_pixel.pixel_reset, old_video));
+            self.pcm
+                .clock(dma, old_pixel, old_video, old_q, &mut self.tmds);
             self.pipe.clock(&old_pixel, read_ports.selected);
             self.read.clock(&read_input, old_q);
             self.timing.clock(&timing_input);

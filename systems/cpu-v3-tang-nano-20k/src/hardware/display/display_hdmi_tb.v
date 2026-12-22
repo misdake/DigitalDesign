@@ -279,9 +279,11 @@ DisplayTmdsReference ref_g(.clk(pixel_clock),.reset(dut.pixel_reset),.de(dut.vis
  .control(2'b00),.data(dut.rgb_pipe[15:8]),.symbol(reference_green));
 DisplayTmdsReference ref_r(.clk(pixel_clock),.reset(dut.pixel_reset),.de(dut.visible_pipe3),
  .control(2'b00),.data(dut.rgb_pipe[23:16]),.symbol(reference_red));
+reg island;
 always @(posedge pixel_clock) begin
+ island = dut.special || dut.di_pre || dut.vi_pre;
  #1;
- if({dut.blue_symbol,dut.green_symbol,dut.red_symbol} !==
+ if(!island && {dut.blue_symbol,dut.green_symbol,dut.red_symbol} !==
     {reference_blue,reference_green,reference_red}) $fatal(1,"TMDS symbol/disparity mismatch");
 end
 endmodule

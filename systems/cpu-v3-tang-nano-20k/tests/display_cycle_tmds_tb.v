@@ -1,23 +1,26 @@
 `timescale 1ns/1ps
 module tb;
-localparam PRECODE_BITS=9;
+localparam PRECODE_BITS=13;
+// This per-lane miter drives ordinary video and control periods.
+wire special=0,di_pre=0,vi_pre=0;
+wire [9:0] db=0,dg=0,dr=0;
 reg pixel_clock=0,pixel_reset=0;
 reg active=0,hs=0,vs=0;
 reg [7:0] r=0,g=0,b=0;
-reg [8:0] next_r=256,next_g=256,next_b=256;
+reg [12:0] next_r=256,next_g=256,next_b=256;
 reg visible_pipe3=0,hsync_pipe3=0,vsync_pipe3=0;
-reg [26:0] precode_pipe={3{9'h100}};
+reg [38:0] precode_pipe={3{13'h100}};
 // Trigger the reference combinational block after elaboration, before any clock.
 reg [23:0] rgb_ref;
 initial begin #0;rgb_ref=0;end
-wire [8:0] red=precode_pipe[26:18],green=precode_pipe[17:9],blue=precode_pipe[8:0];
+wire [12:0] red=precode_pipe[38:26],green=precode_pipe[25:13],blue=precode_pipe[12:0];
 wire [9:0] blue_symbol,green_symbol,red_symbol;
 __LANES__
 // Controlled producer with the same registered black/DE/sync boundary as C2.
 always @(posedge pixel_clock)begin
- if(pixel_reset)begin precode_pipe<={3{9'h100}};visible_pipe3<=0;hsync_pipe3<=0;vsync_pipe3<=0;rgb_ref<=0;end
+ if(pixel_reset)begin precode_pipe<={3{13'h100}};visible_pipe3<=0;hsync_pipe3<=0;vsync_pipe3<=0;rgb_ref<=0;end
  else begin
-  precode_pipe<=active?{next_r,next_g,next_b}:{3{9'h100}};
+  precode_pipe<=active?{next_r,next_g,next_b}:{3{13'h100}};
   rgb_ref<=active?{r,g,b}:24'd0;
   visible_pipe3<=active;hsync_pipe3<=hs;vsync_pipe3<=vs;
  end

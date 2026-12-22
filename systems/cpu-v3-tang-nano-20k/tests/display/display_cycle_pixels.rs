@@ -140,7 +140,23 @@ impl Fixture {
         }
         samples.push(word("oldQa", q[0]));
         samples.push(word("oldQb", q[1]));
-        samples.extend(color_samples("selected", old.selected));
+        // The first pixel is bypassed on phase 0. Only the second is stored.
+        let physical = if old.phase & 2 != 0 {
+            old.completed_pair[1]
+        } else {
+            ColorPrecode {
+                channels: [
+                    old.red[0],
+                    old.green[0],
+                    Precode {
+                        value: (q[0].value & 511) as u16,
+                        known: q[0].known,
+                        collision: q[0].collision,
+                    },
+                ],
+            }
+        };
+        samples.extend(color_samples("selected", physical));
         let encoder_input = self.pipe.outputs();
         assert_eq!(encoder_input, self.pipe.outputs());
         samples.extend(color_samples("encoder_old", encoder_input.precode));
@@ -231,12 +247,7 @@ impl Fixture {
         for lane in 0..2 {
             samples.push(code(&format!("g{lane}"), post.green[lane]));
         }
-        for lane in 0..2 {
-            samples.extend(color_samples(
-                &format!("pair{lane}"),
-                post.completed_pair[lane],
-            ));
-        }
+        samples.extend(color_samples("second", post.completed_pair[1]));
         let q = self.ram.outputs();
         samples.push(word("newQa", q[0]));
         samples.push(word("newQb", q[1]));
@@ -418,13 +429,18 @@ fn assignments(block: &str, registers: &[&str]) -> String {
 }
 fn leaf() -> String {
     let source = include_str!("../../src/hardware/display/display_hdmi.v");
-    let declarations = source
-        .split_once("reg [1:0] read_phase=0;")
+    // Project only the video read cone. Hold the audio owner idle.
+    let source = source.split_once("reg [1:0] read_phase=0;").unwrap().1;
+    let registers_video = source.split_once("always @(posedge clk) begin").unwrap().0;
+    let combinational = source
+        .split_once("// Pixel source and palette lookup.")
         .unwrap()
         .1
         .split_once("always @(posedge pixel_clock) begin")
         .unwrap()
         .0;
+    let declarations = format!("{registers_video}\n{combinational}");
+    let source = include_str!("../../src/hardware/display/display_hdmi.v");
     let registers = [
         "read_phase",
         "fetch_pair",
@@ -434,7 +450,7 @@ fn leaf() -> String {
         "r1",
         "g0",
         "g1",
-        "output_pair",
+        "second_rgb",
         "visible_pipe3",
         "framebuffer_pipe3",
         "hsync_pipe3",
@@ -623,7 +639,7 @@ fn production_read_calendar_and_real_mutations() {
             "reset_pair",
             source.replace(
                 "if (pixel_reset) begin",
-                "if (pixel_reset) begin output_pair<=0;",
+                "if (pixel_reset) begin second_rgb<=0;",
             ),
             ram,
             false,
@@ -651,7 +667,10 @@ fn production_read_calendar_and_real_mutations() {
         ),
         (
             "old_pair_emit",
-            source.replace("emit_pair ? converted_pair : output_pair", "output_pair"),
+            source.replace(
+                "output_second ? second_rgb : converted_pair[3*PRECODE_BITS-1:0]",
+                "second_rgb",
+            ),
             DisplayLineBuffer::verilog_source().unwrap(),
             false,
             false,

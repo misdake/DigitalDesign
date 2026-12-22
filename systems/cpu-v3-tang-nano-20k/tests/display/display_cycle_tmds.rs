@@ -72,7 +72,7 @@ impl Fixture {
             t.scan_line_ready = true;
             self.pipe.clock(&t, colors(s.rgb));
         }
-        expected.extend(old.precode.channels.map(|c| Some(u64::from(c.value))));
+        expected.extend(old.precode.channels.map(|c| Some(u64::from(c.value & 511))));
         expected.extend(old.rgb888.map(|c| Some(u64::from(c))));
         expected.extend(values(self.tmds.outputs()));
         writeln!(
@@ -343,8 +343,8 @@ fn production_tmds_and_finite_mutants() {
         (
             "initialized_symbol",
             encoder.replace(
-                "reg signed [5:0] disparity=0;",
-                "reg signed [5:0] disparity=0; initial symbol=10'b0;",
+                "reg [3:0] balance=0;",
+                "reg [3:0] balance=0; initial symbol=10'b0;",
             ),
             tb.clone(),
             false,
@@ -366,39 +366,31 @@ fn production_tmds_and_finite_mutants() {
         ),
         (
             "reset_priority",
-            encoder.replace("if(reset) begin", "if(reset && de) begin"),
+            encoder.replace("if(reset)symbol", "if(reset && de)symbol"),
             tb.clone(),
             false,
         ),
         (
             "no_blank_clear",
-            encoder.replace(
-                "else if(!de) begin disparity<=0;",
-                "else if(!de) begin disparity<=disparity;",
-            ),
+            encoder.replace("reset||special||!de", "reset||special"),
             tb.clone(),
             false,
         ),
         (
             "wrong_qm8",
-            encoder.replace("symbol[9]<=~qm[8]", "symbol[9]<=qm[8]"),
+            encoder.replace("?!qm[8]", "?qm[8]"),
             tb.clone(),
             false,
         ),
         (
             "wrong_delta",
-            encoder.replace(
-                "disparity-qm_delta+(qm[8]?6'sd2:0)",
-                "disparity+qm_delta+(qm[8]?6'sd2:0)",
-            ),
+            encoder.replace("balance+increment+qm[8]", "balance-increment+qm[8]"),
             tb.clone(),
             false,
         ),
         (
-            "wrong_signed",
-            encoder
-                .replace("disparity>0", "$unsigned(disparity)>0")
-                .replace("disparity<0", "$unsigned(disparity)<0"),
+            "wrong_sign_bit",
+            encoder.replace("balance[3]^", "balance[2]^"),
             tb.clone(),
             false,
         ),
