@@ -19,6 +19,14 @@ fn gpu_bind_copy(c: Array<u16>, dst: u16, data: Array<u16>, src: u16, words: u16
             from = from.add(8);
             left -= 8;
         }
+        if left >= 4 {
+            let a = unsafe { from.as_u16_array() };
+            let b = unsafe { to.as_u16_array() };
+            vec2::store_words(b, 0, vec2::load_words(a, 0));
+            from = from.add(4);
+            to = to.add(4);
+            left -= 4;
+        }
     }
     while left != 0 {
         unsafe {

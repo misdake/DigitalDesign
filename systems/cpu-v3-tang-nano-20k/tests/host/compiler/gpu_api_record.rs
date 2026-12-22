@@ -66,7 +66,12 @@ fn main(){
  // Test-only witness in unused fetch padding: repeated seal and reset must not rewrite it.
  DATA[0u16]=0xbeef;check(gpu_window_write_words(0xfc00,20,DATA.as_array(),1));
  DATA[0u16]=0xcafe;check(gpu_window_write_words(0xfc00,6,DATA.as_array(),1));
- check(gpu_record_seal(1));check(gpu_record_reset(1));
+ check(gpu_record_seal(1));
+ b[GPU_CB_VIEW_WORD]=7;b[GPU_CB_VIEW_BLOCKS]=2;b[GPU_API_CB_WORDS-1]=0xbeef;
+ check(gpu_record_reset(1));
+ check(b[GPU_RECORD_PUSH_CAPACITY]==128&&b[GPU_RECORD_PADDED]==0);
+ check(b[GPU_CB_VIEW_WORD]==0&&b[GPU_CB_VIEW_BLOCKS]==0&&b[GPU_API_CB_WORDS-1]==0);
+ check(a[GPU_RECORD_COMMAND_USED]==64&&a[GPU_CB_CAMERA]==0x1111);
  check(b[GPU_RECORD_COMMAND_USED]==0&&b[GPU_RECORD_PUSH_USED]==0&&b[GPU_CB_CAMERA]==0);
  check(!gpu_record_seal(1));check(read_dseg_page(3)==saved);
  // Synthetic cursor near the full 64-KiB limit tests arithmetic, not a rendered stream.

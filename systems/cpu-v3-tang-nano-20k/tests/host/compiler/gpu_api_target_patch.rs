@@ -408,6 +408,34 @@ fn target_only_release_rejects_nonrelocatable_stream_shapes() {
     }
 }
 #[test]
+fn sealed_unlit_template_does_not_prove_target_eligibility() {
+    // Submission seals the stream without requesting a relocatable target.
+    // The final unlit draw leaves its template valid across that seal.
+    let text = source(false).replace(
+        "let binding=a.target_binding();",
+        r#"{
+            let mut p=a.pass(color_a.ptr(), depth.ptr(), ColorLoad::load(), DepthLoad::load());
+            p.set_camera(cam.ptr());
+            p.set_state(state.ptr());
+            p.draw_unlit_material(model.ptr(), mesh.ptr(), &UnlitMaterial::colored(), 65535, 65535);
+        }
+        gpu.submit(a);
+        a=gpu.wait();
+        let binding=a.target_binding();"#,
+    );
+    let program = compile(&text, false, "sealed-unlit-two-targets");
+    let (signal, seen, cpu) = run(&program, Fault::None);
+    assert_eq!(signal, 0xe001);
+    assert_eq!(seen.borrow().starts, 1);
+    let fault = global(&program, "GPU_API_FAULT");
+    // ObjectValidation at GpuCheck::TargetBinding, after the successful submit.
+    assert_eq!(
+        &cpu.physical_memory_slice()[fault..fault + 4],
+        &[0xfa17, 7, 2, 14]
+    );
+}
+
+#[test]
 fn target_only_copy_transport_failure_poison_blocks_submission() {
     let program = compile(&source(true), false, "storage-failure-target");
     let (signal, seen, cpu) = run(&program, Fault::Transport);

@@ -127,9 +127,11 @@ keeps the existing normal matrix. Supply matching matrices before using lit shad
   receives a nonempty range from a live Mesh slice or a checked asset row and
   uses that range directly on the staged path. Each recording retains its
   latest validated mesh and texture ranges. The common path encodes the draw
-  directly when both ranges are covered. A changed range uses hints into the CB
-  fact table and reserves any new reads before recording. It publishes new facts
-  after encoding succeeds.
+  directly when both ranges are covered. For a changed range, a clear bucket
+  bit proves absence. Otherwise the encoder searches from the newest fact back
+  to the oldest. Mesh and texture have distinct kinds, so the same lookup can
+  reserve the final slot for each missing read or upgrade an existing write.
+  The encoder publishes the plan only after the draw succeeds.
   Once View and the fixed unlit response are live, a World-only upload shares
   the data wait before the first meshlet draw. A raster-state change waits for
   that upload before installing its material.
@@ -750,7 +752,7 @@ the input and recorded facts intact. With no intervening fact mutation,
 successful native emission consumes these positions directly. The CPU-only
 commit performs no second lookup, cannot allocate and cannot fail. Ordinary
 operations need one or two plan words;
-prepared append uses a bounded64-word local plan for its complete fact group.
+prepared append uses a bounded 64-word local plan for its complete fact group.
 Pass construction records the full color/depth allocation, including distinct
 1,600/2,048-sector capacities, rather than retaining live descriptor references.
 Native rejection leaves facts unchanged; transport failure still poisons the

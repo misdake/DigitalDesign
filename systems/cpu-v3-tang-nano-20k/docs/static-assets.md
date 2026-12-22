@@ -215,11 +215,20 @@ This synchronously reclaims the bootstrap CB. Record all prepared draws after
 installation. The SDK selects the Unlit entry for its unlit templates and
 reuses World inside a homogeneous mesh or a linked tint run. The latter
 requires a nonempty first meshlet and unchanged pose and light response.
-For sorted quads, allocate `PARTICLE_TEMPLATE_WORDS` writable CPU words
-per layout. Call `init_particle_template` once with its 52-halfword uniform.
-`Pass::draw_particle_quads` copies each batch into the CB before returning,
-so the template can immediately serve the next batch. Keep the stock profile on
-hardware without these extensions. The Tank Racer combined build selects
+
+For sorted textured quads, allocate `PARTICLE_TEMPLATE_WORDS` writable CPU
+words per layout. Initialize them with `init_particle_template` and the
+52-halfword uniform. Keep this storage private to the SDK. Reinitialize the
+template whenever the constants change.
+
+`Pass::draw_particle_quads` copies each batch header and payload before
+returning. The template remembers its last uniform sector within the current
+CB recording. Matching tint, texture, sampler and raster state let another
+batch read the same sector. Every batch still issues its own uniform DMA.
+Resetting the CB or switching recordings forces a fresh upload.
+
+Keep the stock profile on hardware without these extensions.
+The Tank Racer combined build selects
 `--geometry stock` (default), `resident` (separate bounds) or `shared`
 (requires flow 5). The latter two bake the smoke atlas with Python and NumPy.
 Both require the reuse-capable board profile and include the compact Lit

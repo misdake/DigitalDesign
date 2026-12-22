@@ -1285,11 +1285,12 @@ impl Models {
                 instance += 1;
                 continue;
             }
+            let flags = records[at + 5];
             let word = records[at + 2];
-            let count = records[at + 5] & !EFFECT_FLAGS;
+            let count = flags & !EFFECT_FLAGS;
             {
-                // Keep this card in the sort and omit it only when recording.
-                if records[at + 5] & CLIPPED_SPRITE != 0 {
+                // Clipped cards preserve their place in the stable sort.
+                if flags & CLIPPED_SPRITE != 0 {
                     instance += 1;
                     continue;
                 }
@@ -1297,7 +1298,7 @@ impl Models {
                 if z < alpha_min {
                     break;
                 }
-                let light = records[at + 5] & LIGHT_PART != 0;
+                let light = flags & LIGHT_PART != 0;
                 // A by-value mesh argument is copied before the callee can
                 // see the disabled effect stream.
                 if (FX_ENABLED != 0 && self.effects.record_until(pass, z, effects))
@@ -1306,19 +1307,24 @@ impl Models {
                     pass.set_state(if light { self.light.ptr() } else { state });
                     light_state = light;
                 }
-                let options = records[at + 1];
+            }
+            // Only sprite records carry draw options in word 1. Ordinary
+            // alpha rows share this word with the cutout offset or blue tint.
+            let sprite_options = if flags & SPRITE_PART != 0 { records[at + 1] } else { 0 };
+            if sprite_options != 0 {
+                let options = sprite_options;
                 if LIVE_RESIDENT && options == GP_RAYS {
                     self.record_rays(pass, at, &materials[word]);
                     instance += 1;
                     continue;
                 }
-                if LIVE_RESIDENT && options == GP_PARTICLE && records[at+5] & SPRITE_PART != 0 {
+                if LIVE_RESIDENT && options == GP_PARTICLE {
                     instance += self.record_particles(pass, instance, alpha_min, &materials[word]);
                     continue;
                 }
                 let local = options & SPRITE_LOCAL_CARD != 0;
                 let smoke = local && is_smoke_card(records, at) && options & SPRITE_WIDE_POSE != 0;
-                let blast = local && records[at + 5] & SPRITE_PART != 0
+                let blast = local
                     && options & (SPRITE_NATIVE_BLAST | SPRITE_VIEW_EDGE) != 0
                     && options & 3 == 0;
                 if smoke || blast {
@@ -1344,7 +1350,7 @@ impl Models {
                                     || records[part_at] >> 7 != tile >> 7
                                     || records[part_at + 1] & (SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE)
                                         != SPRITE_LOCAL_CARD | SPRITE_WIDE_POSE
-                                    || records[part_at + 5] & LIGHT_PART != records[at + 5] & LIGHT_PART
+                                    || records[part_at + 5] & LIGHT_PART != flags & LIGHT_PART
                                     || fix32::load_words(records, part_at + PART_DEPTH) < alpha_min
                                 { break; }
                                 let pose_at = part_at + PART_POSE;
@@ -1381,7 +1387,7 @@ impl Models {
                     continue;
                 }
                 if LIVE_PICKUP_STYLE_COUNT != 0 && FX_ENABLED == 0
-                    && records[at + 5] & SPRITE_PART != 0 && self.pickup.smoke_room() && billboard_page(records, at) != 0
+                    && self.pickup.smoke_room() && billboard_page(records, at) != 0
                 {
                     let end = self.record_billboard_run(pass, instance, alpha_min);
                     if end > instance {
@@ -1390,8 +1396,6 @@ impl Models {
                     }
                 }
             }
-            let flags = records[at + 5];
-            let sprite_options = if flags & SPRITE_PART != 0 { records[at + 1] } else { 0 };
             let style = flags & (LIVE_TINT | LIGHT_TEXTURE_TILE | TILED_SPRITE);
             let sprite_face = sprite_options & 3;
             let styled = style != 0 || sprite_face != 0;
@@ -1420,7 +1424,7 @@ impl Models {
                 }
                 let mut row = UnlitDraw { first: start, length, rg: 65535, ba: 65535 };
                 if style == LIVE_TINT {
-                    let blue = if records[at + 5] & SPRITE_PART != 0 { at + 4 } else { at + 1 };
+                    let blue = if flags & SPRITE_PART != 0 { at + 4 } else { at + 1 };
                     row.rg = records[at];
                     row.ba = (draw[4u16] & 0xff00) | records[blue];
                     unsafe {
@@ -1459,7 +1463,6 @@ impl Models {
             {
                 // Never consume a neighbor across the next shell's depth cut.
                 // The run is synchronous, so it can reuse selection scratch.
-                let flags = records[at + 5];
                 let scratch = map_stage::groups_scratch();
                 let mut more = 0u16;
                 while more < 7 && instance + more < count_visible {

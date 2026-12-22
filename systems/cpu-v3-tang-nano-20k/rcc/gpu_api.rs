@@ -1415,8 +1415,11 @@ impl Drop for CommandBuffer {
         }
     }
 }
-/// CPU scratch copied into the owning CB on every draw.
-pub const PARTICLE_TEMPLATE_WORDS: u16 = 94;
+/// 64 uniform words, 16 header words, 14 command words, and the
+/// generation that owns the uniform DMA already encoded in the commands.
+pub const PARTICLE_TEMPLATE_WORDS: u16 = 96;
+const PARTICLE_GENERATION_LOW: u16 = 94;
+const PARTICLE_GENERATION_HIGH: u16 = 95;
 
 /// # Safety
 /// Supply PARTICLE_TEMPLATE_WORDS writable CPU words and a separate
@@ -1436,13 +1439,16 @@ pub unsafe fn init_particle_template(mut packet: Array<u16>, params: Array<u16>)
         0, 0, 1, 0x4000, 0x1b0, 0x3000,
     ]);
     gpu_bind_copy(packet, 80, code.as_array(), 0, 14);
+    packet[PARTICLE_GENERATION_LOW] = 0;
+    packet[PARTICLE_GENERATION_HIGH] = 0;
 }
 
 impl Pass {
-    /// Submit 1..16 consecutive quads to resident entry 352.
+    /// Submit 1..16 consecutive textured quads to resident entry 352.
     ///
     /// # Safety
-    /// Use an initialized template. The caller owns
+    /// Keep the initialized template private to this API. Reinitialize it
+    /// to change any program constant. The caller owns
     /// sorting, texture compatibility, and 20 words per particle plus index
     /// rows and a readable final lookahead record.
     pub unsafe fn draw_particle_quads(
@@ -1468,32 +1474,49 @@ impl Pass {
         let indices = ((2*n + 2) / 3) * 4;
         let words = 20*n + if indices < 20 { 20 } else { indices };
         let sectors = (words + 63) >> 6;
-        let base = gpu_record_push_offset(slot, 128, 64);
-        let end = base + 128 + sectors * 64;
-        gpu_api_checked(base != 65535 && gpu_record_preflight(slot, 14, end), GpuCheck::Mesh);
         let mut uniform = packet;
-        uniform[45u16] = ba;
         let filter = c[GPU_CB_STATE + GPU_STATE_FILTER];
-        uniform[52u16] = material[0u16];
-        uniform[53u16] = material[2u16] | ((filter & 255) << 5);
-        uniform[56u16] = c[GPU_CB_STATE + GPU_STATE_CONTROL] | 32 | (filter & 65280);
-        uniform[61u16] = ba;
+        let sampler = material[2u16] | ((filter & 255) << 5);
+        let raster = c[GPU_CB_STATE + GPU_STATE_CONTROL] | 32 | (filter & 65280);
+        // Reuse the source sector, never assume the scratchpad is resident.
+        // Other draws may intervene without changing this immutable upload.
+        let reuse = uniform[PARTICLE_GENERATION_LOW] == c[GPU_RECORD_GENERATION_LOW]
+            && uniform[PARTICLE_GENERATION_HIGH] == c[GPU_RECORD_GENERATION_HIGH]
+            && uniform[45u16] == ba && uniform[52u16] == material[0u16]
+            && uniform[53u16] == sampler && uniform[56u16] == raster
+            && c[GPU_GROUP_RECORDING] == 0;
+        let base = gpu_record_push_offset(slot, 64, 64);
+        let header = if reuse { base } else { base + 64 };
+        let end = header + 64 + sectors * 64;
+        gpu_api_checked(base != 65535 && gpu_record_preflight(slot, 14, end), GpuCheck::Mesh);
+        let sector = c[GPU_RECORD_PUSH_BASE];
+        let mut code = unsafe { packet.as_ptr().add(80).as_u16_array() };
         uniform[64u16] = n | (n << 9);
         uniform[65u16] = 20 | ((5*n) << 8);
-        let sector = c[GPU_RECORD_PUSH_BASE];
-        gpu_api_checked(gpu_window_write_words(sector, base, uniform, 80), GpuCheck::Mesh);
+        if reuse {
+            let row = unsafe { packet.as_ptr().add(64).as_u16_array() };
+            gpu_api_checked(gpu_window_write_words(sector, header, row, 16), GpuCheck::Mesh);
+        } else {
+            uniform[45u16] = ba;
+            uniform[52u16] = material[0u16];
+            uniform[53u16] = sampler;
+            uniform[56u16] = raster;
+            uniform[61u16] = ba;
+            gpu_api_checked(gpu_window_write_words(sector, base, uniform, 80), GpuCheck::Mesh);
+            gpu_packet_dma(code, 2, c, base, 80, 2);
+            uniform[PARTICLE_GENERATION_LOW] = c[GPU_RECORD_GENERATION_LOW];
+            uniform[PARTICLE_GENERATION_HIGH] = c[GPU_RECORD_GENERATION_HIGH];
+        }
         let mut at = 0u16;
         while at < words {
             let chunk = if words-at > 128 { 128 } else { words-at };
             let src = unsafe { payload.as_ptr().add(at as i16).as_u16_array() };
-            gpu_api_checked(gpu_window_write_words(sector, base+128+at, src, chunk), GpuCheck::Mesh);
+            gpu_api_checked(gpu_window_write_words(sector, header+64+at, src, chunk), GpuCheck::Mesh);
             at += chunk;
         }
-        let mesh = sector + (base >> 6) + 1;
-        let mut code = unsafe { packet.as_ptr().add(80).as_u16_array() };
+        let mesh = sector + (header >> 6);
         code[8u16] = (mesh << 12) | ((sectors-1) << 1);
         code[9u16] = 0x2000 | (mesh >> 4);
-        gpu_packet_dma(code, 2, c, base, 80, 2);
         gpu_api_checked(gpu_record_append_reserved(slot, code, 14, code, 0, end), GpuCheck::Mesh);
         c[GPU_RECORD_VALID] &= 65535 ^ (6 | GPU_BIND_TEMPLATE_VALID | GPU_BIND_RESPONSE_VALID);
         c[GPU_RECORD_UI_CLEAN] = 0;
@@ -1502,7 +1525,6 @@ impl Pass {
             let facts = GPU_DRAW_FACT_WORK.as_array();
             let fact_plan = unsafe { GPU_DRAW_FACT_WORK.as_ptr().add(8).as_u16_array() };
             gpu_record_resource_commit(slot, facts, reads, fact_plan);
-            gpu_record_note_draw_read(slot, facts, fact_plan, reads);
         }
     }
 
@@ -3508,7 +3530,6 @@ fn gpu_api_record_linked_tints(
         let input = GPU_DRAW_FACT_WORK.as_array();
         let plan = unsafe { GPU_DRAW_FACT_WORK.as_ptr().add(8).as_u16_array() };
         gpu_record_resource_commit(slot, input, facts, plan);
-        gpu_record_note_draw_read(slot, input, plan, facts);
     }
     if !same_mesh {
         GPU_DRAW_READ_PAIR[pair] = mesh_first;
@@ -3607,40 +3628,57 @@ fn gpu_api_reserve_unlit_reads(
     texture_count: u16,
     known: u16,
 ) -> u16 {
-    let read_mesh = known & 1 != 0
-        || gpu_record_has_draw_read(slot, mesh_first, mesh_count, ResourceFactKind::Mesh as u16);
-    let read_texture = known & 2 != 0
-        || gpu_record_has_draw_read(
-            slot,
-            texture_first,
-            texture_count,
-            ResourceFactKind::Texture as u16,
-        );
-    let mut facts = GPU_DRAW_FACT_WORK.as_array();
-    let fact_plan = unsafe { GPU_DRAW_FACT_WORK.as_ptr().add(8).as_u16_array() };
-    // Reserve only reads the current recording has yet to track.
+    // A mesh and its texture are different fact kinds. They can never
+    // duplicate each other, so a lookup can also assign the final slot.
+    let c = gpu_record_data(slot);
+    let phase = c[GPU_RECORD_PHASE];
+    let mut next = c[GPU_RECORD_FACT_COUNT];
+    gpu_api_checked(
+        (phase == RecordPhase::PassOpen as u16 || phase == RecordPhase::Ready as u16)
+            && next <= GPU_RECORD_FACT_LIMIT,
+        GpuCheck::Mesh,
+    );
+    let table = gpu_record_resource_facts(slot);
+    let mut work = GPU_DRAW_FACT_WORK.as_array();
     let mut count = 0u16;
-    if !read_mesh {
-        facts[0u16] = mesh_first;
-        facts[1u16] = mesh_count;
-        facts[2u16] = ResourceFactKind::Mesh as u16;
-        facts[3u16] = GPU_FACT_READ;
-        count = 1;
+    if known & 1 == 0 {
+        let kind = ResourceFactKind::Mesh as u16;
+        let found = gpu_record_find(c, table, mesh_first, mesh_count, kind);
+        if found == 65535 || table[found * 4 + 3] & GPU_FACT_READ == 0 {
+            gpu_api_checked(gpu_memory_extent_valid(mesh_first, mesh_count), GpuCheck::Mesh);
+            work[0u16] = mesh_first;
+            work[1u16] = mesh_count;
+            work[2u16] = kind;
+            work[3u16] = GPU_FACT_READ;
+            if found == 65535 {
+                work[8u16] = next;
+                next += 1;
+            } else {
+                work[8u16] = found;
+            }
+            count = 1;
+        }
     }
-    if !read_texture {
-        let at = count * 4;
-        facts[at] = texture_first;
-        facts[at + 1] = texture_count;
-        facts[at + 2] = ResourceFactKind::Texture as u16;
-        facts[at + 3] = GPU_FACT_READ;
-        count += 1;
+    if known & 2 == 0 {
+        let kind = ResourceFactKind::Texture as u16;
+        let found = gpu_record_find(c, table, texture_first, texture_count, kind);
+        if found == 65535 || table[found * 4 + 3] & GPU_FACT_READ == 0 {
+            gpu_api_checked(gpu_memory_extent_valid(texture_first, texture_count), GpuCheck::Mesh);
+            let at = count * 4;
+            work[at] = texture_first;
+            work[at + 1] = texture_count;
+            work[at + 2] = kind;
+            work[at + 3] = GPU_FACT_READ;
+            if found == 65535 {
+                work[8 + count] = next;
+                next += 1;
+            } else {
+                work[8 + count] = found;
+            }
+            count += 1;
+        }
     }
-    if count != 0 {
-        gpu_api_checked(
-            gpu_record_resource_room(slot, facts, count, fact_plan),
-            GpuCheck::Mesh,
-        );
-    }
+    gpu_api_checked(next <= GPU_RECORD_FACT_LIMIT, GpuCheck::Mesh);
     count
 }
 
@@ -3750,8 +3788,8 @@ pub unsafe fn prepare_unlit_worlds(
     GPU_NATIVE_TEMPLATE_READY[0u16] = 0;
 }
 
-// Proven once per recording for these immutable draw packets. A hint miss can
-// reserve the same group again without allocating another fact per draw.
+// The dedicated World allocation and its immutable texture set are
+// registered together. A different mesh still needs its own read fact.
 fn gpu_api_reserve_world_palette(
     slot: u16,
     mesh: Array<u16>,
@@ -3800,7 +3838,6 @@ fn gpu_api_reserve_world_palette(
         GpuCheck::Mesh,
     );
     gpu_record_resource_commit(slot, rows, used, plan.as_array());
-    gpu_record_note_draw_read(slot, rows, plan.as_array(), used);
 }
 
 fn gpu_api_draw_unlit_material(
@@ -3875,7 +3912,6 @@ fn gpu_api_draw_unlit_material(
         let facts = GPU_DRAW_FACT_WORK.as_array();
         let fact_plan = unsafe { GPU_DRAW_FACT_WORK.as_ptr().add(8).as_u16_array() };
         gpu_record_resource_commit(slot, facts, count, fact_plan);
-        gpu_record_note_draw_read(slot, facts, fact_plan, count);
     }
     // Reload only on a changed owner. Keeping four range words live across
     // the draw would spill them even when both ranges are already cached.

@@ -42,6 +42,14 @@ fn allocation_facts_group_preflight_deduplicates_and_survives_until_reset() {
  input[0u16]=0x9000;input[1u16]=1600;input[2u16]=6;input[3u16]=3;
  check(gpu_record_resource_room(0,input.as_array(),1, fact_plan.as_array()));gpu_record_resource_commit(0,input.as_array(),1, fact_plan.as_array());
  check(gpu_record_data(0)[GPU_RECORD_FACT_COUNT]==2&&gpu_record_data(1)[GPU_RECORD_FACT_COUNT]==0);
+ // Two distinct allocations share the same bucket. An older hit must match
+ // the whole extent and kind, and must not leak into the other recording.
+ check(gpu_record_fact_bucket(0x8000)==gpu_record_fact_bucket(0x9000));
+ check(gpu_record_has_draw_read(0,0x8000,2048,5));
+ check(gpu_record_has_draw_read(0,0x9000,1600,6));
+ check(!gpu_record_has_draw_read(0,0x8000,1600,5));
+ check(!gpu_record_has_draw_read(0,0x8000,2048,6));
+ check(!gpu_record_has_draw_read(1,0x8000,2048,5));
  let mut i:u16=0;while i<62{input[0u16]=100+i;input[1u16]=1;input[2u16]=1;input[3u16]=1;
  check(gpu_record_resource_room(0,input.as_array(),1, fact_plan.as_array()));gpu_record_resource_commit(0,input.as_array(),1, fact_plan.as_array());i+=1;}
  input[0u16]=0x8000;input[1u16]=2048;input[2u16]=5;input[3u16]=1;
@@ -52,6 +60,7 @@ fn allocation_facts_group_preflight_deduplicates_and_survives_until_reset() {
  check(gpu_record_resource_room(1,input.as_array(),2, fact_plan.as_array()));gpu_record_resource_commit(1,input.as_array(),2, fact_plan.as_array());
  check(gpu_record_reset(1));check(gpu_record_data(1)[GPU_RECORD_FACT_COUNT]==0&&gpu_record_data(0)[GPU_RECORD_FACT_COUNT]==64);
  check(gpu_record_reset(0));check(gpu_record_data(0)[GPU_RECORD_FACT_COUNT]==0);
+ check(!gpu_record_has_draw_read(0,0x8000,2048,5));
  input[1u16]=0;check(!gpu_record_resource_room(0,input.as_array(),1, fact_plan.as_array()));
  check(gpu_record_data(0)[GPU_RECORD_FACT_COUNT]==0);
  "#;

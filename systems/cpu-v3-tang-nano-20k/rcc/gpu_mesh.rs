@@ -181,6 +181,23 @@ fn gpu_mesh_draw_range(
         if gpu_mesh_template_ready(c) {
             return gpu_mesh_draw_template(slot, c, native, model, entries, total);
         }
+        // A raw draw can leave View and Scene resident but invalidate both
+        // raster and World. Restore the complete unlit packet in one prefix.
+        let valid = c[GPU_RECORD_VALID];
+        if c[GPU_RECORD_PHASE] == RecordPhase::PassOpen as u16
+            && c[GPU_GROUP_RECORDING] == 0
+            && valid & (7 | GPU_BIND_VIEW_DIRTY | GPU_BIND_SCENE_DIRTY) == 1
+            && c[GPU_CB_VIEW_WORD] != 0
+        {
+            if !gpu_mesh_draw_template(slot, c, native, model, entries, total) {
+                return false;
+            }
+            gpu_bind_copy(c, GPU_CB_RENDER, native, GPU_SCRATCH_RENDER, 12);
+            gpu_bind_copy(c, GPU_CB_RESPONSE, native, GPU_SCRATCH_INSTANCE + 26, 4);
+            let mut current = c;
+            current[GPU_RECORD_VALID] = valid | GPU_BIND_TEMPLATE_READY;
+            return true;
+        }
     }
     let plan: Buf<u16, 7> = Buf::new([0; 7]);
     if !gpu_bind_plan(slot, native, model, plan.as_array())
@@ -239,7 +256,8 @@ fn gpu_mesh_draw_template(
     let current = GPU_CB_MODEL_REVISION;
     // A raster change includes World. Otherwise a World-only upload shares
     // the first meshlet's data wait. Keep just the prefix length across calls.
-    let prefix = if c[GPU_CB_RENDER] != native[render]
+    let prefix = if c[GPU_RECORD_VALID] & 2 == 0
+        || c[GPU_CB_RENDER] != native[render]
         || c[GPU_CB_RENDER + 1] != native[render + 1]
         || c[GPU_CB_RENDER + 4] != native[render + 4]
     {

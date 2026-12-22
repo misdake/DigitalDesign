@@ -697,6 +697,88 @@ fn compile_bank_fixture(source: &str, debug: bool, label: &str) -> rcc_backend::
 }
 
 #[test]
+fn particle_dma_reuses_only_matching_constants_in_one_recording() {
+    const SOURCE: &str = r#"mod gpu_api;use gpu_api::*;
+static PACKET: Buf<u16, { PARTICLE_TEMPLATE_WORDS as usize }> =
+    Buf::new([0; PARTICLE_TEMPLATE_WORDS as usize]);
+static PARAMS:Buf<u16,52>=Buf::new([0;52]);
+static DATA:Buf<u16,64>=Buf::new([0;64]);
+fn main(){
+    let memory=CommandMemory::new(unsafe{GpuMemory::from_sectors(0x9800,512)},
+                                  unsafe{GpuMemory::from_sectors(0x9a00,512)});
+    let mut gpu=Gpu::init(GpuConfig::single(memory));
+    let mut commands=gpu.command_buffer();
+    let camera=Camera::new(CameraDesc::new(Vec3::zero(),Vec3::zero(),
+        Projection::from_focal_pixels(fix32::from_int(200),fix32::from_int(120))));
+    let state=RenderState::new(RenderStateDesc::transparent(Lighting::ambient(fix32::one())));
+    let color=ColorBuffer::from_memory(unsafe{GpuMemory::from_sectors(0x8000,2048)});
+    let depth=DepthBuffer::from_memory(unsafe{GpuMemory::from_sectors(0x9000,2048)});
+    let texture=TextureDesc{memory:unsafe{GpuMemory::from_sectors(0xb000,64)},size_log2:6,
+        full_mip:false,format:TextureFormat::Rgba4444};
+    let material=UnlitMaterial::textured(texture,TextureAddressMode::ClampToEdge);
+    let packet=PACKET.as_array();
+    let data=DATA.as_array();
+    unsafe{init_particle_template(packet,PARAMS.as_array());}
+    signal(8,0);
+    let mut iteration=0u16;
+    while iteration<2 {
+        commands.reset();
+        {
+            let mut pass=commands.pass(color.ptr(),depth.ptr(),ColorLoad::load(),DepthLoad::load());
+            pass.set_camera(camera.ptr());
+            pass.set_state(state.ptr());
+            unsafe {
+                pass.draw_particle_quads(&material,packet,data,1,65535);
+                pass.draw_particle_quads(&material,packet,data,2,65535);
+                pass.draw_particle_quads(&material,packet,data,1,32767);
+                pass.draw_particle_quads(&material,packet,data,1,65535);
+            }
+        }
+        signal(8,commands.command_words());
+        iteration+=1;
+    }
+    halt(0x600d);
+}"#;
+    let program = compile_bank_fixture(SOURCE, false, "particle-uniform-reuse");
+    let resident = super::gpu_api_replay::global(&program, "GPU_RESIDENT");
+    let mut cpu = CpuV3Sim::default();
+    cpu.set_boot_window(&program.words);
+    let mut recordings = 0;
+    for _ in 0..1_000_000 {
+        match cpu.step().unwrap() {
+            StepOutcome::Signaled(event) if event.signal_type == 8 => {
+                if event.value == 0 {
+                    // Only test recording. Model installation of the resident program.
+                    cpu.physical_memory_mut()[resident] = 0x100 | (304 >> 1);
+                    continue;
+                }
+                let memory = cpu.physical_memory_slice();
+                let base = 0x9800 * 64;
+                let code = &memory[base..base + usize::from(event.value)];
+                let sources: Vec<_> = code
+                    .windows(14)
+                    .filter(|p| p[12..] == [0x1b0, 0x3000])
+                    .map(|p| (p[2] >> 12) | (p[3] << 4))
+                    .collect();
+                assert_eq!(sources.len(), 4);
+                let first = sources[0];
+                // Headers and payloads use two sectors per draw. New constants add one.
+                assert_eq!(sources, [first, first, first + 5, first + 8]);
+                assert_eq!(memory[usize::from(first) * 64 + 45], 65535);
+                assert_eq!(memory[usize::from(first + 5) * 64 + 45], 32767);
+                recordings += 1;
+            }
+            StepOutcome::Halted { signal } => {
+                assert_eq!((signal, recordings), (0x600d, 2));
+                return;
+            }
+            _ => {}
+        }
+    }
+    panic!("particle recording did not finish");
+}
+
+#[test]
 fn packed_meshlet_copies_must_fit_the_registered_storage() {
     const SOURCE: &str = r#"
 mod gpu_api;use gpu_api::*;

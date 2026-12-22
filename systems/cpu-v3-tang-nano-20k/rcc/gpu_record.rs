@@ -21,8 +21,6 @@ const GPU_NATIVE_TEMPLATE_POSITION: u16 = 3;
 static GPU_DRAW_FACT_WORK: Buf<u16, 10> = Buf::new([0; 10]);
 // Allocation facts survive descriptor Drop and execution until this CB resets.
 static GPU_CB_RESOURCE_FACTS: Buf<u16, 512> = Buf::new([0; 512]);
-// Each entry is an index plus one. Validate against the live record on every hit.
-static GPU_DRAW_READ_HINTS: Buf<u16, 128> = Buf::new([0; 128]);
 // Last validated mesh and texture extents for each ordinary recording.
 // Draw facts only grow between configuration and reset.
 static GPU_DRAW_READ_PAIR: Buf<u16, 8> = Buf::new([0; 8]);
@@ -106,8 +104,9 @@ const GPU_RECORD_GLOBAL_BLOCKS: u16 = 25;
 const GPU_RECORD_INSTANCE_BLOCKS: u16 = 26;
 const GPU_RECORD_COLOR_FACT: u16 = 27;
 const GPU_RECORD_DEPTH_FACT: u16 = 28;
-// Recording captures resource-plan positions; sealing turns them into a proof.
-const GPU_RECORD_TARGET_PROVEN: u16 = 1024;
+// A sealed buffer can still carry GPU_BIND_TEMPLATE_VALID. Only
+// gpu_target_binding proves the stream has one relocatable target.
+const GPU_RECORD_TARGET_PROVEN: u16 = 2048;
 const GPU_RECORD_COPY_FACT: u16 = 104;
 const GPU_RECORD_FACT_LIMIT: u16 = 64;
 
@@ -208,7 +207,6 @@ fn gpu_record_resource_room(
     }
     let facts = gpu_record_resource_facts(slot);
     let existing = c[GPU_RECORD_FACT_COUNT];
-    let existing_end = existing * 4;
     let mut next = existing;
     let mut i: u16 = 0;
     while i < count {
@@ -224,22 +222,8 @@ fn gpu_record_resource_room(
         {
             return false;
         }
-        let mut found: u16 = 65535;
-        let mut index: u16 = 0;
-        let bucket = gpu_record_fact_bucket(first);
-        let bit = 1u16 << (bucket & 15);
-        // A clear bit rules out a match. Set bits still require exact comparison.
-        if c[GPU_RECORD_FACT_BUCKETS + (bucket >> 4)] & bit != 0 {
-            while index < existing_end {
-                if first == facts[index] && sectors == facts[index + 1] && kind == facts[index + 2]
-                {
-                    found = index >> 2;
-                    break;
-                }
-                index += 4;
-            }
-        }
-        index = 0;
+        let mut found = gpu_record_find(c, facts, first, sectors, kind);
+        let mut index = 0u16;
         while index < at && found == 65535 {
             if first == input[index] && sectors == input[index + 1] && kind == input[index + 2] {
                 found = plan[index >> 2];
@@ -288,37 +272,28 @@ fn gpu_record_resource_commit(slot: u16, input: Array<u16>, count: u16, plan: Ar
     c[GPU_RECORD_FACT_COUNT] = used;
 }
 
-// A draw may skip reservation entirely when its read facts are already present.
-// Stale hints, hash collisions, and write-only facts take the ordinary path.
+// This membership test only rejects impossible matches. Even a matching
+// sector must agree on the entire allocation extent and resource kind.
+fn gpu_record_find(c: Array<u16>, facts: Array<u16>, first: u16, count: u16, kind: u16) -> u16 {
+    let bucket = gpu_record_fact_bucket(first);
+    if c[GPU_RECORD_FACT_BUCKETS + (bucket >> 4)] & (1u16 << (bucket & 15)) != 0 {
+        let mut word = c[GPU_RECORD_FACT_COUNT] * 4;
+        while word != 0 {
+            word -= 4;
+            if facts[word] == first && facts[word + 1] == count && facts[word + 2] == kind {
+                return word >> 2;
+            }
+        }
+    }
+    65535
+}
+
 fn gpu_record_has_draw_read(slot: u16, first: u16, count: u16, kind: u16) -> bool {
-    let key = gpu_record_draw_read_key(slot, first, kind);
-    let index = GPU_DRAW_READ_HINTS[key];
-    if index == 0 || index > gpu_record_data(slot)[GPU_RECORD_FACT_COUNT] {
-        return false;
-    }
-    let table = gpu_record_resource_facts(slot);
-    let word = (index - 1) * 4;
-    table[word] == first
-        && table[word + 1] == count
-        && table[word + 2] == kind
-        && table[word + 3] & GPU_FACT_READ != 0
+    let facts = gpu_record_resource_facts(slot);
+    let index = gpu_record_find(gpu_record_data(slot), facts, first, count, kind);
+    index != 65535 && facts[index * 4 + 3] & GPU_FACT_READ != 0
 }
 
-#[inline]
-fn gpu_record_draw_read_key(slot: u16, first: u16, kind: u16) -> u16 {
-    slot * 64 + (((first >> 1) ^ (first >> 7) ^ (first >> 13) ^ (kind << 3)) & 63)
-}
-
-fn gpu_record_note_draw_read(slot: u16, facts: Array<u16>, plan: Array<u16>, count: u16) {
-    let mut index: u16 = 0;
-    while index < count {
-        let at = index * 4;
-        let first = facts[at];
-        let key = gpu_record_draw_read_key(slot, first, facts[at + 2]);
-        GPU_DRAW_READ_HINTS[key] = plan[index] + 1;
-        index += 1;
-    }
-}
 fn gpu_record_init() {
     let mut i: u16 = 0;
     while i < GPU_API_CB_WORDS * 2 {
@@ -590,13 +565,19 @@ fn gpu_record_reset(slot: u16) -> bool {
     }
     gpu_record_discard_list(slot);
     c[GPU_RECORD_PHASE] = RecordPhase::Ready as u16;
-    let mut i: u16 = GPU_RECORD_COMMAND_USED;
-    while i < GPU_API_CB_WORDS {
-        c[i] = 0;
-        i += 1;
+    // Keep the configured addresses and capacities. Clear the recording
+    // tail in whole vector stores, including both cached View words.
+    let zero = fix32::zero();
+    let block = vec4::new(zero, zero, zero, zero);
+    let mut i = GPU_API_CB_WORDS;
+    while i >= GPU_RECORD_COMMAND_USED + 8 {
+        i -= 8;
+        vec4::store_words(c, i, block);
     }
-    c[GPU_CB_VIEW_WORD] = 0;
-    c[GPU_CB_VIEW_BLOCKS] = 0;
+    while i > GPU_RECORD_COMMAND_USED {
+        i -= 1;
+        c[i] = 0;
+    }
     GPU_UNLIT_ASSET_ROW[slot * 8 + 1] = 0;
     GPU_DRAW_READ_PAIR[slot * 4 + 1] = 0;
     GPU_DRAW_READ_PAIR[slot * 4 + 3] = 0;

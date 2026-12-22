@@ -51,7 +51,15 @@ fn main(){gpu_record_init();check(gpu_arena_init(8192));check(gpu_record_configu
  check(gpu_bind_install(0,native,MODEL.as_array()));check(c[GPU_RECORD_VALID]&GPU_BIND_RESPONSE_VALID==0);
  native[GPU_SCRATCH_BILLBOARD]=0;check(gpu_bind_plan(0,native,MODEL.as_array(),PLAN.as_array()));
  check(PLAN[0u16]==8&&PLAN[5u16]==2);check(gpu_bind_install(0,native,MODEL.as_array()));
- check(gpu_record_close_pass(0));check(gpu_record_seal(0));halt(0x600d);}"#;
+ check(gpu_record_close_pass(0));check(gpu_record_seal(0));
+ // A four-word tail can read ahead only when earlier writes cannot feed it.
+ let mut span=COPY.as_array();let mut k=0u16;
+ while k<16{span[k]=k+1;k+=1;}
+ gpu_bind_copy(span,0,span,1,13);
+ check(span[8u16]==10&&span[11u16]==13&&span[12u16]==14&&span[13u16]==14);
+ gpu_bind_copy(span,1,span,0,5);
+ check(span[4u16]==2&&span[5u16]==2&&span[6u16]==8);
+ halt(0x600d);}"#;
 
 fn dma(base: u32, word: u32, local: u32, size: u32) -> u32 {
     0x10000000 | (((base * 128 + word * 2) / 32) << 10) | (local << 3) | (size << 1)
