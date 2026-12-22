@@ -1,0 +1,5 @@
+{
+  "name": "gp-mixed-skinning",
+  "private": true,
+  "dependencies": {"meshoptimizer": "1.3.0"}
+}
