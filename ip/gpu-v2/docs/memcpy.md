@@ -7,7 +7,7 @@ background copy scheduler.
 
 ## Command and descriptor
 
-Opcode12 uses bits6:0 for a32-byte local staging slot66..79; bits27:7 are zero.
+Opcode12 uses bits6:0 for a32-byte local staging slot66..115; bits27:7 are zero.
 The32-byte object has one meaningful little-endian qword:
 
 | Bits | Meaning |

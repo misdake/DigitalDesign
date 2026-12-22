@@ -1,4 +1,7 @@
 //! System-owned column RGB565 layout, in 128-byte sectors; shared by every producer and consumer.
+// Application data in the on-chip scratchpad, in 32-byte slots.
+pub const GPU_LOCAL_FIRST: u16 = 66;
+pub const GPU_LOCAL_END: u16 = 116;
 pub const GPU_ASSET_LOW_FIRST_SECTOR: u16 = 0x2000;
 pub const GPU_ASSET_LOW_END_SECTOR: u16 = 0x8000;
 pub const GPU_DOMAIN_FIRST_SECTOR: u16 = 0x8000;

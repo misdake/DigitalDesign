@@ -174,35 +174,38 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  .clk(clk),.reset(reset),.en(launch||step),.addr(launch?(launch_v?vertex_start:9'd128):next_pc),.q(control));
 `endif
  wire[5:0]read_uniform=control[61]?6'd23:ub;
- // V reuses the CFG read mux and the registered Q16.16 ACC. cb[1] is
- // the active payload page. The assembler forbids a Matrix store + CFG.
- wire [9:0] cfg_addr={cb,cfg_off[1]};
- `ifdef GPU_V2_CONTROL_UPLOAD
- wire indirect=control[62];
+ // All SP addresses are 64-bit rows. Only the mesh window follows the draw.
+ wire [8:0] cfg_addr={cb[7:0],cfg_off[1]};
+`ifdef GPU_V2_CONTROL_UPLOAD
+ wire [8:0] index_addr={acc[24],acc[24]?acc[23]:cb[1],acc[22:16]};
+ wire [8:0] cfg_or_table=control[62]?index_addr:cfg_addr;
 `else
- wire indirect=1'b0;
+ wire [8:0] cfg_or_table=cfg_addr;
 `endif
- wire [9:0] cfg_or_table=indirect ? {2'b00,cb[1],acc[22:16]} : cfg_addr;
- wire [9:0] la=l_src==1?{read_uniform,u_off[4:1]}:l_src==3?cfg_or_table:vp[10:1];
- wire [9:0] ra=(work_en||work_we)?{(SP_COMPACT?4'b0110:4'b1000),work_addr}:r_src==1?{read_uniform,u_off[4:1]}:r_src==3?cfg_or_table:vp[10:1];
- 
+ wire [8:0] uniform_addr={read_uniform[4:0],u_off[4:1]};
+ wire [8:0] la=l_src==1?uniform_addr:l_src==3?cfg_or_table:vp[9:1];
+ wire [8:0] ra=r_src==1?uniform_addr:r_src==3?cfg_or_table:vp[9:1];
+
 `ifdef GPU_V2_COMMAND_PORTS
  wire[35:0]source_rq;
  assign source_data={source_rq[31:0],lq[31:0]};
 `else
  assign source_data={rq[31:0],lq[31:0]};
 `endif
- wire [9:0] sp_la=source_take?source_addr:la;
- wire [9:0] sp_ra=source_take?source_addr:t32_active?{6'b011000,t32_ra}:ra;
- // SDP的工作写地址独立；T普通指令复用target低六位，不改变V跳转语义。
- wire [9:0] work_wa=t32_active?{6'b011000,t32_wa}:(SP_COMPACT&&triangle_mode)?{4'b0110,target[5:0]}:ra;
+ wire [8:0] sp_la=source_take?source_addr[8:0]:la;
+ wire [8:0] sp_ra=source_take?source_addr[8:0]:ra;
+ // Private work RAM shares the held right operand, never a BSRAM address.
+ wire work_read=step&&(t32_active?t32_re:work_en);
+ wire [3:0] work_ra=t32_active?t32_ra:work_addr[3:0];
+ wire [3:0] work_wa=t32_active?t32_wa:work_addr[3:0];
  rs_static_scratchpad #(.COMPACT(SP_COMPACT)) sp(
 `ifdef GPU_V2_COMMAND_PORTS
  .source_rq(source_rq),
 `endif
  .clk(clk),.reset(reset),.dma_we(dma_we&&dma_ready),.dma_addr(dma_addr),.dma_data(dma_data),
  .matrix_we(matrix_write),.matrix_index(control[67:63]),.matrix_data(matrix_data),
- .le(source_take||(step&&!t32_active&&l_src!=0)),.re(source_take||(step&&(t32_active?t32_re:(r_src!=0||work_en)))),.work_we(step&&(t32_active?t32_we:work_we)),.la(sp_la),.ra(sp_ra),.work_wa(work_wa),.work_data(t32_active?t32_wd:emit_data),.lq(lq),.rq(rq));
+ .le(source_take||(step&&!t32_active&&l_src!=0)),.re(source_take||(step&&!t32_active&&!work_en&&r_src!=0)),
+ .work_re(work_read),.work_ra(work_ra),.work_we(step&&(t32_active?t32_we:work_we)),.la(sp_la),.ra(sp_ra),.work_wa(work_wa),.work_data(t32_active?t32_wd:emit_data),.lq(lq),.rq(rq));
  wire [35:0] left=swap?rq:lq;wire [35:0] right=(swap&&!triangle_mode)?lq:rq;
  reg [31:0] origin_x,origin_y,origin_z;reg [4:0] quant_shift;reg normal18;
  reg [31:0] unpacked;reg [2:0] unpack_kind;reg [1:0] phase;reg [31:0] origin;

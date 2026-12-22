@@ -343,10 +343,10 @@ fn gpu_bind_code(slot: u16, plan: Array<u16>, mut code: Array<u16>) -> u16 {
         at += 2;
     }
     if changes & (GPU_BIND_PLAN_VIEW | 1) != 0 {
-        let mut local: u16 = 95;
+        let mut local: u16 = GPU_PACKET_SCENE_LOCAL;
         let mut size: u16 = 0;
         if changes & GPU_BIND_PLAN_VIEW != 0 {
-            local = 92;
+            local = GPU_PACKET_VIEW_LOCAL;
             size = 2;
         }
         gpu_packet_dma(code, at, c, plan[GPU_BIND_PLAN_VIEW_OFFSET], local, size);
@@ -369,12 +369,12 @@ fn gpu_bind_code(slot: u16, plan: Array<u16>, mut code: Array<u16>) -> u16 {
         at += 2;
     }
     if changes & 1 != 0 {
-        code[at] = 128 | 95;
+        code[at] = 128 | GPU_PACKET_SCENE_LOCAL;
         code[at + 1] = 0x5000;
         at += 2;
     }
     if changes & 2 != 0 {
-        code[at] = 128 | 83;
+        code[at] = 128 | GPU_PACKET_MATERIAL_LOCAL;
         code[at + 1] = 0x6000;
         at += 2;
     }

@@ -51,7 +51,7 @@ always @(posedge clk)begin
   if(dut.work_valid&&dut.work_ready&&ce)begin work_accepts=work_accepts+1;if(first==0)first=cycle;end
   if(dut.work_done)work_completes=work_completes+1;
   if(dut.mesh_done)mesh_done_count=mesh_done_count+1;
-  if(dut.dma_we&&dut.dma_addr<448)begin
+  if(dut.dma_we&&dut.dma_addr<464)begin
    if(wi>=@NWORDS@||dut.dma_addr!==expected[wi][72:64]||dut.dma_data!==expected[wi][63:0])
     $fatal(1,"scratch write %0d addr%0d/%0d data%h/%h",wi,dut.dma_addr,expected[wi][72:64],dut.dma_data,expected[wi][63:0]);
    wi=wi+1;last=cycle;

@@ -14,7 +14,7 @@ reg[21:0]cache_source=22'h3000,work_source=0;
 reg[6:0]work_destination=66;reg[1:0]work_size=2;reg[2:0]work_blocks=0;
 wire cache_ready,cache_done,cache_done_bank,work_ready,work_busy,work_done,mesh_begin,mesh_done,mesh_slot;
 wire mesh_begin_slot,mesh_done_slot;
-wire uniform_done,mesh_loading,idle,fault,dma_we;wire[1:0]uniform_bank;
+wire local_done,mesh_loading,idle,fault,dma_we;wire[8:0]local_span;
 wire[8:0]dma_addr;wire[63:0]dma_data;
 wire request_valid,request_ready,response_valid,response_last,response_error,response_bad;
 wire[21:0]request_address;wire[1:0]request_count;wire[63:0]response_data;
@@ -44,7 +44,7 @@ always @(posedge clk)if(!reset&&trace_fd)$fdisplay(trace_fd,
  {ce,stop,request_valid,request_ready,response_valid,response_last,response_error,response_bad},
  {request_address,request_count}, {ro_request_valid,ro_request_ready,ro_response_valid,ro_response_last,ro_response_error},
  {ro_address,ro_count},ro_data,{dma_we,dma_addr},dma_data,
- {cache_done,cache_done_bank,work_done,mesh_begin,mesh_done,uniform_done,uniform_bank,idle,work_busy,fault,router_fault},
+ {cache_done,cache_done_bank,work_done,mesh_begin,mesh_done,local_done,local_span,idle,work_busy,fault,router_fault},
  {dma.put,dma.issued,dma.retired,dma.rp,dma.rh,dma.cursor,dma.next_destination},
  {dma.offer,dma.offer_cache,dma.offer_last,dma.oa,dma.od,dma.oc},
  {dma.rk[0],dma.rk[1],dma.rl[0],dma.rl[1]},
@@ -53,7 +53,7 @@ always @(posedge clk)if(!reset&&trace_fd)$fdisplay(trace_fd,
  {router.fused,router.fdata_done,router.fbeat,router.fb_write,router.fb_bad},
  {cache_valid,cache_ready,work_valid,work_ready},work_source,{work_destination,work_size,work_blocks});
 integer mode=0,cycle=0,pi=0,pn=0,pa=0,missing_hold=0,requests=0,terminals=0,writes=0;
-integer cache_events=0,work_events=0,mesh_events=0,uniform_events=0,ce0writes=0,missing_checks=0;
+integer cache_events=0,work_events=0,mesh_events=0,local_events=0,ce0writes=0,missing_checks=0;
 integer job=0,k,n,target,source,expected_writes=0;
 reg active=0,held=0,cache_injected=0,cache_accepted=0;
 reg[23:0]old_request;
@@ -117,7 +117,7 @@ always @(posedge clk)begin
   if(cache_done)cache_events=cache_events+1;
   if(work_done)work_events=work_events+1;
   if(mesh_done)mesh_events=mesh_events+1;
-  if(uniform_done)uniform_events=uniform_events+1;
+  if(local_done)local_events=local_events+1;
  end
 end
 task tick;begin @(negedge clk);#1;end endtask
@@ -145,34 +145,34 @@ initial begin
   // The maximum mesh spans eight payload bursts. Queue a second job before
   // retirement and insert command-cache traffic between mesh payload bursts.
   expect_copy(260,'h2000,4);expect_copy(128,'h2040,128);
-  expect_copy(320,'h1000,16);expect_copy(464,'h3000,16);
+  expect_copy(320,'h1000,16);expect_copy(496,'h3000,16);
   launch('h2000,0,1,7,2);launch('h1000,80,0,0,2);
   if(work_events!=0)$fatal(1,"second job was not accepted before mesh retirement");
   drain;
-  if(requests!=11||terminals!=11||work_events!=2||mesh_events!=1||uniform_events!=1||cache_events!=1||
+  if(requests!=11||terminals!=11||work_events!=2||mesh_events!=1||local_events!=1||cache_events!=1||
      writes!=expected_writes||ce0writes==0||fault||router_fault)
    $fatal(1,"maximum mesh/interleaved job conservation");
   for(k=0;k<512;k=k+1)if(allowed[k]&&!seen[k])$fatal(1,"missing interleaved target RAM write %0d",k);
  end else if(mode==0)begin
-  job=1;expect_copy(264,'h1000,16);expect_copy(464,'h3000,16);launch('h1000,66,0,0,2);if(mode==7)stop=1;drain;
+  job=1;expect_copy(264,'h1000,16);expect_copy(496,'h3000,16);launch('h1000,66,0,0,2);if(mode==7)stop=1;drain;
   if(cache_events!=1||work_events!=1||requests!=2)$fatal(1,"cache insertion conservation");
   job=2;expect_copy(280,'h1020,8);launch('h1020,70,0,0,1);drain;
   job=3;expect_copy(320,'h1000,16);launch('h1000,80,0,0,2);drain;
   job=4;expect_copy(304,'h1010,4);launch('h1010,76,0,0,0);drain;
   job=5;expect_copy(260,'h2000,4);expect_copy(128,'h2040,32);launch('h2000,0,1,1,2);drain;
-  if(work_events!=5||mesh_events!=1||uniform_events!=1||cache_events!=1||writes!=expected_writes||ce0writes==0||fault||router_fault)
-   $fatal(1,"valid DMA conservation writes%0d expected%0d done%0d mesh%0d uniform%0d",writes,expected_writes,work_events,mesh_events,uniform_events);
+  if(work_events!=5||mesh_events!=1||local_events!=4||cache_events!=1||writes!=expected_writes||ce0writes==0||fault||router_fault)
+   $fatal(1,"valid DMA conservation writes%0d expected%0d done%0d mesh%0d local%0d",writes,expected_writes,work_events,mesh_events,local_events);
   for(k=0;k<512;k=k+1)if(allowed[k]&&!seen[k])$fatal(1,"missing target RAM write %0d",k);
  end else begin
   expect_copy(264,'h1000,mode==1?2:mode==2?15:mode==3||mode==4?3:mode==9?15:0);
   launch('h1000,66,0,0,2);if(mode==7)stop=1;drain;
-  if(requests!=(mode==7?0:1)||terminals!=(mode==7?0:1)||writes!=expected_writes||cache_events||work_events||mesh_events||uniform_events)
+  if(requests!=(mode==7?0:1)||terminals!=(mode==7?0:1)||writes!=expected_writes||cache_events||work_events||mesh_events||local_events)
    $fatal(1,"failed/stopped transaction published or escaped req%0d term%0d writes%0d expected%0d",requests,terminals,writes,expected_writes);
   if(mode<=3&&(!fault||!router_fault))$fatal(1,"framing/error did not fault");
   if(mode==2&&missing_checks<3)$fatal(1,"missing LAST hold not exercised");
  end
- $display("PASS DMA_STREAM mode=%0d cycles=%0d requests=%0d terminals=%0d writes=%0d cache=%0d work=%0d mesh=%0d uniform=%0d CE0writes=%0d missing_hold=%0d fault=%0d",
-  mode,cycle,requests,terminals,writes,cache_events,work_events,mesh_events,uniform_events,ce0writes,missing_checks,fault);
+ $display("PASS DMA_STREAM mode=%0d cycles=%0d requests=%0d terminals=%0d writes=%0d cache=%0d work=%0d mesh=%0d local=%0d CE0writes=%0d missing_hold=%0d fault=%0d",
+  mode,cycle,requests,terminals,writes,cache_events,work_events,mesh_events,local_events,ce0writes,missing_checks,fault);
  $finish;
 end
 endmodule

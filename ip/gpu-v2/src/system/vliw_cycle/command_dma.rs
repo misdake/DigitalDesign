@@ -4,7 +4,7 @@ use super::{require, ContractError, Request, Response};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cache {
     pub valid: bool,
-    /// Sector-aligned halfword source; bit0 selects the table's RAM rows480..495.
+    /// Sector-aligned halfword source; bit0 selects the table's RAM rows464..479.
     pub source_halfword: u32,
     pub bank: bool,
 }
@@ -42,8 +42,8 @@ pub struct Output {
     pub mesh_slot: bool,
     pub mesh_begin_slot: bool,
     pub mesh_done_slot: bool,
-    pub uniform_done: bool,
-    pub uniform_bank: u8,
+    pub local_done: bool,
+    pub local_span: u16,
     pub ram_write: bool,
     #[cfg(feature = "geometry-control-upload")]
     pub program_write: bool,
@@ -233,7 +233,7 @@ impl Dma {
             n.pulses.work_done = false;
             n.pulses.mesh_begin = false;
             n.pulses.mesh_done = false;
-            n.pulses.uniform_done = false;
+            n.pulses.local_done = false;
             if accept {
                 let w = i.work;
                 n.jobs[(self.put & 1) as usize] = Job {
@@ -263,9 +263,9 @@ impl Dma {
                         last: false,
                         source: (i.cache.source_halfword >> 4) & 0x3ffff,
                         destination: if i.cache.source_halfword & 1 != 0 {
-                            480
+                            super::super::scratch::SEGMENTS
                         } else {
-                            448 | (u16::from(i.cache.bank) << 4)
+                            super::super::scratch::COMMANDS | (u16::from(i.cache.bank) << 4)
                         },
                         count: 3,
                     };
@@ -339,9 +339,9 @@ impl Dma {
                         if j.mesh {
                             n.pulses.mesh_done = true;
                             n.pulses.mesh_done_slot = j.page;
-                        } else if j.size != 3 && j.destination >> 4 == 5 && j.destination & 3 == 0 {
-                            n.pulses.uniform_done = true;
-                            n.pulses.uniform_bank = (j.destination >> 2) & 3;
+                        } else if j.size != 3 {
+                            n.pulses.local_done = true;
+                            n.pulses.local_span = u16::from(j.destination) << 2 | u16::from(j.size);
                         }
                     }
                 }
@@ -397,6 +397,6 @@ fn writable_store_is_not_a_uniform_or_scratch_write() {
             dma.clock(i).unwrap();
         }
         let o = dma.outputs(Input::default());
-        assert!(o.work_done && o.idle && !o.uniform_done && !o.mesh_done);
+        assert!(o.work_done && o.idle && !o.local_done && !o.mesh_done);
     }
 }

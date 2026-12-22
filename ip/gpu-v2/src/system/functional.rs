@@ -535,7 +535,6 @@ struct State {
     render: Option<shading::RenderState>,
     pages: [Option<geometry::Meshlet>; 2],
     page_sources: [u32; 2],
-    uniforms: [bool; 4],
     all_fence: bool,
     stored: bool,
     report: Report,
@@ -555,7 +554,6 @@ impl Default for State {
             render: None,
             pages: [None, None],
             page_sources: [0; 2],
-            uniforms: [false; 4],
             all_fence: false,
             stored: false,
             report: Report::default(),
@@ -580,14 +578,13 @@ impl State {
         let slot = (word & 127) as usize;
         let extended = !ranged_ui && word & 128 != 0;
         let extended_valid = match word >> 28 {
-            5 => word == Command::set_scene().0,
+            5 => Command::set_scene_at((slot * 4) as u16).is_ok_and(|c| c.0 == word),
             6 => Command::set_material((slot * 4) as u16).is_ok_and(|c| c.0 == word),
             _ => false,
         };
         if (extended && !extended_valid)
             || (!extended
-                && (!(66..80).contains(&slot)
-                    || slot + N.div_ceil(32) > 80
+                && (!crate::system::scratch::data_slots(slot as u32, N.div_ceil(32) as u32)
                     || (!ranged_ui && word & 0x0fff_ff80 != 0)))
         {
             return Err("object instruction encoding/range".into());
@@ -625,21 +622,21 @@ impl State {
                 let range = bounds(memory, source as usize / 2, count)?;
                 self.charge(count, maximum)?;
                 let data = memory.read(range)?;
-                if slot < 96 && slot * 16 + count > 80 * 16 {
-                    // U22 contains the derived transform, never the draw tint.
-                    // A full refresh of the same World may change just its
-                    // raster suffix (words 26..31), including color at 30.
-                    self.prepared = self.prepared.filter(|prepared| {
-                        slot == 80 + 4 * prepared.slot
-                            && count == 64
-                            && data[..52] == self.local[slot * 16..slot * 16 + 52]
-                    });
-                }
+                // Only aliases of this prepared draw's source, result or View
+                // affect reuse. A material-only replacement keeps the transform.
+                self.prepared = self.prepared.filter(|prepared| {
+                    let first = slot * 16;
+                    let last = first + count;
+                    let world = prepared.slot * 64;
+                    let overlaps = |lo, hi| first < hi && lo < last;
+                    !overlaps(22 * 64, 24 * 64)
+                        && (!overlaps(world, world + 52)
+                            || first == world
+                                && count == 64
+                                && data[..52] == self.local[world..world + 52])
+                });
                 self.local[slot * 16..slot * 16 + count].copy_from_slice(data);
                 self.loaded[slot..slot + size as usize / 32].fill(true);
-                if slot >= 80 && slot.is_multiple_of(4) && size == 128 {
-                    self.uniforms[(slot - 80) / 4] = true;
-                }
             }
             2 => {
                 let source = (word >> 12) & 65535;
@@ -651,11 +648,20 @@ impl State {
                 let header = bounds(memory, source as usize * 64, 16)?;
                 let payload = bounds(memory, source as usize * 64 + 64, bytes as usize / 2)?;
                 self.charge(16 + bytes as usize / 2, maximum)?;
-                self.pages[slot] = Some(geometry::Meshlet::decode_profile(
+                let payload = memory.read(payload)?;
+                let mesh = geometry::Meshlet::decode_profile(
                     self.resident,
                     memory.read(header)?,
-                    memory.read(payload)?,
-                )?);
+                    payload,
+                )?;
+                // Only an embedded block is needed by the functional model.
+                if mesh.uniform < 16 {
+                    let src = (mesh.uniform - 8) * 64;
+                    let dst = slot * 512 + src;
+                    self.local[dst..dst + 64].copy_from_slice(&payload[src..src + 64]);
+                }
+                self.prepared = self.prepared.filter(|p| p.slot / 8 != slot);
+                self.pages[slot] = Some(mesh);
                 self.page_sources[slot] = source * 128;
             }
             3 => {
@@ -681,10 +687,14 @@ impl State {
                     .as_ref()
                     .ok_or("DRAW_MESHLET needs a loaded input page")?
                     .clone();
-                if !self.uniforms[mesh.uniform] {
+                let block = usize::from(crate::system::scratch::resolve_block(
+                    mesh.uniform as u8,
+                    slot != 0,
+                ));
+                if block >= 16 && !self.loaded[block * 4..block * 4 + 4].iter().all(|v| *v) {
                     return Err("DRAW_MESHLET needs a loaded Instance128".into());
                 }
-                let start = (80 + mesh.uniform * 4) * 16;
+                let start = block * 64;
                 let mut uniform: [u32; 32] = std::array::from_fn(|i| {
                     u32::from(self.local[start + 2 * i])
                         | (u32::from(self.local[start + 2 * i + 1]) << 16)
@@ -697,7 +707,7 @@ impl State {
                 let position_only = self.short_unlit && entry == 0x198;
                 if reuse {
                     let cached = self.prepared.ok_or("no prepared World")?;
-                    if cached.slot != mesh.uniform
+                    if cached.slot != block
                         || cached.billboard != mesh.is_billboard()
                         || cached.vertical != (word & 4 != 0)
                         || (cached.position_only && !position_only)
@@ -708,8 +718,8 @@ impl State {
                     uniform = cached.uniform;
                     uniform[22] = tint;
                 } else if world {
-                    if mesh.uniform > 1 || !self.uniforms[3] {
-                        return Err("World draw needs World20/21 and a loaded View23".into());
+                    if matches!(block, 22 | 23) || !self.loaded[92..96].iter().all(|v| *v) {
+                        return Err("World draw needs a distinct source and a loaded View23".into());
                     }
                     let view_start = 368 * 4;
                     let view = std::array::from_fn(|i| {
@@ -729,7 +739,7 @@ impl State {
                             .ok_or("World needs Scene")?
                             .set_response((uniform[24] >> 8) as u16, (uniform[25] >> 8) as u16);
                     }
-                    self.uniforms[2] = false;
+                    self.loaded[88..92].fill(false);
                     if mesh.vertex_count() != 0 {
                         self.charge(70, maximum)?;
                         for (i, value) in uniform[..22].iter().copied().enumerate() {
@@ -750,7 +760,7 @@ impl State {
                 }
                 if world && !reuse && mesh.vertex_count() != 0 {
                     self.prepared = Some(PreparedWorld {
-                        slot: mesh.uniform,
+                        slot: block,
                         billboard: mesh.is_billboard(),
                         vertical: word & 4 != 0,
                         position_only,
@@ -1002,7 +1012,7 @@ mod reuse_tests {
         ] {
             let mut state = State {
                 prepared: Some(PreparedWorld {
-                    slot: 0,
+                    slot: 20,
                     billboard: false,
                     vertical: false,
                     position_only: true,

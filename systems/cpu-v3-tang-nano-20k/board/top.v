@@ -459,53 +459,6 @@ __DATA_CACHE__ u_data_cache (
     .maintenance_error(dcache_maintenance_error),
     .valid_sweep(dcache_valid_sweep)
 );
-__CPU_V3_CORE__ #(.INITIAL_CODE_SEGMENT(16'd7)) u_core (
-    .clk(clk),
-    .reset(reset),
-    // Maintenance blocks architectural CPU progress only. The D-cache,
-    // arbiter, DMA, display, and SDRAM adapter keep using clk normally. The
-    // core is also held while the RAM16 valid arrays sweep-clear, because the
-    // D-cache cannot accept requests until every stale line is invalid.
-    .hold(!boot_done || sysctl_cpu_hold || dcache_valid_sweep),
-    .instruction_request_ready(core_instruction_request_ready),
-    .instruction_response_valid(core_instruction_response_valid),
-    .instruction_data(core_instruction_data),
-    .instruction_error(core_instruction_error),
-    .data_request_ready(core_data_request_ready),
-    .data_response_valid(core_data_response_valid),
-    .data_read_data(core_data_read_data),
-    .data_error(core_data_error),
-    .data_line_copy_ready(dcache_line_copy_ready),
-    .data_cache_command_error(dcache_maintenance_error),
-    .device_read_data(device_read_data),
-    .instruction_request_valid(core_instruction_request_valid),
-    .instruction_address(core_instruction_address),
-    .instruction_response_ready(core_instruction_response_ready),
-    .data_request_valid(core_data_request_valid),
-    .data_write(core_data_write),
-    .data_address(core_data_address),
-    .data_write_data(core_data_write_data),
-    .data_response_ready(core_data_response_ready),
-    .data_line_copy_valid(core_data_line_copy_valid),
-    .data_line_copy_source(core_data_line_copy_source),
-
-    .data_line_clean_valid(core_data_line_clean_valid),
-    .data_line_clean_address(core_data_line_clean_address),
-    .device_index(device_index),
-    .device_channel(device_channel),
-    .device_read_enable(device_read_enable),
-    .device_write_enable(device_write_enable),
-    .device_write_data(device_write_data),
-    .halted(halted),
-    .halt_signal(halt_signal),
-    .fault(faulted),
-    .fault_code(fault_code),
-    .fault_pc(fault_pc),
-    .pc(pc),
-    .code_segment(code_segment),
-    .data_segment(data_segment),
-    .retired_words(retired_words)
-);
 __GPU__ u_gpu (
     .clk(clk),
     // GPU state uses synchronous initialization, unlike declaration-initialized CPU state.
@@ -700,6 +653,53 @@ __FRAMEBUFFER_HDMI__ u_display (
     .tmds_clk_n(tmds_clk_n),
     .tmds_data_p(tmds_data_p),
     .tmds_data_n(tmds_data_n)
+);
+__CPU_V3_CORE__ #(.INITIAL_CODE_SEGMENT(16'd7)) u_core (
+    .clk(clk),
+    .reset(reset),
+    // Maintenance blocks architectural CPU progress only. The D-cache,
+    // arbiter, DMA, display, and SDRAM adapter keep using clk normally. The
+    // core is also held while the RAM16 valid arrays sweep-clear, because the
+    // D-cache cannot accept requests until every stale line is invalid.
+    .hold(!boot_done || sysctl_cpu_hold || dcache_valid_sweep),
+    .instruction_request_ready(core_instruction_request_ready),
+    .instruction_response_valid(core_instruction_response_valid),
+    .instruction_data(core_instruction_data),
+    .instruction_error(core_instruction_error),
+    .data_request_ready(core_data_request_ready),
+    .data_response_valid(core_data_response_valid),
+    .data_read_data(core_data_read_data),
+    .data_error(core_data_error),
+    .data_line_copy_ready(dcache_line_copy_ready),
+    .data_cache_command_error(dcache_maintenance_error),
+    .device_read_data(device_read_data),
+    .instruction_request_valid(core_instruction_request_valid),
+    .instruction_address(core_instruction_address),
+    .instruction_response_ready(core_instruction_response_ready),
+    .data_request_valid(core_data_request_valid),
+    .data_write(core_data_write),
+    .data_address(core_data_address),
+    .data_write_data(core_data_write_data),
+    .data_response_ready(core_data_response_ready),
+    .data_line_copy_valid(core_data_line_copy_valid),
+    .data_line_copy_source(core_data_line_copy_source),
+
+    .data_line_clean_valid(core_data_line_clean_valid),
+    .data_line_clean_address(core_data_line_clean_address),
+    .device_index(device_index),
+    .device_channel(device_channel),
+    .device_read_enable(device_read_enable),
+    .device_write_enable(device_write_enable),
+    .device_write_data(device_write_data),
+    .halted(halted),
+    .halt_signal(halt_signal),
+    .fault(faulted),
+    .fault_code(fault_code),
+    .fault_pc(fault_pc),
+    .pc(pc),
+    .code_segment(code_segment),
+    .data_segment(data_segment),
+    .retired_words(retired_words)
 );
 endmodule
 

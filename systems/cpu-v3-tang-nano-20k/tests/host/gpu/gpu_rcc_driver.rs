@@ -473,7 +473,11 @@ fn main() {
  check(gpu_command_meshlet(out.add(4),65527,1,8));
  check(!gpu_command_meshlet(out.add(6),65528,1,8));
  check(gpu_command_set(out.add(8),5,312));
- check(!gpu_command_set(out.add(10),5,316));
+ check(gpu_command_set(out.add(10),5,316));
+ check(gpu_command_set(out.add(10),5,456));
+ check(!gpu_command_set(out.add(18),5,460));
+ check(gpu_command_dma(out.add(16),0xff80,0x7f,448,128));
+ check(!gpu_command_dma(out.add(16),0xff80,0x7f,452,128));
  check(gpu_command_draw(out.add(12),1));
  check(gpu_command_fixed(out.add(14),8,0xcafe,1));
  check(gpu_build_clear(view_of(&mut c),34816,36864,0x1234,0xabcd));
@@ -540,12 +544,14 @@ fn main() {
         (0, GpuCommand::dma_local(0x7fff80, 368, 128).unwrap()),
         (8, GpuCommand::dma_meshlet(65527 * 128, 1, 1024).unwrap()),
         (16, GpuCommand::set_global(312).unwrap()),
+        (20, GpuCommand::set_global(456).unwrap()),
+        (32, GpuCommand::dma_local(0x7fff80, 448, 128).unwrap()),
         (24, GpuCommand::draw_meshlet(1).unwrap()),
         (28, GpuCommand::clear(true, 0xcafe)),
     ] {
         assert_eq!(bytes(&cpu, 0x4500 + offset / 2, 4), expected.encode());
     }
-    for word in [0x4502, 0x4506, 0x450a] {
+    for word in [0x4502, 0x4506, 0x4512] {
         assert_eq!(bytes(&cpu, word, 4), [0; 4]);
     }
     assert_eq!(

@@ -68,7 +68,8 @@ fn main(){
  check(s.cpu.add(3).read(0)==0);check(s.cpu.add(15).read(0)==0);}
  check(gpu_encode_memcpy_command(view_of(&mut s),16,68));
  unsafe{check(s.cpu.add(16).read(0)==68);check(s.cpu.add(17).read(0)==0xc000);}
- check(!gpu_encode_memcpy_command(view_of(&mut s),16,80));
+ check(gpu_encode_memcpy_command(view_of(&mut s),16,115));
+ check(!gpu_encode_memcpy_command(view_of(&mut s),16,116));
  check(!gpu_encode_memcpy_command(view_of(&mut s),17,68));
  check(!gpu_encode_memcpy(view_of(&mut s),1,0,4,4));
  unsafe{check(s.cpu.read(0)==0x1000);}

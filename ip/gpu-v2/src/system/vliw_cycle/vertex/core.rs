@@ -467,24 +467,26 @@ impl Core {
         let source_ready =
             !r.busy && !i.reset && !i.start_v && !i.start_t && i.source_address & 512 == 0;
         let source_take = i.ce && i.source_read && source_ready;
-        let work = c.field("work_en") != 0 || c.field("work_we") != 0;
+        let work_read = c.field("work_en") != 0;
         let address = |src| match src {
             1 => {
                 (u16::from(if c.bit(61) { 23 } else { r.uniform_base }) << 4)
                     | u16::from(c.field("u_off") >> 1)
             }
-            // Match the registered ACC and active meshlet page on both CFG ports.
             #[cfg(feature = "geometry-control-upload")]
-            3 if c.bit(62) => ((r.config_base & 2) << 6) | r.acc.slice(16, 7).value as u16,
+            3 if c.bit(62) => {
+                let row = r.acc.slice(16, 9).value as u16;
+                if row < 256 {
+                    ((r.config_base & 2) << 6) | (row & 127)
+                } else {
+                    row
+                }
+            }
             3 => (r.config_base << 1) | u16::from(c.field("cfg_off") >> 1),
             _ => r.vertex_pointer >> 1,
         };
-        let la = address(l) & 1023;
-        let ra = if work {
-            384 | u16::from(c.field("work_addr"))
-        } else {
-            address(rr) & 1023
-        };
+        let la = address(l) & 511;
+        let ra = address(rr) & 511;
         let left = if c.field("swap") != 0 {
             self.input.right_q()
         } else {
@@ -645,20 +647,19 @@ impl Core {
                 matrix_index: ((r.control >> 63) & 31) as u8,
                 matrix_data: r.acc.slice(16, 32),
                 left_read: source_take || step && !r.triangle_mode && l != 0,
-                right_read: source_take
-                    || step
-                        && if r.triangle_mode {
-                            t.work_read
-                        } else {
-                            rr != 0 || c.field("work_en") != 0
-                        },
+                right_read: source_take || step && !r.triangle_mode && !work_read && rr != 0,
                 left_address: if source_take { i.source_address } else { la },
-                right_address: if source_take {
-                    i.source_address
-                } else if r.triangle_mode {
-                    384 | t.work_ra
+                right_address: if source_take { i.source_address } else { ra },
+                work_read: step
+                    && if r.triangle_mode {
+                        t.work_read
+                    } else {
+                        work_read
+                    },
+                work_ra: if r.triangle_mode {
+                    t.work_ra
                 } else {
-                    ra
+                    c.field("work_addr") as u16 & 15
                 },
                 work_write: step
                     && if r.triangle_mode {
@@ -666,7 +667,11 @@ impl Core {
                     } else {
                         c.field("work_we") != 0
                     },
-                work_address: if r.triangle_mode { 384 | t.work_wa } else { ra },
+                work_address: if r.triangle_mode {
+                    t.work_wa
+                } else {
+                    c.field("work_addr") as u16 & 15
+                },
                 work_data: if r.triangle_mode {
                     t.work_data
                 } else {
@@ -1050,7 +1055,7 @@ mod tests {
 
     #[cfg(feature = "geometry-control-upload")]
     #[test]
-    fn indexed_cfg_uses_registered_acc_and_stays_inside_the_active_page() {
+    fn indexed_rows_relocate_only_the_mesh_window() {
         let mut core = Core::default();
         let input = CoreInput {
             ce: true,
@@ -1059,12 +1064,18 @@ mod tests {
         core.regs.busy = true;
         for slot in 0..2 {
             core.regs.config_base = 129 + slot * 2;
-            for row in 0..128 {
+            for row in 0..512 {
                 core.regs.control = unpack_control(0, (1 << 62) | 15);
-                core.regs.acc = Bits::new(((row as u64 | 0x780) << 16) | 0xffff, 54);
+                core.regs.acc = Bits::new(((row as u64 | 0x600) << 16) | 0xffff, 54);
                 let ports = core.comb(input).ports;
-                assert_eq!(ports.left_address, slot * 128 + row);
-                assert_eq!(ports.right_address, slot * 128 + row);
+                let expected = if row < 256 {
+                    slot * 128 + row % 128
+                } else {
+                    row
+                };
+                assert_eq!(ports.left_address, expected);
+                assert_eq!(ports.right_address, expected);
+                assert!(!ports.work_read);
             }
             core.regs.control = (2 << 9) | 15;
             let ports = core.comb(input).ports;

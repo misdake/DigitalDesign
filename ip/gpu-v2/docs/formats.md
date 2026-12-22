@@ -11,10 +11,10 @@ addresses before conversion at the memory wrapper. Never interchange these units
 | --- | --- |
 | Page p payload | `128*p`, capacity 128 qwords (1024 bytes) |
 | Page p metadata | `256+4*p`, four qwords |
-| Matrix/config area | Starts at 320, up to 64 qwords |
-| Uniform base b | `16*b`; b is 20..23 |
+| Legacy descriptor matrix/config area | Starts at 320, up to 64 qwords |
+| Legacy descriptor uniform base b | `16*b`; b is 20..23 |
 
-There are two payload pages, for 2 KiB total. A descriptor always writes config
+There are two payload pages, for 2 KiB total. The legacy descriptor writes config
 from local qword 320; `config_bytes` selects how much of that area to refresh.
 Metadata selects the matrix block used by a meshlet.
 
@@ -233,8 +233,18 @@ meshlet controller retains its runtime header and reference checks. The DMA
 completion only publishes a completely transferred page; it does not certify
 arbitrary asset bytes as valid geometry.
 
-Instance128 is copied directly to one of the existing uniform blocks320..383,
-using an aligned 128-byte local copy. Metadata chooses uniform_base20..23.
+Instance128 uses a 128-byte block. The standard layout uses selectors 20..23.
+On the writable command profile, metadata bits 21:16 accept two forms.
+
+| Selector b | Where the CP and vertex program read constants |
+| --- | --- |
+| 8..15 | Payload sector `b - 8` of the current page. Include the complete sector in the meshlet DMA. |
+| 17..28 | Absolute scratch rows `16*b..16*b+15` populated by data DMA. |
+
+Selector 9, for example, packs one sector of geometry followed by one
+Instance128. Upload the header plus two sectors. The same record works on
+A and B, without a separate constant upload. The other selectors are invalid.
+The fixed profile retains selectors 20..23.
 Changing a uniform happens between V/T invocations. Global/render replacement
 requires the separate full-render wait described in [commands](/ip/gpu-v2/docs/commands.md).
 

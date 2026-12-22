@@ -185,12 +185,15 @@ def cases(reuse, short_unlit=False):
     lines.append("program_we=0;")
     for slot in (0, 1):
         lines.append(f"cfg_base={129+2*slot};")
-        for row in (0, 7, 127):
-            lo = 0x12340000 + slot*128 + row
+        # Exercise both mesh pages and the entire private-data boundary.
+        # Row 384 used to select work RAM on R. Neither bank may alias it.
+        for row in (128, 135, 255, 264, 319, 383, 384, 447, 448, 463):
+            physical = slot*128 + row-128 if row < 256 else row
+            lo = 0x12340000 + physical
             hi = lo ^ 0xffffffff
-            load(320, [1, ((row+128) << 16) | 0x1234])
-            load(slot*128+row, [lo, hi])
-            lines.append(f"addr={(1-slot)*128+row};data=64'hbad;")
+            load(320, [1, (row << 16) | 0x1234])
+            load(physical, [lo, hi])
+            lines.append(f"addr={(1-slot)*128+(row & 127)};data=64'hbad;")
             run(1, 32, 8, len(program), [lo, hi, 1, 0, lo])
     return "\n".join(lines),results
 

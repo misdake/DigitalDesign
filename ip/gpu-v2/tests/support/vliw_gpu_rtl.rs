@@ -152,13 +152,18 @@ pub fn fields(e: &Edge) -> Vec<Pin> {
     pin!("obs_pc", 6, e.pc, true);
     pin!("obs_cache_pages", 2, e.pages, true);
     pin!("obs_page_valid", 2, e.installed.3, true);
-    pin!("obs_uniform_valid", 4, e.installed.4, true);
-    pin!("obs_page_uniform", 4, e.installed.5, true);
+    pin!("obs_local_valid", 50, e.installed.4, true);
+    pin!("obs_page_uniform", 10, e.installed.5, true);
     pin!("obs_object_index", 2, e.installed.6, true);
     pins
 }
 pub fn production(p: &[Pin]) -> String {
-    let mut s = source::complete().to_owned();
+    let mut s = String::new();
+    if cfg!(feature = "geometry-control-upload") {
+        s.push_str("`define GPU_V2_CONTROL_UPLOAD\n");
+    }
+    s.push_str(source::complete());
+    s.push_str("\n`undef GPU_V2_CONTROL_UPLOAD\n");
     let library = std::path::PathBuf::from(
         std::env::var_os("GOWIN_HOME").expect("GOWIN_HOME for fixed native Group35"),
     )

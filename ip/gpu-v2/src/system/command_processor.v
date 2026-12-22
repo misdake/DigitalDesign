@@ -10,7 +10,7 @@ module gpu_command_processor(
  output work_valid,input work_ready,output work_mesh,output[21:0]work_source,
  output[6:0]work_destination,output[1:0]work_size,output[2:0]work_blocks,output work_slot,
  input work_busy,dma_idle,dma_fault,mesh_loading,mesh_begin,mesh_done,mesh_slot,mesh_begin_slot,mesh_done_slot,
- input uniform_done,input[1:0]uniform_bank,
+ input local_done,input[8:0]local_span,
  input header_we,header_slot,input[63:0]header_data,
 `ifdef GPU_V2_CONTROL_UPLOAD
  output [6:0]draw_entry,
@@ -47,7 +47,22 @@ module gpu_command_processor(
  reg[16:0]diagnostic_pc,limit;reg count_seen;
 `endif
  reg fetch_bank,cache_inflight;reg[1:0]cache_pages,page_valid;
- reg[3:0]uniform_valid,page_uniform;
+ // Simulation proof only. Hardware relies on ordered retirement and the
+ // driver's ownership contract, never a per-slot hardware scoreboard.
+`ifndef SYNTHESIS
+ reg[115:66] local_valid;
+ wire[6:0] first_slot=local_span[8:2];
+ always @(posedge clk)begin
+  if(reset||(submit&&submit_ready))local_valid<=0;
+  else if(local_done)case(local_span[1:0])
+   0:local_valid[first_slot]<=1;
+   1:local_valid[first_slot+:2]<=3;
+   2:local_valid[first_slot+:4]<=15;
+  endcase
+  else if(ce&&start&&meshlet_ready&&world_transform)local_valid[91:88]<=0;
+ end
+`endif
+ reg[9:0]page_uniform;
  reg[1:0]object_index;
  reg[31:0]command;
  reg[1:0]clear_flight;reg clear_offer;
@@ -76,21 +91,16 @@ module gpu_command_processor(
  // Size codes describe one, two or four 32-byte blocks.
  wire local_source_overflow=(&command[27:12])&&
   ((size==1&&(&command[11:10]))||(size==2&&(|command[11:10])));
- wire staging_target=destination[6:4]==3'b100&&destination[3:0]>=2&&
-  !(size==1&&(&destination[3:0]))&&
-  !(size==2&&destination[3:2]==3&&(|destination[1:0]));
- wire uniform_target=(destination[6:4]==3'b101&&destination[1:0]==0&&size==2)||
-  (destination==95&&size==0);
  wire local_aligned=(size==0)||(size==1&&!command[10])||(size==2&&command[11:10]==0);
- wire local_legal=!command[0]&&size!=3&&local_aligned&&!local_source_overflow&&(staging_target||uniform_target);
+ // Shared scratch is one range of 32-byte slots, independent of content.
+ wire local_legal=!command[0]&&size!=3&&local_aligned&&!local_source_overflow&&
+  destination>=66&&({1'b0,destination}+(8'd1<<size))<=116;
  wire[4:0]mesh_tail={1'b0,command[15:12]}+{2'b0,command[3:1]}+5'd1;
  wire mesh_legal=command[11:4]==0&&(!(&command[27:16])||!mesh_tail[4]);
- wire object_legal=extended_state?
-  (command[27:8]==0&&((opcode==SET_GLOBAL&&command[6:0]==95)||
-   (apply_render&&(command[6:0]==83||command[6:0]==87||
-    (command[6:4]==3'b100&&command[3:0]>=2))))):
-  (command[27:7]==0&&command[6:4]==3'b100&&command[3:0]>=2&&
-   !(opcode==SET_GLOBAL&&(&command[3:0])));
+ wire object_slot=command[6:0]>=66&&command[6:0]<116;
+ wire object_legal=object_slot&&command[27:8]==0&&
+  (!extended_state||opcode==SET_GLOBAL||apply_render)&&
+  !(opcode==SET_GLOBAL&&!extended_state&&command[6:0]==115);
  assign stop=abort||failed;
  assign submit_ready=!busy&&!failed&&!abort;
  assign cache_valid=busy&&!stop&&state!=ENDING&&state!=UI_WAIT&&
@@ -98,16 +108,23 @@ module gpu_command_processor(
  wire cache_table=state==TABLE_LOAD;
  assign cache_source={fetch_line,5'd0,cache_table};assign cache_bank=fetch_bank;
  assign cp_re=!stop&&((state==FETCH&&cache_pages[pc[5]])||state==APPLY_R||state==COLOR_R||state==TABLE_READ);
- assign cp_addr=state==COLOR_R?{3'b101,page_uniform[{command[0],1'b0}+:2],command[1]?4'b1111:4'b1011}:
+ // Resolve the mesh-relative block at DMA time, before the color read.
+`ifdef GPU_V2_CONTROL_UPLOAD
+ wire[4:0] header_block={header_data[20],header_data[20]?header_data[19]:header_slot,header_data[18:16]};
+`else
+ wire[4:0] header_block={3'b101,header_data[17:16]};
+`endif
+ wire[4:0] draw_block=command[0]?page_uniform[9:5]:page_uniform[4:0];
+ assign cp_addr=state==COLOR_R?{draw_block,command[1]?4'b1111:4'b1011}:
   state==APPLY_R?{command[6:0],object_index}:
-  state==TABLE_READ?{5'b11110,segment_cursor[4:1]}:{4'b1110,pc[5],pc[4:1]};
+  state==TABLE_READ?{5'b11101,segment_cursor[4:1]}:{4'b1111,pc[5],pc[4:1]};
  // DRAW_WAIT retires geometry before another command executes. WAIT(3)
  // fences prior work. A program DMA keeps draw_inputs false until retirement.
  assign work_valid=state==EXEC&&!stop&&(opcode==DMA_LOCAL||opcode==DMA_MESHLET);
  assign work_mesh=opcode==DMA_MESHLET;
  assign work_source=work_mesh?{command[27:12],6'd0}:{command[27:10],4'd0};
  assign work_destination=destination;assign work_size=size;assign work_blocks=command[3:1];assign work_slot=command[0];
- wire draw_bindings=global_valid&&render_valid&&uniform_valid[page_uniform[{command[0],1'b0}+:2]];
+ wire draw_bindings=global_valid&&render_valid;
  wire draw_inputs=page_valid[command[0]]&&(!work_busy||(mesh_loading&&mesh_slot!=command[0]));
  assign start=state==DRAW_START&&draw_inputs&&!stop;
  assign draw_slot=command[0];
@@ -172,7 +189,7 @@ module gpu_command_processor(
 `endif
    color_base<=0;depth_base<=0;mesh_color<=32'hffffffff;world_transform<=0;
    fetch_line<=0;fetch_left<=0;fetch_bank<=0;cache_inflight<=0;cache_pages<=0;page_valid<=0;
-   uniform_valid<=0;page_uniform<=0;object_index<=0;
+   page_uniform<=0;object_index<=0;
    cfg_far_z<=0;texture_base<=0;texture_n<=0;texture_min_n<=0;texture_mip<=0;texture_rgba4444<=0;texture_clamp<=0;texture_fb400240<=0;texture_filter<=0;cfg_lod_bias<=0;
    draw_unlit<=0;specular<=0;depth_func<=0;depth_write<=0;blend<=0;
    context_epoch<=0;context_mode<=0;context_code<=0;light_x<=0;light_y<=0;light_z<=0;
@@ -199,8 +216,10 @@ module gpu_command_processor(
    end
    if(mesh_begin)page_valid[mesh_begin_slot]<=0;
    if(mesh_done)page_valid[mesh_done_slot]<=1;
-   if(uniform_done)uniform_valid[uniform_bank]<=1;
-   if(header_we)page_uniform[{header_slot,1'b0}+:2]<=header_data[17:16];
+   if(header_we)begin
+    if(header_slot)page_uniform[9:5]<=header_block;
+    else page_uniform[4:0]<=header_block;
+   end
    if(busy&&state==ENDING&&render_idle&&dma_idle&&!memory_busy)begin busy<=0;state<=IDLE;end
    if(submit&&submit_ready)begin
      busy<=1;pc<=0;
@@ -208,7 +227,7 @@ module gpu_command_processor(
      diagnostic_pc<=0;count_seen<=0;
 `endif
      fetch_line<=control_data;
-     fetch_bank<=0;cache_inflight<=0;cache_pages<=0;page_valid<=0;uniform_valid<=0;
+     fetch_bank<=0;cache_inflight<=0;cache_pages<=0;page_valid<=0;
      all_fence<=0;global_valid<=0;render_valid<=0;stored<=0;target_valid<=0;
      state<=segmented?TABLE_LOAD:FETCH;
     end
@@ -243,8 +262,6 @@ module gpu_command_processor(
     COLOR_R:if(cp_ready)state<=COLOR_W;
     COLOR_W:begin mesh_color<=cp_q[31:0];world_transform<=command[1];state<=DRAW_START;end
     DRAW_START:if(start&&meshlet_ready)begin
-     // World preparation owns block22. A later legacy draw must reload it.
-     if(world_transform)uniform_valid[2]<=0;
      all_fence<=0;stored<=0;state<=DRAW_WAIT;
     end
     DRAW_WAIT:if(meshlet_done)advance();
@@ -354,7 +371,7 @@ module gpu_command_processor(
    SET_GLOBAL,SET_RENDER:if(!object_legal||!all_fence||!render_idle||work_busy)$fatal(1,"CP state command contract");
    CLEAR:if(command[27:17]!=0||!target_valid||!all_fence||!render_idle||work_busy)$fatal(1,"CP plane CLEAR contract");
    SET_TARGET:if(!object_legal||!all_fence||!stored||!render_idle||work_busy)$fatal(1,"CP target drain contract");
-   UI_GRID:if(command[6:4]!=3'b100||command[3:0]<2||ui_first>ui_last||ui_last>=750||
+   UI_GRID:if(!object_slot||ui_first>ui_last||ui_last>=750||
     (!command[27]&&command[26:7]!=0)||!all_fence||!stored||!render_idle||work_busy||!target_valid)$fatal(1,"CP UI drain contract");
    MEMCPY:if(!object_legal||!all_fence||!stored||!render_idle||work_busy)$fatal(1,"CP MEMCPY drain contract");
    FLUSH,TEX_INVALIDATE:if(command[27:0]!=0||!all_fence||!render_idle||work_busy)$fatal(1,"CP drain contract");
@@ -366,8 +383,10 @@ module gpu_command_processor(
   if(ce&&!stop&&state==APPLY_W&&opcode!=UI_GRID&&object_bad)$fatal(1,"CP state data contract");
   if(ui_start&&cp_q[63:23]!=0)$fatal(1,"CP UI descriptor");
   if(ce&&!stop&&state==COLOR_W&&!command[1]&&cp_q[63:32]!=0)$fatal(1,"CP mesh color encoding");
+  if(ce&&!stop&&state==COLOR_R&&draw_block>=17&&
+    local_valid[draw_block*4+:4]!=4'hf)$fatal(1,"missing draw constants");
   if(ce&&!stop&&state==COLOR_W&&command[1]&&
-    (!uniform_valid[3]||page_uniform[{command[0],1'b0}+:2]>1))$fatal(1,"CP world/view bindings");
+    (local_valid[95:92]!=4'hf||draw_block==22||draw_block==23))$fatal(1,"CP world/view bindings");
   if(clear_active&&clear_complete&&!clear_ok)$fatal(1,"CP CLEAR memory response");
   if(busy&&!abort&&!failed&&(render_fault||dma_fault))$fatal(1,"CP downstream contract");
   if(ce&&start&&meshlet_ready&&work_busy&&(!mesh_loading||mesh_slot==draw_slot))$fatal(1,"DRAW overlaps DMA writer");

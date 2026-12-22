@@ -66,9 +66,7 @@ impl Command {
         if !source.is_multiple_of(bytes)
             || end > 0x800000
             || !destination_qword.is_multiple_of(4)
-            || !((dst >= 66 && dst + bytes / 32 <= 80)
-                || ((80..=92).contains(&dst) && dst.is_multiple_of(4) && bytes == 128)
-                || (dst == 95 && bytes == 32))
+            || !crate::system::scratch::data_slots(dst, bytes / 32)
         {
             return Err("copy range");
         }
@@ -120,17 +118,17 @@ impl Command {
     pub const fn set_scene() -> Self {
         Self((5 << 28) | 128 | 95)
     }
+    /// Scene16 in any application-owned slot.
+    pub fn set_scene_at(qword: u16) -> Result<Self, &'static str> {
+        Ok(Self(Self::set(5, qword, 32)?.0 | 128))
+    }
     /// Material24 at byte8 of a 32-byte block. The leading qword is skipped.
     pub fn set_material(qword: u16) -> Result<Self, &'static str> {
-        let slot = qword / 4;
-        if !qword.is_multiple_of(4) || !((66..80).contains(&slot) || matches!(slot, 83 | 87)) {
-            return Err("material slot");
-        }
-        Ok(Self((6 << 28) | 128 | u32::from(slot)))
+        Ok(Self(Self::set(6, qword, 32)?.0 | 128))
     }
     fn set(op: u32, qword: u16, bytes: u32) -> Result<Self, &'static str> {
         let dst = qword as u32 / 4;
-        if !qword.is_multiple_of(4) || dst < 66 || dst + bytes / 32 > 80 {
+        if !qword.is_multiple_of(4) || !crate::system::scratch::data_slots(dst, bytes / 32) {
             return Err("state slot");
         }
         Ok(Self((op << 28) | dst))
@@ -464,8 +462,10 @@ mod tests {
         assert!(Command::dma_local(0x50020, 272, 64).is_err());
         assert!(Command::dma_local(0x50020, 272, 32).is_ok());
         assert!(Command::dma_local(0x50040, 272, 64).is_ok());
-        assert!(Command::dma_local(0, 448, 128).is_err());
-        assert!(Command::dma_local(0, 324, 128).is_err());
+        assert!(Command::dma_local(0, 448, 128).is_ok());
+        assert!(Command::dma_local(0, 452, 128).is_err());
+        assert!(Command::dma_local(0, 464, 32).is_err());
+        assert!(Command::dma_local(0, 324, 128).is_ok());
         assert!(Command::dma_meshlet(0x7fff80, 0, 128).is_err());
         assert_eq!(
             Command::dma_meshlet(0x240000, 1, 1024).unwrap().0,
@@ -487,7 +487,7 @@ mod tests {
     fn memcpy_contract_and_descriptor() {
         assert_eq!(Command::memcpy(272).unwrap().0, 0xc0000044);
         assert!(Command::memcpy(271).is_err());
-        assert!(Command::memcpy(320).is_err());
+        assert!(Command::memcpy(464).is_err());
         for (src, dst, bytes) in [(0, 0x7ffe00, 512), (0x200000, 0x400000, 0x100000)] {
             let data = memcpy_params(src, dst, bytes).unwrap();
             let descriptor = u64::from_le_bytes(data[..8].try_into().unwrap());

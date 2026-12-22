@@ -85,19 +85,43 @@ fn source_work_bypass_reset_and_unwritten_cells_keep_knownness() {
     assert_eq!(r.source_q(), Bits::new(0x8123_4567_fedc_ba98, 64));
     r.clock(RamPorts {
         work_write: true,
-        work_address: 384,
+        work_address: 0,
         work_data: Bits::new(0x123456789, 36),
         ..Default::default()
     })
     .unwrap();
     r.clock(RamPorts {
+        work_read: true,
+        work_ra: 0,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(r.right_q(), Bits::new(0x123456789, 36));
+    // Row 384 is now a true two-bank row, independent of private work slot 0.
+    r.clock(RamPorts {
+        dma_write: true,
+        dma_address: 384,
+        dma_data: 0xdead_beef_3344_5566,
+        ..Default::default()
+    })
+    .unwrap();
+    r.clock(RamPorts {
+        left_read: true,
+        left_address: 384,
         right_read: true,
         right_address: 384,
         ..Default::default()
     })
     .unwrap();
+    assert_eq!(r.source_q(), Bits::new(0xdead_beef_3344_5566, 64));
+    r.clock(RamPorts {
+        work_read: true,
+        work_ra: 0,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(r.right_q(), Bits::new(0x123456789, 36));
-    assert_eq!(r.source_q(), Bits::new(0x8123_4567_fedc_ba98, 64));
+    assert_eq!(r.source_q(), Bits::new(0xdead_beef_3344_5566, 64));
     r.clock(RamPorts {
         reset: true,
         ..Default::default()
@@ -107,8 +131,8 @@ fn source_work_bypass_reset_and_unwritten_cells_keep_knownness() {
     assert_eq!(r.source_q(), Bits::new(0, 64));
     assert!(r
         .clock(RamPorts {
-            right_read: true,
-            right_address: 384,
+            work_read: true,
+            work_ra: 0,
             ..Default::default()
         })
         .is_err());

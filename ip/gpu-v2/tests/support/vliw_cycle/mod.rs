@@ -31,7 +31,7 @@ pub struct Stats {
     pub cache_done: usize,
     pub texture_done: usize,
     pub fb_done: usize,
-    pub uniform_done: usize,
+    pub local_done: usize,
     pub mesh_done: usize,
     pub ro_accept_with_terminal: usize,
     pub fb_accept_with_terminal: usize,
@@ -108,7 +108,7 @@ impl Actor {
             },
             Work {
                 source_halfword: 0x1e00,
-                destination: 120,
+                destination: 115,
                 size: 0,
                 ..Default::default()
             },
@@ -191,9 +191,9 @@ impl Actor {
         if o.dma.cache_done {
             s.cache_done += 1;
         }
-        if o.dma.uniform_done {
-            assert_eq!(o.dma.uniform_bank, 3);
-            s.uniform_done += 1;
+        if o.dma.local_done {
+            assert!(matches!(o.dma.local_span, 370 | 385 | 460));
+            s.local_done += 1;
         }
         if o.dma.mesh_done {
             s.mesh_done += 1;
@@ -219,15 +219,15 @@ impl Actor {
     }
     fn check_ram(&self) {
         for (destination, source, beats) in [
-            (448, 0x2080, 16),
-            (464, 0x2040, 16),
+            (480, 0x2080, 16),
+            (496, 0x2040, 16),
             (256, 0x1000, 4),
             (260, 0x1800, 4),
             (0, 0x1040, 32),
             (128, 0x1840, 48),
             (368, 0x1400, 16),
             (384, 0x1c00, 8),
-            (480, 0x1e00, 4),
+            (460, 0x1e00, 4),
         ] {
             for beat in 0..beats {
                 assert!(self.known[destination + beat]);
@@ -707,6 +707,6 @@ pub fn rtl(
 }
 
 pub fn receipt(root: &Path, s: &Run, n: &Run) {
-    fs::write(root.join("coverage.json"),format!("{{\"positive_cases\":[\"synthetic-active-reset\",\"native-feedback\",\"stop-drain\",\"same-edge-accept-terminal\"],\"same_edge_stream_ro\":{},\"same_edge_stream_fb\":{},\"direct_same_edge_case\":true,\"mesh_pages\":2,\"cache_banks\":2,\"uniform_bank\":3,\"ram_rows_verified\":148,\"raw_fb_qwords_verified\":64,\"board_request_slots\":\"not modeled\",\"CPU_Display_requesters\":\"idle\"}}\n",s.stats.ro_accept_with_terminal,s.stats.fb_accept_with_terminal)).unwrap();
+    fs::write(root.join("coverage.json"),format!("{{\"positive_cases\":[\"synthetic-active-reset\",\"native-feedback\",\"stop-drain\",\"same-edge-accept-terminal\"],\"same_edge_stream_ro\":{},\"same_edge_stream_fb\":{},\"direct_same_edge_case\":true,\"mesh_pages\":2,\"cache_banks\":2,\"local_copies\":3,\"ram_rows_verified\":148,\"raw_fb_qwords_verified\":64,\"board_request_slots\":\"not modeled\",\"CPU_Display_requesters\":\"idle\"}}\n",s.stats.ro_accept_with_terminal,s.stats.fb_accept_with_terminal)).unwrap();
     fs::write(root.join("receipt.json"), format!("{{\"scope\":\"Production command DMA/router only; no Device4/DRAW/Display/whole-system claim\",\"synthetic_edges\":{},\"native_logic_edges\":{},\"native_cycles\":{},\"backing_write_logic_edges\":{},\"max_ro_owners\":{},\"max_dma_returns\":{},\"ce0_writes\":{},\"mutations_detected\":4,\"invalid_peers_rejected\":4,\"native_rtl_mode\":\"GPU RTL replays live Rust-native-MC feedback; every request/data/output checked\"}}\n",s.trace.len(),n.trace.len(),n.native_cycles,n.backing_write_logic_edges,s.stats.max_ro_owners,s.stats.max_dma_returns,s.stats.ce0_writes)).unwrap();
 }

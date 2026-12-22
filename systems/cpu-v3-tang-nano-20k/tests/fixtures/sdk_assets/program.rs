@@ -50,6 +50,7 @@ fn main() {
     unsafe {
         commands.upload_program(0, FULL);
         commands.upload_program(336, PATCH);
+        commands.upload_scratch(416, PATCH);
     }
     {
         let mut pass = commands.pass(

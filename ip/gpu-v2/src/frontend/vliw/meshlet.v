@@ -66,7 +66,7 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
  wire inactive_payload=dma_addr[9:8]==0&&dma_addr[7]!=active_slot;
  wire inactive_metadata=dma_addr[9:3]==7'd32&&dma_addr[2]!=active_slot;
 `ifdef GPU_V2_COMMAND_PORTS
- wire cp_write_region=dma_addr[8:6]==3'b111||
+ wire cp_write_region=dma_addr[8:0]>=9'd464||
   (dma_addr[8:6]==3'b100&&dma_addr[5:3]!=0);
  wire cp_access=state==IDLE&&!start;
  assign cp_ready=cp_access&&source_ready;
@@ -82,18 +82,19 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
  assign dma_ready=core_dma_ready&&write_safe;
  wire [8:0] vertex_words={2'd0,vertices}+{1'd0,vertices,1'b0}+9'd1;
  wire [7:0] vertex_rows=vertex_words[8:1];
+`ifdef GPU_V2_CONTROL_UPLOAD
+ // A block is 16 rows. Map the mesh window once, when binding the draw.
+ wire uniform_legal=(uniform_base>=8&&uniform_base<16)||(uniform_base>=17&&uniform_base<=28);
+ wire [5:0] core_uniform_base={1'b0,uniform_base[4],uniform_base[4]?uniform_base[3]:active_slot,uniform_base[2:0]};
+`else
+ wire uniform_legal=uniform_base[5:2]==4'd5;
+ wire [5:0] core_uniform_base={4'd5,uniform_base[1:0]};
+`endif
 `ifdef GPU_V2_TRUSTED_FRONTEND
  wire invalid_header=1'b0;
 `else
- wire invalid_header=vertices>64||triangles>96||uniform_base[5:2]!=4'd5||
+ wire invalid_header=vertices>64||triangles>96||!uniform_legal||
                      (triangles!=0&&(vertices==0||index_cursor<vertex_rows));
-`endif
- // The trusted command ABI admits only blocks20..23. Keep validation against
- // the raw header below, while making its invariant address prefix physical.
-`ifdef GPU_V2_TRUSTED_FRONTEND
- wire[5:0]core_uniform_base={4'd5,uniform_base[1:0]};
-`else
- wire[5:0]core_uniform_base=uniform_base;
 `endif
  shared_frontend #(.RESULT_COMPACT(1),.SP_COMPACT(1),.SOURCE_READ(1),.BOUNDS_CULL(BOUNDS_CULL),
 `ifdef GPU_V2_COMMAND_PORTS
@@ -173,7 +174,7 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
  end
 `ifdef GPU_V2_TRUSTED_FRONTEND
 `ifndef SYNTHESIS
- always @(posedge clk)if(!reset&&((ce&&state==CHECK)&&(vertices>64||triangles>96||uniform_base[5:2]!=4'd5||
+ always @(posedge clk)if(!reset&&((ce&&state==CHECK)&&(vertices>64||triangles>96||!uniform_legal||
                      (triangles!=0&&(vertices==0||index_cursor<vertex_rows)))))$fatal(1,"GPU contract: invalid_header");
  always @(posedge clk)if(!reset&&(ce&&state==INDEX&&index_cursor[7]))$fatal(1,"GPU contract: index cursor");
 `endif

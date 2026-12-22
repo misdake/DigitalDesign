@@ -52,9 +52,9 @@ fn gpu_packet_copy_plane(slot: u16, source: u16, destination: u16) -> bool {
     true
 }
 
-// A program sector is 16 complete 64-bit instructions. Reserve both fences
-// and all DMA words before writing any part of this operation to the CB.
-fn gpu_packet_upload_program(slot: u16, pc: u16, first: u16, blocks: u16) -> bool {
+// Data rows and program PCs both advance by 16 per asset sector.
+// Reserve both fences and every DMA word before changing the CB.
+fn gpu_packet_upload(slot: u16, row: u16, first: u16, blocks: u16, size: u16) -> bool {
     let c = gpu_record_data(slot);
     if c[GPU_RECORD_PHASE] != RecordPhase::Ready as u16
         || c[GPU_GROUP_RECORDING] != 0
@@ -76,8 +76,8 @@ fn gpu_packet_upload_program(slot: u16, pc: u16, first: u16, blocks: u16) -> boo
             at = 0;
         }
         let sector = first + block;
-        let local = (pc >> 2) + block * 4;
-        code[at] = (sector << 12) | gpu_packet_dma_fields(local, 3);
+        let local = (row >> 2) + block * 4;
+        code[at] = (sector << 12) | gpu_packet_dma_fields(local, size);
         code[at + 1] = 0x1000 | (sector >> 4);
         at += 2;
         block += 1;
@@ -93,9 +93,11 @@ fn gpu_packet_invalidate_textures(slot: u16) -> bool {
     gpu_record_append(slot, code.as_array(), 4, code.as_array(), 0, 1)
 }
 
-// Native DMA_LOCAL; all callers use legal aligned staging blocks and lengths.
+// Default driver layout, in 32-byte slots. No hardware partition here.
 const GPU_PACKET_WORLD_LOCAL: u16 = 80;
-// Local destinations are 32-byte qwords: World uniform20 starts at qword80.
+const GPU_PACKET_MATERIAL_LOCAL: u16 = GPU_PACKET_WORLD_LOCAL + 3;
+const GPU_PACKET_VIEW_LOCAL: u16 = 92;
+const GPU_PACKET_SCENE_LOCAL: u16 = GPU_PACKET_VIEW_LOCAL + 3;
 // The native size code2 transfers the complete 128-byte World matrix packet.
 const GPU_PACKET_MATRIX_SIZE: u16 = 2;
 fn gpu_packet_dma_fields(local: u16, size: u16) -> u16 {

@@ -22,7 +22,7 @@ module gpu_command_dma(
  input work_valid,output work_ready,input work_mesh,input[21:0]work_source,
  input[6:0]work_destination,input[1:0]work_size,input[2:0]work_blocks,input work_slot,
  output work_busy,output reg work_done,output reg mesh_begin,mesh_done,output mesh_slot,
- output reg uniform_done,output reg[1:0]uniform_bank,
+ output reg local_done,output reg[8:0]local_span,
 `ifdef GPU_V2_CONTROL_UPLOAD
  output program_we,
 `endif
@@ -70,10 +70,10 @@ module gpu_command_dma(
   if(reset)begin
    put<=0;issued<=0;retired<=0;rp<=0;rh<=0;offer<=0;cursor<=0;`GPU_V2_DMA_CLEAR
    work_done<=0;mesh_begin<=0;mesh_done<=0;mesh_begin_slot<=0;mesh_done_slot<=0;
-   uniform_done<=0;uniform_bank<=0;cache_done<=0;cache_done_bank<=0;
+   local_done<=0;local_span<=0;cache_done<=0;cache_done_bank<=0;
    js[0]<=0;js[1]<=0;jd[0]<=0;jd[1]<=0;jm[0]<=0;jm[1]<=0;jpage[0]<=0;jpage[1]<=0;
   end else begin
-   work_done<=0;mesh_begin<=0;mesh_done<=0;uniform_done<=0;cache_done<=0;
+   work_done<=0;mesh_begin<=0;mesh_done<=0;local_done<=0;cache_done<=0;
    if(accept_work)begin
     js[put[0]]<=work_source[21:4];jd[put[0]]<=work_mesh?{6'b100000,work_slot}:work_destination;
     jm[put[0]]<=work_mesh;jpage[put[0]]<=work_slot;
@@ -90,7 +90,7 @@ module gpu_command_dma(
    if(build)begin
     if(cache_valid)begin
      offer<=1;offer_cache<=1;offer_last<=0;oa<=cache_source[21:4];oc<=3;
-     od<={4'b111,cache_source[0],cache_bank&&!cache_source[0],4'd0};
+     od<=cache_source[0]?9'd464:{4'b1111,cache_bank,4'd0};
     end else if(issued!=put)begin
      offer<=1;offer_cache<=0;oa<=js[issued[0]];od<={jd[issued[0]],2'd0};
      oc<=jm[issued[0]]?(jh[issued[0]]?2'd0:2'd3):{jz[issued[0]][1],|jz[issued[0]]};
@@ -124,11 +124,9 @@ module gpu_command_dma(
       else if(rl[rh[0]])begin
        work_done<=1;retired<=retired+1'b1;
        if(jm[retired[0]])begin mesh_done<=1;mesh_done_slot<=jpage[retired[0]];end
-`ifdef GPU_V2_CONTROL_UPLOAD
-       else if(!program_return&&jd[retired[0]][6:4]==3'b101&&jd[retired[0]][1:0]==0)begin uniform_done<=1;uniform_bank<=jd[retired[0]][3:2];end
-`else
-       else if(jd[retired[0]][6:4]==3'b101&&jd[retired[0]][1:0]==0)begin uniform_done<=1;uniform_bank<=jd[retired[0]][3:2];end
-`endif
+       else if(jz[retired[0]]!=3)begin
+        local_done<=1;local_span<={jd[retired[0]],jz[retired[0]]};
+       end
       end
      end
     end

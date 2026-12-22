@@ -67,7 +67,7 @@ establish the state and DMA dependencies those commands provided. The driver
 retains the table, all referenced sectors and referenced allocations until BUSY
 clears.
 
-The command DMA stores the table in scratchpad qwords480..495. The same read
+The command DMA stores the table in scratchpad qwords464..479. The same read
 port reads descriptors. The internal command request selects this destination
 with an alignment bit that is discarded from the SDRAM address. Each descriptor
 reuses the flat stream's fetch address, page count and two alternating command
@@ -101,17 +101,15 @@ ABI separately and must not insert their metadata into executable command bytes.
 | 9 | TEX_INVALIDATE | Zero; explicit WAIT(all) required |
 | 10 | SET_TARGET | 6:0 source local byte address/32; 27:7 zero |
 | 11 | UI_GRID | 6:0 descriptor slot; bit27=0: full grid and26:7 zero; bit27=1: first cell16:7, inclusive last26:17; serial range, described in [UI](/ip/gpu-v2/docs/ui.md) |
-| 12 | MEMCPY | 6:0 descriptor slot66..79; 27:7 zero; serial512-byte-aligned raw copy, described in [memcpy](/ip/gpu-v2/docs/memcpy.md) |
+| 12 | MEMCPY | 6:0 descriptor slot66..115; 27:7 zero; serial512-byte-aligned raw copy, described in [memcpy](/ip/gpu-v2/docs/memcpy.md) |
 | 15 | END | Zero; final instruction of a submission, optional at the end of an intermediate slice |
 
-DMA_LOCAL size codes0/1/2 mean32/64/128 B. Code3 is invalid. Local destinations
-are staging qwords264..319, one whole128 B uniform block at320/336/352/368,
-or exactly32 B at View tail qword380 (slot95). The tail update does not establish
-full View validity; an initial full View upload remains mandatory.
-The complete copy must stay in its selected region. Each source is aligned to
-its selected32/64/128 B length, so a local copy is exactly one physical burst.
-Local destinations retain32 B alignment; only meshlet payloads advance between
-bursts. Addresses never wrap. DMA_MESHLET uses the
+DMA_LOCAL size codes 0/1/2 transfer 32/64/128 B. Code 3 selects program
+memory only on the writable profile. For data, align the source to the
+transfer length and the destination to 32 B. The entire destination must
+fit slots 66..115 (64-bit rows 264..463). An aligned 128 B constant block
+may be assembled from smaller writes. No command assigns a permanent purpose
+to any of these slots. DMA_MESHLET uses the
 [prefixed record](/ip/gpu-v2/docs/formats.md#command-meshlet-record), reads32 B
 metadata and then1..8 complete128 B payload sectors.
 
@@ -119,7 +117,7 @@ Both copies are asynchronous after their descriptor is installed. A second
 data copy waits at its command until the single descriptor becomes free.
 WAIT bit0 waits for completion, independently of command prefetch. Only a
 final write publishes a meshlet page; abort cannot publish partial data.
-Uniform completion marks its selected resident block valid. Transport errors
+Simulation tracks which 32 B slots have retired since submission. Transport errors
 and malformed input are simulation contract violations, not hardware recovery paths.
 
 ### Experimental geometry control upload
@@ -159,18 +157,28 @@ before restarting geometry. No rollback is provided.
 
 #### Indexed vertex reads
 
-With `geometry-control-upload`, place a table in the active `DMA_MESHLET`
-payload. The 128 rows of 8 bytes share the same 1 KiB page with mesh data.
-Include the table in the uploaded sectors and keep its rows clear of live
-vertices and indices. There is no separate table allocation or bounds check.
+With `geometry-control-upload`, `vertex(pc, INDEXED, INDEXED)` reads one
+64-bit row. L receives bits 31:0 and R receives bits 63:32. Either port can
+be used alone. Put the **row address** in registered `ACC[24:16]` before
+issuing the read. Consume Q on the next enabled step. A simultaneous MAC
+updates the next address. The vertex cursor is unchanged.
 
-In `resident_program.py`, `vertex(pc, INDEXED, INDEXED)` issues a synchronous
-read of both halves of one row. L reads bits 31:0 and R reads bits 63:32.
-Either port can be used alone. The row is the registered `ACC[22:16]`
-(Q16.16 integer part modulo 128), relative to the selected input slot.
-Compute any table offset in advance. A simultaneous ACC update affects the
-next request. Consume Q on the following enabled step using the normal
-swap and unpack controls. Indexed reads do not advance the vertex pointer.
+| Logical row | Physical row | Owner |
+| --- | --- | --- |
+| 128..255 | `128 * DRAW.slot + (row & 127)` | Current meshlet including any inline tables |
+| 256..263 | unchanged | A/B metadata |
+| 264..463 | unchanged | Driver and program |
+| 464..511 | unchanged | CP, volatile, never allocate here |
+
+Use a single canonical 3 KiB window. Rows 0..127 alias 128..255 for old
+mesh-relative programs. The inactive page is never exposed through this
+alias. Old programs relying on modulo-128 overflow must now bound the
+index before it reaches 256. There is no per-read bounds check.
+
+Example: load a 128 B table with `dma_local(src, 448, 128)`. After
+`WAIT(data)`, read `448 + i` for either mesh page. For a table at byte
+offset 128 in the mesh payload instead, read `144 + i`. Include that
+sector in DMA_MESHLET and keep it clear of live vertex/index data.
 
 Bit 62 redirects **all** CFG sources (selector 3) in that vertex word.
 It cannot combine a fixed CFG read with an indexed read. The assembler
@@ -330,10 +338,11 @@ comes from DRAW bit1, independently of matrix data. World requires20/21 and a
 fully loaded View23. The header still chooses the World uniform and Billboard
 vertex format. The World preparation invalidates externally supplied block22.
 
-SET_GLOBAL bit7=0 retains NativeGlobal64 at staging slots66..78. Bit7=1 reads
-only Scene16 at View tail slot95 and preserves installed material/response FFs.
-SET_RENDER bit7=0 retains NativeRender32. Bit7=1 reads Material24 from qword1..3
-of a32-byte block, either staging66..79 or World tail83/87. It skips qword0,
+SET_GLOBAL bit7=0 reads NativeGlobal64 from two adjacent slots. Bit7=1 reads
+only Scene16 and preserves installed material/response FFs. SET_RENDER
+bit7=0 reads NativeRender32. Bit7=1 reads Material24 from qwords 1..3
+of a 32-byte slot. The default driver uses 95 for Scene16 and 83 for
+Material24. These are packing choices. Material24 skips qword 0,
 which may contain the last World normal coefficient. Material response products
 arrive later from geometry's existing MAC; no multiplier is added to the CP.
 Both formats retain the explicit WAIT(all) and completed-data-DMA prerequisites.
@@ -451,12 +460,19 @@ END
 | --- | --- |
 | 0..127 / 128..255 | Two existing1 KiB input payload pages |
 | 256..259 / 260..263 | Corresponding metadata |
-| 264..319 | Driver global/render staging |
-| 320..383 | Four existing128 B uniform blocks |
-| 384..447 | Not exposed to CP; logical T workspace selection |
-| 448..463 / 464..479 | Two128 B command pages |
-| 480..495 | Segment descriptor table |
-| 496..511 | Reserved |
+| 264..463 | 1,600 B shared data, 50 slots of 32 B |
+| 464..479 | Segment descriptor table |
+| 480..495 / 496..511 | Two 128 B command pages |
+
+The triangle work file is separate RAM. It consumes no data rows.
+The stock driver stages objects in 264..319 and uses 320..383 for
+instance and World preparation, leaving rows 384..463 (640 B) together.
+The stock World path reads View23 and writes block 22. Preserve these
+ranges only while using that path. Data DMA and the indexed reader have
+no knowledge of these layouts. Other programs can allocate the full
+1,600 B across time, respecting live values such as the CP color read.
+A draw can source its constants from the same payload as the geometry
+using the [header selector](/ip/gpu-v2/docs/formats.md#command-meshlet-record).
 
 DMA normally owns both input-RAM write lanes. Resident World/View preparation
 may write one lane of uniform22, yielding to every DMA return and holding a

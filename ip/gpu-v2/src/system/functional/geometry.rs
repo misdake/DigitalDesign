@@ -143,7 +143,8 @@ impl Meshlet {
             || h[7] & !0x11f != 0
             || vertices > 64
             || triangles > 96
-            || !(20..24).contains(&uniform)
+            || !crate::system::scratch::valid_block(uniform as u8)
+            || (uniform < 16 && (uniform - 8 + 1) * 64 > payload.len())
             || (triangles != 0 && vertices == 0)
             || offset < (vertices * 3).div_ceil(2)
             || offset + triangles.div_ceil(3) > payload.len() / 4
@@ -210,7 +211,7 @@ impl Meshlet {
             shift: h[7] & 31,
             normal18: h[7] & 256 != 0,
             billboard,
-            uniform: uniform - 20,
+            uniform,
             rgb,
             cull: h[0] >> 31 != 0,
         })

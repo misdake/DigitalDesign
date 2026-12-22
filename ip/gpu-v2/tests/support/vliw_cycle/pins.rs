@@ -83,8 +83,8 @@ pub(crate) fn fields(e: Edge) -> Vec<Pin> {
     output!("mesh_slot", 1, d.mesh_slot);
     output!("mesh_begin_slot", 1, d.mesh_begin_slot);
     output!("mesh_done_slot", 1, d.mesh_done_slot);
-    output!("uniform_done", 1, d.uniform_done);
-    output!("uniform_bank", 2, d.uniform_bank);
+    output!("local_done", 1, d.local_done);
+    output!("local_span", 9, d.local_span);
     output!("dma_we", 1, d.ram_write);
     output!("dma_addr", 9, d.ram_address);
     output!("dma_data", 64, d.ram_data);
@@ -182,8 +182,8 @@ pub(crate) fn wrapper() -> String {
         "mesh_slot",
         "mesh_begin_slot",
         "mesh_done_slot",
-        "uniform_done",
-        "uniform_bank",
+        "local_done",
+        "local_span",
         "dma_we",
         "dma_addr",
         "dma_data",

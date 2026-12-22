@@ -23,6 +23,8 @@
 )]
 //! Explicit recording, submission, retirement and prepared scene resources.
 use crate::dsl_rt::*;
+mod gpu_layout;
+use gpu_layout::*;
 mod static_assets;
 use static_assets::*;
 mod static_buffer;
@@ -1060,6 +1062,41 @@ impl CommandBuffer {
                 && blocks <= (512 - pc) >> 4,
             GpuCheck::GeometryProgram,
         );
+        self.upload_sectors(pc, asset, 3);
+    }
+
+    /// Upload data between passes at a 64-bit scratch row. Each 128-byte
+    /// sector replaces 16 rows, including final asset padding.
+    ///
+    /// # Safety
+    /// The program and driver must agree on live ranges. In particular the
+    /// default driver may overwrite rows 264..383 during the next pass.
+    pub unsafe fn upload_scratch(&mut self, row: u16, asset: AssetBytes) {
+        let bytes = asset.byte_len_lo;
+        gpu_api_checked(
+            row & 3 == 0 && row >= GPU_LOCAL_FIRST * 4 && row < GPU_LOCAL_END * 4
+                && asset.byte_len_hi == 0 && bytes != 0 && bytes <= (GPU_LOCAL_END - GPU_LOCAL_FIRST) * 32
+                && asset.sector_count == (bytes + 127) >> 7
+                && asset.sector_count <= (GPU_LOCAL_END * 4 - row) >> 4,
+            GpuCheck::ScratchData,
+        );
+        self.upload_sectors(row, asset, 2);
+        // Pass start always reloads Target and invalidates the UI staging
+        // slot. World and View can survive a pass boundary, unless aliased.
+        let mut c = gpu_record_data(self.slot);
+        let first = row >> 2;
+        let slots = asset.sector_count << 2;
+        if gpu_record_overlap(first, slots, GPU_PACKET_WORLD_LOCAL, 4) {
+            c[GPU_RECORD_VALID] &= 65535 ^ 4;
+            c[GPU_RECORD_INSTANCE_WORD] = 0;
+        }
+        if gpu_record_overlap(first, slots, GPU_PACKET_VIEW_LOCAL, 4) {
+            c[GPU_CB_VIEW_WORD] = 0;
+        }
+    }
+
+    fn upload_sectors(&mut self, row: u16, asset: AssetBytes, size: u16) {
+        let blocks = asset.sector_count;
         let facts: Buf<u16, 4> = Buf::new([
             asset.first_sector,
             blocks,
@@ -1070,7 +1107,7 @@ impl CommandBuffer {
         if !gpu_record_resource_room(self.slot, facts.as_array(), 1, plan.as_array()) {
             gpu_api_fail(GpuFault::ResourceConflict, self.slot, 0);
         }
-        if !gpu_packet_upload_program(self.slot, pc, asset.first_sector, blocks) {
+        if !gpu_packet_upload(self.slot, row, asset.first_sector, blocks, size) {
             gpu_api_fail(GpuFault::RecorderOperation, self.slot, 0);
         }
         gpu_record_resource_commit(self.slot, facts.as_array(), 1, plan.as_array());
@@ -1493,7 +1530,7 @@ impl Pass {
         let mut code = unsafe { packet.as_ptr().add(80).as_u16_array() };
         code[8u16] = (mesh << 12) | ((sectors-1) << 1);
         code[9u16] = 0x2000 | (mesh >> 4);
-        gpu_packet_dma(code, 2, c, base, 80, 2);
+        gpu_packet_dma(code, 2, c, base, GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
         gpu_api_checked(gpu_record_append_reserved(slot, code, 14, code, 0, end), GpuCheck::Mesh);
         c[GPU_RECORD_VALID] &= 65535 ^ (6 | GPU_BIND_TEMPLATE_VALID | GPU_BIND_RESPONSE_VALID);
         c[GPU_RECORD_UI_CLEAN] = 0;
@@ -2278,6 +2315,7 @@ enum GpuCheck {
     TargetBinding = 14,
     Prepared = 15,
     GeometryProgram = 16,
+    ScratchData = 17,
 }
 
 fn gpu_api_object(large: bool, kind: GpuObjectKind) -> u16 {

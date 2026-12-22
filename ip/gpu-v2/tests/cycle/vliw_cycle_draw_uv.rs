@@ -38,7 +38,7 @@ struct Edge {
     phase: u8,
     pc: u8,
     pages: u8,
-    installed: (bool, bool, bool, u8, u8, u8, u8),
+    installed: (bool, bool, bool, u8, u64, u16, u8),
 }
 struct Run {
     rows: Vec<Edge>,

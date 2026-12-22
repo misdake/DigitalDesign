@@ -53,7 +53,7 @@ pub fn run() -> NativeRun {
     }
     for beat in 0..16 {
         let value = 0xa187_3421_3456_0010u64 + beat as u64;
-        expected[448 + beat] = Some(value);
+        expected[480 + beat] = Some(value);
         memory.preload(
             0x1c00 + beat * 4,
             &std::array::from_fn::<_, 4, _>(|n| (value >> (n * 16)) as u16),
@@ -100,7 +100,7 @@ pub fn run() -> NativeRun {
         stepping_us: 0,
     };
     let mut jobs = 0;
-    let mut uniform_done = [false; 2];
+    let mut local_done = [false; 2];
     let mut mesh_done = [false; 2];
     let mut cache_accepted = false;
     let mut cache_done = false;
@@ -150,7 +150,7 @@ pub fn run() -> NativeRun {
         if !reset
             && started < 2
             && completed == started
-            && uniform_done[started]
+            && local_done[started]
             && mesh_done[started]
             && !m.input_active
             && m.outputs(i).ready
@@ -167,7 +167,7 @@ pub fn run() -> NativeRun {
             && ce
         {
             i.cp_read = true;
-            i.cp_address = 448;
+            i.cp_address = 480;
         }
         let e = edge(&m, i);
         let o = e.vertex.output;
@@ -244,8 +244,8 @@ pub fn run() -> NativeRun {
             if ti.cache.valid && to.dma.cache_ready {
                 cache_accepted = true;
             }
-            if to.dma.uniform_done {
-                uniform_done[to.dma.uniform_bank as usize] = true;
+            if to.dma.local_done {
+                local_done[(to.dma.local_span / 16 - 20) as usize] = true;
             }
             if to.dma.mesh_done {
                 mesh_done[usize::from(to.dma.mesh_done_slot)] = true;
@@ -265,7 +265,7 @@ pub fn run() -> NativeRun {
             } else if cp == 1 {
                 assert_eq!(
                     o.cp_q.get(64, "native CP cache read").unwrap(),
-                    expected[448].unwrap()
+                    expected[480].unwrap()
                 );
                 cp = 2;
             }

@@ -14,7 +14,7 @@ fn selected_cp_reads_object_rows_and_submits_twice() {
         assert!(run
             .trace
             .iter()
-            .any(|e| !e.input.ce && e.input.draw.uniform_done));
+            .any(|e| !e.input.ce && e.input.draw.local_done));
     }
 }
 #[test]
