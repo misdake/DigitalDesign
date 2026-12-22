@@ -674,7 +674,8 @@ def build(output, route_path=None, combined=False, player_aerial=None, player_me
     if unit_pvs:
         pvs, pvs_info = view_pvs.build_units(
             ring[0], location, scale, location_cells, location_lists, ring[1],
-            select_index, len(range_units), display)
+            select_index, len(range_units), display,
+            opaque_count=opaque_count if combined and visibility == 'pvs' else 0)
         if (combined and visibility == 'pvs' and not trim_range_depths
                 and not shared_cutouts and range_info['shared_opaque']
                 and not range_info['split_blocks'] and range_info['limit'] <= 26

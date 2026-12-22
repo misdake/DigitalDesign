@@ -162,12 +162,23 @@ invincibility. Animated shield color, pickup light and boost tiles use the
 separate effect pass in `rcc/effects.rs`, with SrcOver, LessEqual and disabled
 depth writes. `rcc/render_settings.rs` records the selected settings.
 
-This scene uses a 512-square atlas with an 8×8 grid of 64-square sampling cells,
-trilinear filtering and a −1.5-level LOD bias for every mipmapped material:
-opaque map geometry, cutout and blended map materials, and the shared scene
-materials that draw the wooden pickup crates and bridge decks. The bias is the
-analytic estimator's conservative half-level footprint plus one finer mip
-level for oblique glancing surfaces. All 31 64-square
+The combined race with `--static-visibility pvs` bakes a final terrain
+LOD into the existing visibility masks. An opaque group drops out only when
+its entire XZ box lies beyond `display_distance` from the expanded camera
+cell. Groups sharing a selected command unit still draw together. This keeps
+the original geometry up close and costs no additional mesh data or runtime
+distance tests. Tall landmarks, cutouts and the precise visibility mode
+keep their existing distance policy. Low distant detail can change at cell
+boundaries.
+
+This scene uses a 512-square atlas with an 8×8 grid of 64-square sampling cells.
+Opaque map geometry samples a single mip with bilinear filtering. Cutout and
+blended map materials and shared scene materials such as wooden pickup crates
+and bridge decks retain trilinear filtering with a −1.5-level LOD bias. This
+compensates for the analytic estimator's conservative half level and preserves
+one extra level of detail at grazing angles. The bilinear sampler truncates
+the mip index, so the opaque map uses −1.0 to round to the nearest level
+of the same target. All 31 64-square
 sources and seven 128-square sources retain their original resolution. A large
 source occupies four cells and stops at its 2×2 mip; smaller sources stop at
 1×1. Every opaque draw shares the same view and command-ring state. IGATE and

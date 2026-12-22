@@ -104,6 +104,28 @@ class PvsStorage(unittest.TestCase):
         self.assertEqual(actual, expected)
         native_cache(data, info, struct.pack(f'<{len(expected)}H', *expected))
 
+    def test_terrain_lod_uses_box_to_cell_distance_and_ring_identity(self):
+        def group(identity, x, z, half_width=0):
+            return [x & 65535, 0, z & 65535, half_width, 0, 0, 0, 0, 0, 0, identity] + [0] * 5
+
+        # Cell 1 spans [-1, 0] in X and [0, 1] in Z. Coordinates below are
+        # in 1/128 units. The two reconstruction guards add 32 units.
+        grid = dict(columns=2, origin_q16=[-2 * 65536, 0], step_q16=65536)
+        records = (group(4, 1000, 1000)       # Cutout outside the terrain radius.
+                   + group(2, -289, 64)       # One step beyond the negative edge.
+                   + group(1, 224, 64, 64)    # Box reaches the positive edge.
+                   + group(3, 129, 257)       # Outside the circle at a corner.
+                   + group(0, -288, 0))       # Tangent on the negative side.
+        self.assertEqual(view_pvs.terrain_candidates(records, 1, grid, .125, 4, 1), 0b10101)
+
+    def test_terrain_lod_preserves_skyline_by_box_top(self):
+        grid = dict(columns=1, origin_q16=[0, 0], step_q16=65536)
+        # At depth 16, one screen tile above the map datum is one unit.
+        # Both group centers are below it, but the first reaches the limit.
+        records = ([4096, 65535, 0, 0, 129, 0, 129, 0, 0, 0, 0] + [0] * 5
+                   + [4096, 65535, 0, 0, 128, 0, 128, 0, 0, 0, 1] + [0] * 5)
+        self.assertEqual(view_pvs.terrain_candidates(records, 0, grid, .125, 2, 16), 1)
+
     def test_prepared_visibility_covers_the_cell_and_the_whole_unit(self):
         def group(x, z, extent=0):
             return [(x * 128) & 65535, 0, (z * 128) & 65535,

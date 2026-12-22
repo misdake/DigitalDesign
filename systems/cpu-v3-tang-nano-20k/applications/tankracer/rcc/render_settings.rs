@@ -6,15 +6,11 @@ use crate::dsl_rt::*;
 mod gpu_api;
 use gpu_api::*;
 
-// Compensate for the texture derivative footprint on mipmapped scene
-// materials. The analytic LOD estimator keeps a conservative half-level
-// footprint (ip/gpu-v2/docs/geometry.md), and every mipmapped material
-// compensates it. Oblique glancing surfaces additionally keep one finer mip
-// level for detail along their depth-compressed screen axis: this covers the
-// opaque map (terrain and map geometry) and the shared scene materials that
-// draw the wooden pickup crates and bridge decks. Both constants are the
-// -0.5 footprint compensation plus a -1.0 oblique allowance.
-pub const OPAQUE_MAP_LOD_BIAS: fix32 = fix!(-1.5);
+// Trilinear scenes compensate the derivative estimator's conservative
+// half level and keep one extra level of detail on oblique surfaces.
+// The opaque map samples only one mip. Bilinear selects floor(LOD), so
+// add half a level to pick the nearest mip to that same trilinear target.
+pub const OPAQUE_MAP_LOD_BIAS: fix32 = fix!(-1.0);
 pub const SCENE_LOD_BIAS: fix32 = fix!(-1.5);
 
 pub const EFFECT_BLEND: BlendMode = BlendMode::SrcOver;

@@ -67,8 +67,9 @@ def build_coarse(records, location, scale, cells, lists, directory):
         YAW_SECTORS = original
 
 
-def build_units(records, location, scale, cells, lists, directory, select_index, units, display_distance):
-    """Bake the conservative route candidates directly into Prepared unit order."""
+def build_units(records, location, scale, cells, lists, directory, select_index, units, display_distance,
+                *, opaque_count=0):
+    """Bake route candidates in Prepared unit order, optionally limiting distant terrain."""
     stride = 16
     groups = len(records) // stride
     segments_count = len(directory) // 12
@@ -88,6 +89,8 @@ def build_units(records, location, scale, cells, lists, directory, select_index,
             first, count = directory[segment*12:segment*12+2]
             for i in range(count):
                 domain |= 1 << ((first+i) % groups)
+        if domain and opaque_count:
+            domain &= terrain_candidates(records, cell, location, scale, opaque_count, display_distance)
         for yaw in range(YAW_SECTORS):
             result = 0
             if domain:
@@ -111,20 +114,56 @@ def build_units(records, location, scale, cells, lists, directory, select_index,
                       **encoding)
 
 
+def _center(word):
+    # Ring centers are signed Q9.7. Half-extents and radius are unsigned.
+    return (word - 65536 if word & 32768 else word) / 128
+
+
+def _xz_bounds(records, at):
+    return (_center(records[at]), _center(records[at + 2]),
+            records[at + 3] / 128, records[at + 5] / 128, records[at + 6] / 128)
+
+
+def terrain_candidates(records, cell, location, scale, opaque_count, distance):
+    """Bake the terminal terrain LOD once per camera cell, before grouping draws.
+
+    Test the closest XZ points of the expanded cell and each quantized box.
+    Keep a group intact if any part reaches the radius. Cutouts (trees etc.)
+    keep their existing visibility, and mixed Prepared units still draw whole.
+    """
+    step = location['step_q16'] / 65536
+    column = cell % location['columns']
+    row = cell // location['columns']
+    ox, oz = location['origin_q16']
+    cx = ox / 65536 + (column + 0.5) * step
+    cz = oz / 65536 + (row + 0.5) * step
+    # Match the camera and projected-bound guards in unit_visibility.
+    pad = step / 2 + 2 * scale
+    # Preserve landmarks rising at least one 16-pixel tile above the
+    # map datum at the cutoff (256-pixel focal length). Keep the normal
+    # frustum and route limits for them, just as for cutouts.
+    skyline = distance * 16 / 256
+    mask = 0
+    for i in range(0, len(records), 16):
+        if records[i + 10] < opaque_count and _center(records[i + 1]) + records[i + 4] / 128 < skyline:
+            x, z, extent_x, extent_z, _ = _xz_bounds(records, i)
+            dx = max(0, abs(x - cx) - pad - extent_x)
+            dz = max(0, abs(z - cz) - pad - extent_z)
+            if dx * dx + dz * dz > distance * distance:
+                continue
+        mask |= 1 << (i // 16)
+    return mask
+
+
 def unit_visibility(records, unit_ids, units, location, scale, display_distance):
     """Refine bits using the whole XZ cell and continuous yaw/pitch intervals.
 
     The billboard-expanded and quantized group bounds are in ring order.
     Every group in a retained unit may be drawn, including other route groups.
     """
-    def signed(word):
-        return word - 65536 if word & 32768 else word
-
     groups = [[] for _ in range(units)]
     for i, unit in enumerate(unit_ids):
-        row = records[16*i:16*i + 16]
-        x, z = signed(row[0])/128, signed(row[2])/128
-        groups[unit].append((x, z, row[3]/128, row[5]/128, row[6]/128))
+        groups[unit].append(_xz_bounds(records, 16 * i))
 
     pitch = math.radians(BAKED_PITCH_DEGREES)
     yaw_guard = math.pi/YAW_SECTORS + math.radians(1)
@@ -313,14 +352,12 @@ def build(metadata, grid, scale, eligible_cells=None):
             nx, nz = -math.sin(a), -math.cos(a)
             maxima = []
             for at in range(0, len(metadata), 16):
-                sx = metadata[at]-65536 if metadata[at] & 32768 else metadata[at]
-                sz = metadata[at+2]-65536 if metadata[at+2] & 32768 else metadata[at+2]
-                radius = metadata[at+6]/128
+                x, z, _, _, radius = _xz_bounds(metadata, at)
                 # Legacy box screening uses independent projected extents. A
                 # passing center can be brought into its guarded cone by a
                 # displacement no larger than sqrt(3)*radius. The 2r square
                 # therefore preserves those loose candidates as well as geometry.
-                maxima.append(nx*sx/128+nz*sz/128+(abs(nx)+abs(nz))*2*radius)
+                maxima.append(nx*x+nz*z+(abs(nx)+abs(nz))*2*radius)
             pair.append((nx, nz, maxima))
         supports.append(pair)
     keys, masks, interned = [], [], {}

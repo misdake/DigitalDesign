@@ -157,7 +157,7 @@ impl World {
                 Projection::from_focal_pixels(fix!(256), FAR),
             )),
             material: Material::new(MaterialDesc::diffuse(Rgba8::white()).with_unlit(true)),
-            opaque: RenderState::new(state),
+            opaque: RenderState::new(state.with_filter(TextureFilter::Bilinear)),
             blended: RenderState::new(
                 state
                     .with_depth(DepthFunc::LessEqual, false)
@@ -194,10 +194,6 @@ impl World {
             },
             range_visibility: RangeVisibility::new(),
         };
-        // The derivative estimator has a conservative half-level footprint.
-        // Every mipmapped material compensates it and keeps one finer mip
-        // level for detail across oblique surfaces, including the wooden
-        // pickup crates and bridge decks drawn by the shared scene states.
         world.opaque.set_lod_bias(render_settings::OPAQUE_MAP_LOD_BIAS);
         world.cutout.set_lod_bias(render_settings::SCENE_LOD_BIAS);
         world.blended.set_lod_bias(render_settings::SCENE_LOD_BIAS);

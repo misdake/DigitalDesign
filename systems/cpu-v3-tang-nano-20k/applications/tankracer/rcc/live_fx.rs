@@ -462,11 +462,11 @@ fn sprite_geometry(
 
 // X/Y are retained from the visibility test. Keep the Q12 trig pair
 // packed until the sorted gather, so a particle fits the existing pose.
-fn particle_pose(sprites: &Sprites, source: Array<u16>, pose: Ptr, k: fix32) {
+fn particle_pose(sprites: &Sprites, source: Array<u16>, pose: Ptr, k: fix32, size: vec2) {
     let data = unsafe { pose.as_u16_array() };
     fix32::store_words(data, 0, k);
-    fix32::store_words(data, 2, fix32::load_words(source, 12));
-    fix32::store_words(data, 6, fix32::load_words(source, 14));
+    fix32::store_words(data, 2, size.x());
+    fix32::store_words(data, 6, size.y());
     fix32::store_words(data, 10, sprite_rotation(sprites, source[20u16] >> 2));
 }
 
@@ -530,7 +530,18 @@ fn smoke_sprite(
             fix32::store_words(data, 4, fdot(vec3::load_words(axes, 0), center) + sprites.view.row0.w);
             fix32::store_words(data, 8, fdot(vec3::load_words(axes, 8), center) + sprites.view.row1.w);
         }
-        particle_pose(sprites, source, output, wide_scale);
+        // Limit fill when the camera crosses a square puff. At this FOV
+        // a half-size of 0.35 * depth leaves room for two overlapping puffs.
+        // GP scales both center and axes for depth bias, so use the original
+        // depth here and undo the 8x particle size conversion above.
+        let max_half = depth * fix!(0.35);
+        let quad_size = if width == height && width > max_half && max_half > fix32::zero() {
+            let radius = max_half * fix!(0.125);
+            vec2::new(radius, radius)
+        } else {
+            vec2::load_words(source, 12)
+        };
+        particle_pose(sprites, source, output, wide_scale, quad_size);
         models.finish_smoke_quad(pose, tile, shifted, depth - shifted);
         return;
     }
@@ -1947,7 +1958,7 @@ fn projectile_trails(models: &mut Models, sprites: &Sprites, state: &projectile:
                 if pose.addr() != 0 {
                     if LIVE_RESIDENT {
                         if square { fix32::store_words(source, 14, fix32::load_words(source, 12)); }
-                        particle_pose(sprites, source, pose, fix32::one());
+                        particle_pose(sprites, source, pose, fix32::one(), vec2::load_words(source, 12));
                     } else {
                         let scale = fix32::load_words(source, 12) * fix!(0.5);
                         card_axes(sprites, source[20u16], pose, scale, scale, true);
