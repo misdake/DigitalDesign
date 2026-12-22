@@ -272,6 +272,10 @@ pub(in crate::system::functional) fn try_execute(
             .map(|d| {
                 d.mesh.vertices.capacity() * size_of::<[u32; 3]>()
                     + d.mesh
+                        .raw
+                        .as_ref()
+                        .map_or(0, |batch| batch.capacity() * size_of::<[u32; 4]>())
+                    + d.mesh
                         .particles
                         .as_ref()
                         .map_or(0, |batch| batch.capacity() * size_of::<[i32; 10]>())

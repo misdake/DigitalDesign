@@ -100,6 +100,7 @@ fn qword(data: &[u16], index: usize) -> u64 {
 
 #[derive(Clone)]
 pub(super) struct Meshlet {
+    pub(super) raw: Option<Vec<[u32; 4]>>,
     pub(super) particles: Option<Vec<[i32; 10]>>,
     vertices: Vec<[u32; 3]>,
     triangles: Vec<[usize; 3]>,
@@ -117,6 +118,9 @@ impl Meshlet {
     }
 
     pub(super) fn vertex_count(&self) -> usize {
+        if let Some(raw) = &self.raw {
+            return raw.len();
+        }
         self.particles
             .as_ref()
             .map_or(self.vertices.len(), |p| p.len() * 4)
@@ -124,10 +128,11 @@ impl Meshlet {
 
     #[cfg(test)]
     pub fn decode(header: &[u16], payload: &[u16]) -> Result<Self, String> {
-        Self::decode_profile(false, header, payload)
+        Self::decode_profile(false, false, header, payload)
     }
     pub(super) fn decode_profile(
         resident: bool,
+        raw_vertex: bool,
         header: &[u16],
         payload: &[u16],
     ) -> Result<Self, String> {
@@ -169,7 +174,25 @@ impl Meshlet {
         } else {
             None
         };
-        let standard_vertices = if particles.is_some() { 0 } else { vertices };
+        // The raw program fetches the following XYZA before LAST drains.
+        // Its two speculative rows may overlap the initialized triangle list.
+        let raw = if raw_vertex && matches!(h[2], 0xffc0 | 0xffd0) {
+            if vertices == 0 || offset != 2 * vertices || payload.len() < 8 * (vertices + 1) {
+                return Err("raw vertex extent".into());
+            }
+            Some(
+                (0..vertices)
+                    .map(|i| std::array::from_fn(|j| word(payload, i * 4 + j)))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let standard_vertices = if particles.is_some() || raw.is_some() {
+            0
+        } else {
+            vertices
+        };
         let published = if particles.is_some() {
             4 * vertices
         } else {
@@ -203,6 +226,7 @@ impl Meshlet {
             }
         }
         Ok(Self {
+            raw,
             particles,
             vertices: source,
             triangles: indices,
@@ -261,17 +285,23 @@ impl Meshlet {
         {
             return Err("Instance128 constant/reserved words".into());
         }
-        self.vertices
-            .iter()
-            .map(|v| {
-                let p: [i128; 3] = std::array::from_fn(|k| {
-                    signed(
-                        self.origin[k] + (i128::from((v[0] >> (10 * k)) & 1023) << self.shift),
-                        32,
-                    )
-                });
-                let n: [i128; 3] =
-                    std::array::from_fn(|k| signed(i128::from(v[1] >> (10 * k)), 10) * 128);
+        (0..self.vertex_count())
+            .map(|i| {
+                let (p, n, attribute) = if let Some(raw) = &self.raw {
+                    let [x, y, z, attr] = raw[i];
+                    ([x, y, z].map(|v| i128::from(v as i32)), [0; 3], attr)
+                } else {
+                    let v = self.vertices[i];
+                    let p: [i128; 3] = std::array::from_fn(|k| {
+                        signed(
+                            self.origin[k] + (i128::from((v[0] >> (10 * k)) & 1023) << self.shift),
+                            32,
+                        )
+                    });
+                    let n: [i128; 3] =
+                        std::array::from_fn(|k| signed(i128::from(v[1] >> (10 * k)), 10) * 128);
+                    (p, n, v[2])
+                };
                 let position = std::array::from_fn(|j| {
                     let offset = if self.billboard {
                         n[0] * i128::from(uniform[24 + 2 * j] as i32)
@@ -318,7 +348,7 @@ impl Meshlet {
                 Ok(Vertex {
                     position,
                     normal,
-                    attribute: v[2],
+                    attribute,
                 })
             })
             .collect()

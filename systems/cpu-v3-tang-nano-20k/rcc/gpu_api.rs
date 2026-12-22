@@ -1606,6 +1606,33 @@ impl Pass {
     ) {
         gpu_api_draw_colored(self.slot, transform, mesh, material, entry.flags);
     }
+    /// Record one colored mesh using the resident unlit World template.
+    ///
+    /// # Safety
+    /// The uploaded entry must accept this mesh layout, the unlit World ABI
+    /// and matrix reuse between meshlets. Billboard entries are not valid.
+    pub unsafe fn draw_unlit_colored_with_entry(
+        &mut self,
+        transform: TransformPtr,
+        mesh: MeshPtr,
+        tint: Rgba8,
+        entry: VertexEntry,
+    ) {
+        let previous = GPU_RESIDENT[0u16];
+        gpu_api_checked(previous != 0 && entry.flags & 7 == 0, GpuCheck::GeometryProgram);
+        // The encoder is synchronous and cannot call back into the application.
+        // Scope the entry to this draw, including its slow binding path. Both
+        // values are nonzero, so neither changes the residency or reuse proof.
+        GPU_RESIDENT[0u16] = entry.flags;
+        self.draw_unlit_material(
+            transform,
+            mesh,
+            &UnlitMaterial::colored(),
+            tint.r as u16 | ((tint.g as u16) << 8),
+            tint.b as u16 | ((tint.a as u16) << 8),
+        );
+        GPU_RESIDENT[0u16] = previous;
+    }
     /// Draw with a fixed unlit material packet. The pass supplies raster state, and
     /// the draw supplies tint and position.
     pub fn draw_unlit_material(

@@ -1537,7 +1537,7 @@ fn band_face_key(mut out: Array<u16>, view: &Mat3x4, sum: vec3, sector: u16) {
 // A dispersing blast retains twelve independent lengths, widths and headings.
 // The simulation owns the RNG. Render each live ray as one local card.
 fn publish_blast_rays(models: &mut Models, sprites: &Sprites, bank: Array<u16>,
-                      center: vec3, material: u16) {
+                      center: vec3, depth: fix32, material: u16) {
     let kind = bank[12u16];
     let life = bank[0u16];
     let faded = life >> 2;
@@ -1546,9 +1546,31 @@ fn publish_blast_rays(models: &mut Models, sprites: &Sprites, bank: Array<u16>,
     let tile = if kind == 1 { blast_tile(material, 127, level, level) }
                else if kind == 2 { blast_tile(material, level, level, 127) }
                else { blast_tile(material, level, 127, level) };
+    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
+    if LIVE_RESIDENT && tile >= 80 && tile < 180 {
+        let axes = unsafe { addr_of(&sprites.view.row0.x).as_u16_array() };
+        let x = fdot(vec3::load_words(axes, 0), center) + sprites.view.row0.w;
+        let y = fdot(vec3::load_words(axes, 8), center) + sprites.view.row1.w;
+        let radius = fix!(32) * scale;
+        if x.abs() >= depth * fix!(0.8) + radius || y.abs() >= depth * fix!(0.5) + radius
+            || depth >= fix!(72) + radius { return; }
+        let group = models.reserve_rays(180 + ((tile - 80) >> 2), x, y, depth);
+        if group.addr() != 0 {
+            let out = unsafe { group.as_u16_array() };
+            let mut i = 0u16;
+            while i < 12 {
+                let ray = words_at(bank, 18 + i * 10);
+                let dst = i * 6;
+                fix32::store_words(out, dst, (fix32::load_words(ray, 4) * fix!(64)) * scale);
+                fix32::store_words(out, dst + 2, (fix32::load_words(ray, 2) * fix!(32)) * scale);
+                fix32::store_words(out, dst + 4, sprite_rotation(sprites, ray[8u16] >> 2));
+                i += 1;
+            }
+            return;
+        }
+    }
     let right = vec3::load_words(sprites.card_basis, 12);
     let up = vec3::load_words(sprites.card_basis, 18);
-    let scale = fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI);
     let mut row = sprites.row;
     let mut i = 0u16;
     while i < 12 {
@@ -1630,7 +1652,7 @@ fn blast_lights(models: &mut Models, sprites: &Sprites, frame: &Frame) {
             let material = resources[(1 + kind) * 2];
             if (kind == 1 && material == 5)
                 || ((kind == 2 || kind == 3) && (material == 19 || material == 25)) {
-                publish_blast_rays(models, sprites, bank, center, material);
+                publish_blast_rays(models, sprites, bank, center, depth, material);
                 slot += 1;
                 continue;
             }

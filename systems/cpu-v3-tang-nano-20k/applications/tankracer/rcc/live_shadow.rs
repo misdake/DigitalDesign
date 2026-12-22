@@ -1,6 +1,8 @@
 //! Batch terrain-conforming vehicle decals into one untextured draw.
 use crate::dsl_rt::*;
 use crate::{ground, integer, terrain};
+mod boot_resources;
+use boot_resources::{LIVE_RAW, SHADOW_FANS};
 mod dynamic;
 mod gpu_api;
 mod live_fx;
@@ -16,9 +18,11 @@ const PACKET_SECTORS: u16 = PACKET_WORDS / 64;
 // The map and collision planes round independently. Lift in positive world Y.
 const GROUND_LIFT: fix32 = fix32::from_words(64, 0);
 
-// Both command slots share the directory and own eight meshlet packets each.
+// Two independent command slots. The raw profile uses one header and
+// six payload sectors per slot. The stock profile uses eight V96 packets.
+const RAW_WORDS: u16 = 7 * 64;
 #[static_buffer]
-const SHADOW_MESH: StaticBuffer = StaticBuffer::new(128 + 2 * 8 * 256, 8192);
+const SHADOW_MESH: StaticBuffer = StaticBuffer::new(if LIVE_RAW { 1920 } else { 4224 }, 8192);
 
 // CPU-only face hints shared by the renderer's alternating command slots.
 static RECEIVER_HINTS: Buf<u16, 80> = Buf::new([0; 80]);
@@ -44,6 +48,25 @@ impl Shadows {
         let mut data = map();
         let mut i = 0u16;
         while i < 2 * CARS {
+            if LIVE_RAW {
+                // One directory entry per possible prefix. The hardware fetches
+                // only the sectors covering this frame's vertices and indices.
+                let cars = (i & 7) + 1;
+                let words = cars * 40 + ((4 * cars + 2) / 3) * 4;
+                let offset = (i >> 3) * RAW_WORDS;
+                data[i * 2] = SHADOW_MESH.first_sector() + 1 + (offset >> 6);
+                data[i * 2 + 1] = (words + 63) >> 6;
+                if cars == 1 {
+                    let mut j = 0u16;
+                    while j < RAW_WORDS {
+                        data[64 + offset + j] = 0;
+                        j += 1;
+                    }
+                    data[64 + offset + 4] = 0xffd0;
+                }
+                i += 1;
+                continue;
+            }
             data[i * 2] = SHADOW_MESH.first_sector() + 1 + i * PACKET_SECTORS;
             data[i * 2 + 1] = PACKET_SECTORS - 1;
             let at = 64 + i * PACKET_WORDS;
@@ -109,15 +132,27 @@ impl Shadows {
                 )
             {
                 let saved = read_dseg_page(3);
-                write_packet(map(), 64 + (first + count) * PACKET_WORDS, raw);
+                if LIVE_RAW {
+                    write_raw_car(map(), 128 + (first >> 3) * RAW_WORDS + count * 40, raw);
+                } else {
+                    write_packet(map(), 64 + (first + count) * PACKET_WORDS, raw);
+                }
                 unsafe { write_dseg_page(3, saved) };
                 count += 1;
             }
             owner += 1;
         }
         let mesh = self.mesh.ptr();
+        let mut entry = first;
+        if LIVE_RAW && count != 0 {
+            let saved = read_dseg_page(3);
+            finish_raw(map(), 64 + (first >> 3) * RAW_WORDS, count);
+            unsafe { write_dseg_page(3, saved) };
+            entry += count - 1;
+            count = 1;
+        }
         ShadowDraw {
-            mesh: mesh.slice(first, count),
+            mesh: mesh.slice(entry, count),
             transform: self.transform.ptr(),
             state: self.state.ptr(),
         }
@@ -161,6 +196,43 @@ fn project(
     }
     vec3::store_words(points, 24, center * fix!(0.25));
     terrain.project_heights(points, 5, receivers)
+}
+
+fn write_raw_car(mut data: Array<u16>, start: u16, points: Array<u16>) {
+    let mut i = 0u16;
+    while i < 5 {
+        let at = i * 6;
+        let y = fix32::load_words(points, at + 2);
+        fix32::store_words(points, at + 2, y + GROUND_LIFT);
+        let dst = start + i * 8;
+        vec3::store_words(data, dst, live_pose::part_position(points, at));
+        data[dst + 6] = 0x2020;
+        data[dst + 7] = 0x0020;
+        i += 1;
+    }
+}
+
+fn finish_raw(mut data: Array<u16>, start: u16, count: u16) {
+    let triangles = count * 4;
+    data[start] = count * 5 | (triangles << 8);
+    data[start + 1] = 20 | ((count * 10) << 8);
+    let rows = (triangles + 2) / 3;
+    let indices = start + 64 + count * 40;
+    let mut i = 0u16;
+    while i < rows * 4 {
+        fix32::store_words(data, indices + i, fix32::load_words(SHADOW_FANS.as_array(), i));
+        i += 2;
+    }
+    // Unused triangle lanes must be zero, including after a longer frame.
+    let end = indices + rows * 4;
+    if rows * 3 - triangles == 1 {
+        data[end - 2] &= 15;
+        data[end - 1] = 0;
+    } else if rows * 3 - triangles == 2 {
+        data[end - 3] &= 3;
+        data[end - 2] = 0;
+        data[end - 1] = 0;
+    }
 }
 
 fn write_packet(mut data: Array<u16>, start: u16, points: Array<u16>) {

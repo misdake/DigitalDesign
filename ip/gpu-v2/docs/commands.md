@@ -186,6 +186,7 @@ other entries, including their shared epilogues.
 | Next compatible Lit World | `0x30000202` | 448 sets U22 and returns immediately |
 | Unlit World | `0x3000019a` | 192, then 304 |
 | Next compatible Unlit World | `0x3000039a` | 448, then 304 |
+| RawVertex World (shared + tail) | `0x300001aa` | 192, then 336 |
 | Particle quads | `0x300001b0` | 352 with U20 directly |
 
 Reuse requires a completed nonempty preparation. A homogeneous mesh run
@@ -209,10 +210,21 @@ branch on entry parity. Tail folding reads two additional 32-bit words.
 Supply at least one initialized 64-bit row after the vertex data, including
 any alignment half-row. Normal indexed meshes already have that row.
 
+RawVertex takes 1–63 vertices of four 32-bit words each. XYZ are signed
+Q16.16 local positions. The fourth word is packed UV or RGB. Header word
+2 tags these layouts as `0xffc0` or `0xffd0` in the functional model.
+Set the index offset to 2N rows. Initialize two rows after the last vertex
+for lookahead, which can overlap the index list. Entry 336 uses the short
+World preparation, skips bounds testing, and publishes zero normals.
+The vertex program takes 12 + 12N steps, excluding preparation and stalls.
+
 A particle batch stores N records (1 to 16), 2N triangles and an index
 offset of 5N rows. The header vertex count is N, the published count is
 4N. Header word 2 is `0xffe0` for the functional model. Each record holds
-`8k, k, width, x, height, y, cos, sin, uv0, depth` as ten 32-bit words.
+`size, k, width, x, height, y, cos, sin, uv0, depth` as ten 32-bit words.
+The size factor multiplies width and height independently of the center
+factor k. Smoke and trails use size = 8k. Radial streaks use unit factors
+and a pivot at the edge of the quad.
 The final speculative read needs ten initialized words after the records.
 Index rows may overlap this lookahead. Submit compatible adjacent items in
 sorted order. The transform uses the material-specific constants in U20

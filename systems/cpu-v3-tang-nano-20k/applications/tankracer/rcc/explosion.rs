@@ -307,7 +307,8 @@ pub fn mark_bomber(state: &State) {
 
 #[inline]
 pub fn smoke_end(smoke: Array<u16>) -> u16 {
-    if crate::LIVE_RACE_EFFECTS && smoke[BOMBER_SMOKE] != 0 { 4 * 34 } else { 10 * 34 }
+    if !crate::LIVE_RACE_EFFECTS { return 10 * 34; }
+    if smoke[BOMBER_SMOKE] != 0 { 3 * 34 } else { 4 * 34 }
 }
 
 fn smoke_available(smoke: Array<u16>) -> bool {
@@ -405,12 +406,17 @@ fn spawn_smoke(state: &State, frame: &Frame, ctx: &Context, count: u16) {
     let b = projectile::random_word(ctx.seed);
     fix32::store_words(core, 8, fix32::zero());
     fix32::store_words(core, 10, fix32::from_words(count + 1, 0));
-    // Keep events 0, 3, 6 and 9. All ten still advance the shared RNG
-    // and timer, so neither the next weapon nor the final puff shifts.
+    // Advance all ten timer/RNG events. Keep the first and last in both
+    // sets, so the smoke tail terminates on its original simulation tick.
     let mut slot = count;
-    if crate::LIVE_RACE_EFFECTS && state.smoke[BOMBER_SMOKE] != 0 {
-        if count % 3 != 0 { return; }
-        slot = count / 3;
+    if crate::LIVE_RACE_EFFECTS {
+        if state.smoke[BOMBER_SMOKE] != 0 {
+            if count != 0 && count != 4 && count != 9 { return; }
+            slot = count >> 2;
+        } else {
+            if count % 3 != 0 { return; }
+            slot = count / 3;
+        }
     }
     let mut puff = at(state.smoke, slot * 34);
     let position = if !attached {

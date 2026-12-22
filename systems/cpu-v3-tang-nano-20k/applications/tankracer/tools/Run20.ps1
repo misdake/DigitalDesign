@@ -2,8 +2,8 @@
 param(
     [ValidateSet('Play', 'Replay')]
     [string] $Mode = 'Play',
-    [string] $Snapshot = (Join-Path $PSScriptRoot 'snapshot'),
-    [string] $Tooling = (Join-Path $PSScriptRoot 'tooling'),
+    [string] $Snapshot,
+    [string] $Tooling,
     [string] $Simulator,
     [string] $Tape,
     [ValidateRange(0, 2147483647)]
@@ -24,6 +24,13 @@ if ($Mode -eq 'Play' -and $Tape) {
     throw '-Tape requires Replay.'
 }
 
+# Windows PowerShell 5.1 sets PSScriptRoot after parameter binding.
+if (!$Snapshot) {
+    $Snapshot = Join-Path $PSScriptRoot 'snapshot'
+}
+if (!$Tooling) {
+    $Tooling = Join-Path $PSScriptRoot 'tooling'
+}
 $Snapshot = (Resolve-Path -LiteralPath $Snapshot).Path
 $Tooling = (Resolve-Path -LiteralPath $Tooling).Path
 if (!$Simulator) {

@@ -39,7 +39,9 @@ directory for each build and keep recordings with the exact image they used.
 [Run20.ps1](Run20.ps1) takes `-Snapshot` and `-Tooling`. Tooling contains
 `cpu-v3-display-sim.exe`, plus `artifact/application_artifact.py` and
 `artifact/gpu_fault.py` from the system's `tools` directory. The simulator can
-be built with `cargo build --release -p cpu-v3-tang-nano-20k --bin cpu-v3-display-sim`.
+be built with `cargo build --release -p cpu-v3-tang-nano-20k --features geometry-control-upload,display-window --bin cpu-v3-display-sim`.
+Both resident and shared geometry upload a GP program at startup. A simulator
+built without this feature rejects the first program DMA.
 Use Python on PATH or place a portable Python in `tooling/python`.
 `-Simulator` can point to the executable directly. Set `$tooling` to the tool
 directory before running the examples.

@@ -39,17 +39,11 @@ pub fn present_tenths() -> u16 {
     (edges * 6160 + 18) / 37
 }
 
-// The bounded microsecond timer is split around an early swap request.
-// Saturation of either sample must not wrap into a plausible short frame.
-pub fn record_work(first_us: u16, tail_us: u16) {
+// Sample once after the CPU recording and previous GPU list have finished.
+// The microsecond counter saturates at 65535.
+pub fn record_work(elapsed_us: u16) {
     let mut state = VBLANKS.as_array();
-    state[4u16] = 65535;
-    if first_us != 65535 && tail_us != 65535 {
-        let tenths = first_us / 100 + tail_us / 100 + (first_us % 100 + tail_us % 100) / 100;
-        if tenths < 1000 {
-            state[4u16] = tenths;
-        }
-    }
+    state[4u16] = if elapsed_us == 65535 { 65535 } else { elapsed_us / 100 };
 }
 
 pub fn work_tenths() -> u16 {

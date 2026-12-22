@@ -30,6 +30,17 @@ def place_functions(source, module, segment, names):
     return source
 
 
+def shadow_fans():
+    """One five-vertex fan per car, three 18-bit triangles per DMA row."""
+    rows = [0] * 11
+    for tri in range(32):
+        base, i = divmod(tri, 4)
+        face = (i, (i + 1) % 4, 4)
+        indices = sum((5 * base + v) << (6 * j) for j, v in enumerate(face))
+        rows[tri // 3] |= indices << (18 * (tri % 3))
+    return [(row >> shift) & 65535 for row in rows for shift in range(0, 64, 16)]
+
+
 def main():
     runtime_assets.main()
     output = Path(sys.argv[sys.argv.index('--output') + 1]).resolve()
@@ -122,7 +133,8 @@ def main():
     words = [word for value in layout for word in (value & 65535, (value >> 16) & 65535)]
     source = (render / 'tankracer_static.rs').read_text()
     (modules / 'static_resources.rs').write_text(
-        source + static_assets.word_table('LIVE_CHASE_TUNING', words))
+        source + static_assets.word_table('LIVE_CHASE_TUNING', words)
+        + static_assets.word_table('SHADOW_FANS', shadow_fans()))
     spark_rows = manifest.get('spark_qualification', {}).get('initial', '[65535; 64]')
     (modules / 'frame_output.rs').write_text('''use crate::dsl_rt::*;
 mod live_renderer;

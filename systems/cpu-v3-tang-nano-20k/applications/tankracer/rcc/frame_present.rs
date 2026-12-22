@@ -29,12 +29,8 @@ impl FramePresent {
         self.planned = true;
     }
 
-    pub fn can_queue(&self) -> bool {
-        self.display.frame_index() != self.last_flip
-    }
-
-    /// Hold every swap stage until the Display reaches the planned edge. Both
-    /// the queued and the pending path stage pixels, so both must respect it.
+    // Queue one edge before the desired refresh. A late frame waits for
+    // the next edge and the next tick samples a fresh display index.
     fn wait_target(&self) {
         if self.planned {
             // A passed or wrapped edge leaves the unsigned distance below half
@@ -43,23 +39,9 @@ impl FramePresent {
         }
     }
 
-    pub fn queue(&mut self, color: ColorBufferPtr) -> u16 {
-        self.wait_target();
-        // The recording tail can outlast the swap and another frame edge.
-        self.display.queue_swap_vblank(color)
-    }
-
-    pub fn finish(&mut self, target: u16) {
-        self.display.wait_vblank();
-        // Publish the interval after recording the tail so both HUD rows
-        // still refer to the same completed interval during early queuing.
-        crate::vblank_stats::record(target - self.last_flip, crate::race_timing::VBLANKS);
-        self.last_flip = target;
-    }
-
     pub fn present(&mut self, color: ColorBufferPtr) {
         self.wait_target();
-        if !self.can_queue() {
+        if self.display.frame_index() == self.last_flip {
             self.display.wait_vblank_after(self.last_flip);
         }
         self.display.set_next_swap(color);

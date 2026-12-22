@@ -281,16 +281,8 @@ impl Renderer {
         dynamic::record_map_prefix(
             &mut cb, &mut self.world, &self.atlas, &self.props, &targets,
         );
-        // The previous GPU list runs in parallel with this CPU recording.
-        // Split the work timer only if we stage its swap before the CPU tail.
-        let flip_queued = self.active && self.present.can_queue() && self.gpu.try_wait_list();
-        let mut before_swap = 0u16;
-        let mut target = 0u16;
-        if flip_queued {
-            before_swap = time::time_microseconds();
-            target = self.present.queue(self.completed);
-            time::time_clear_microseconds();
-        }
+        // Finish recording before retiring the previous frame. Both CPU and
+        // GPU work must fit this tick to make its scheduled display edge.
         let mut tail = dynamic::record_units(
             cb, &mut self.world, &self.atlas, &mut self.models, &targets, &shadows,
         );
@@ -302,12 +294,9 @@ impl Renderer {
             }
         }
         let list = tail.finish_list();
-        if flip_queued {
-            crate::vblank_stats::record_work(before_swap, time::time_microseconds());
-            self.present.finish(target);
-        } else if self.active {
+        if self.active {
             self.gpu.wait_list();
-            crate::vblank_stats::record_work(time::time_microseconds(), 0);
+            crate::vblank_stats::record_work(time::time_microseconds());
             self.present.present(self.completed);
         }
         time::time_clear_microseconds();

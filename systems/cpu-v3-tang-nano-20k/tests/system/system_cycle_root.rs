@@ -321,6 +321,9 @@ fn tankracer_presents_on_the_first_eligible_vblank_after_a_stall() {
     use std::path::Path;
 
     let source = r#"
+use crate::dsl_rt::*;
+mod race_timing;
+mod vblank_stats;
 mod frame_present; use frame_present::FramePresent;
 mod gpu_api; use gpu_api::*;
 mod gpu_board; use gpu_board::*;
@@ -347,37 +350,37 @@ fn main() {
     gpu.wait_list();
     pacing.present(b.ptr());
 
+    pacing.plan(dev_recv(3, 0) + race_timing::VBLANKS - 1);
     submit(&mut gpu, a.ptr(), depth.ptr());
-    wait_edge();
-    if !pacing.can_queue() || !gpu.try_wait_list() { halt(0xbad1); }
-    pacing.queue(a.ptr());
-    // Recording resumes after the queued swap and one further VBlank.
-    wait_edge();
-    wait_edge();
-    pacing.finish();
+    gpu.wait_list();
+    pacing.present(a.ptr());
 
+    // Miss the second edge while recording. Present on the third.
+    pacing.plan(dev_recv(3, 0) + race_timing::VBLANKS - 1);
     submit(&mut gpu, b.ptr(), depth.ptr());
     gpu.wait_list();
+    wait_edge();
+    wait_edge();
     pacing.present(b.ptr());
 
+    // The next tick starts at the actual swap. Never catch up in one edge.
+    pacing.plan(dev_recv(3, 0) + race_timing::VBLANKS - 1);
     submit(&mut gpu, a.ptr(), depth.ptr());
     gpu.wait_list();
-    // Miss the next 30 Hz deadline. The following VBlank is still eligible.
-    wait_edge();
-    wait_edge();
     pacing.present(a.ptr());
     halt(0x600d);
 }"#;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut options = CompilerOptions::for_separate_code_and_data_segments(0);
     options.stack_init = SINGLE_BOOT_STACK;
-    let parsed = rcc_modules::compile_explicit_gpu_program_checked(
+    let parsed = rcc_modules::compile_explicit_gpu_program_checked_with_sources(
         "tankracer-present.rs",
         source,
         &options,
         &root.join("applications/tankracer/rcc"),
         &root.join("rcc"),
         "",
+        &[root.join("tests/system/tankracer_present")],
         &rcc::frontend::rustc_check::RustcCheck::new(
             root.join("../../target/tankracer-present/rustc-check"),
         ),
@@ -429,9 +432,9 @@ fn main() {
         [
             (anchor, FRAMEBUFFER_B_BASE_WORD),
             (anchor + 2, FRAMEBUFFER_A_BASE_WORD),
-            (anchor + 4, FRAMEBUFFER_B_BASE_WORD),
+            (anchor + 5, FRAMEBUFFER_B_BASE_WORD),
             (anchor + 7, FRAMEBUFFER_A_BASE_WORD),
         ]
     );
-    assert_eq!(flips[3].0 % 2, 1);
+    assert_eq!(flips[2].0 % 2, 1);
 }

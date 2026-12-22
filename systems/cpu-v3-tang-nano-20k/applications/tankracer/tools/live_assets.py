@@ -630,6 +630,9 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
             'pub static DYN_FRAME_BLOCKS:Buf<AssetBytes,1>=Buf::new([MAP_CAMERA_DATA]);\n'
             'pub fn dynamic_materials()->Array<UnlitMaterial> { halt(0x7c02); }\n')
     code += f'pub const LIVE_RESIDENT:bool={str(resident).lower()};\n'
+    code += f"pub const LIVE_RAW:bool={str(profile == 'shared').lower()};\n"
+    ray_material = symbols.index('LIVE_BLAST_QUAD_ATLAS') + 1 if pickup_presets else 0
+    code += f'pub const LIVE_RAY_MATERIAL:u16={ray_material};\n'
     table = 'LIVE_PARTICLE_TABLES.first_sector' if resident else '0'
     code += 'pub fn live_particle_tables()->u16{' + table + '}\n'
     if not resident:

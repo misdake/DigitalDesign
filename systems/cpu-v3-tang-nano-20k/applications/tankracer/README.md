@@ -3,6 +3,22 @@
 The [tool guide](tools/README.md) covers builds, portable playtest recording,
 replay comparisons, and CPU/GPU timing.
 
+## Geometry profiles
+
+The combined renderer selects the GP image at build time. The stock image
+keeps individual V96 shadow packets and blast cards. The resident profiles
+use the [particle entry](../../../../ip/gpu-v2/docs/commands.md) at PC 352
+for a burst of twelve coplanar rays. A burst has one depth key and twelve
+independent rotations and sizes. Each of the 25 fitted tiles occupies an
+unused slot in the existing blast atlas. Close effects still use projected
+triangles, and a full staging buffer falls back to individual cards.
+
+With `TANKRACER_GEOMETRY=shared`, PC 336 also accepts uncompressed XYZ and
+RGB. Each frame slot holds a single variable-length meshlet of up to eight
+terrain-projected shadow fans. Eight directory entries alias that slot with
+the DMA lengths needed for one through eight cars. The CPU updates only
+the retired slot. Shadow height sampling and the depth lift stay on the CPU.
+
 ## Play the ENGLAND race on the host
 
 Reuse a live Tank Racer application snapshot, or build one from the Tank Racer
@@ -45,9 +61,12 @@ contains its clock and baked effects. Omit build options when using `--snapshot`
 | `20fps` (default) | 50 ms | 3 VBlanks |
 | `30fps` | 33, 33, 34 ms in sequence | 2 VBlanks |
 
-The sequence restarts with the race and stops while paused. The game stages
-a swap one edge before the target. Late frames slow the race without adding
-catch-up ticks.
+The sequence restarts with the race and stops while paused. Each tick
+records the next command list and waits for the previous GPU list to finish
+before requesting a swap. The earliest swap is the second VBlank at 30 FPS
+or the third at 20 FPS. If the work misses that edge, the previous picture
+stays visible until the next available VBlank. The next tick starts from
+that edge without catch-up ticks.
 
 The live renderer tests opponents against the camera before publishing their
 parts. Beyond 65 source units of view depth, it draws the hull and turret
@@ -59,7 +78,7 @@ D-pad Up toggles the timing overlay, initially visible. The top row is work
 time in milliseconds to one decimal place. It measures one overlapped interval
 from GPU submission through preparation of the next list and completion of
 the submitted list. It excludes the explicit wait for the display deadline
-and swap, including when the swap is queued before the CPU finishes recording.
+and swap.
 The lower row shows the presentation interval in milliseconds (one 1056 × 525
 scan at 33.3 MHz per VBlank) and the cumulative number of extra VBlanks,
 capped at 100. A blank time means no valid sample, timer saturation or a

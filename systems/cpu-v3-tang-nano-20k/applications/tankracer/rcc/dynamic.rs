@@ -89,6 +89,9 @@ const PART_WORDS: u16 = 23;
 // Pose union for the resident program. Bit 15 is consumed before legacy poses
 // are stored. Particle records retain the same depth and alpha ordering.
 const GP_PARTICLE: u16 = 0x8003;
+const GP_RAYS: u16 = 0x8007;
+// Two 44-word index tables followed by smoke, trail and ray templates.
+const PARTICLE_PACKETS: u16 = 88;
 
 const SPRITE_DRAW_CACHE_ROWS: u16 = 8;
 const PART_POSE: u16 = 6;
@@ -222,16 +225,21 @@ impl Models {
         }
         let mut materials = Ptr::from_addr(0);
         if LIVE_MATERIALS != 0 {
-            let extra = if LIVE_RESIDENT { 192 + 2 * PARTICLE_TEMPLATE_WORDS } else { 0 };
+            let extra = if LIVE_RESIDENT { PARTICLE_PACKETS + 3 * PARTICLE_TEMPLATE_WORDS } else { 0 };
             materials = malloc(LIVE_MATERIALS * 3 + extra);
             if LIVE_RESIDENT {
                 let tables = unsafe { materials.add((LIVE_MATERIALS * 3) as i16).as_u16_array() };
-                if !gpu_window_asset_read(tables, live_particle_tables(), 0, 192) { halt(0x7d32); }
-                unsafe {
-                    let packets = tables.as_ptr().add(192);
-                    init_particle_template(packets.as_u16_array(), tables);
-                    init_particle_template(packets.add(PARTICLE_TEMPLATE_WORDS as i16).as_u16_array(),
-                        tables.as_ptr().add(96).as_u16_array());
+                let sector = live_particle_tables();
+                if !gpu_window_asset_read(tables, sector, 3 * 52, PARTICLE_PACKETS) { halt(0x7d32); }
+                let params: Buf<u16, 52> = Buf::new([0; 52]);
+                let mut i = 0u16;
+                while i < 3 {
+                    if !gpu_window_asset_read(params.as_array(), sector, i * 52, 52) { halt(0x7d32); }
+                    unsafe {
+                        let packet = tables.as_ptr().add((PARTICLE_PACKETS + i * PARTICLE_TEMPLATE_WORDS) as i16);
+                        init_particle_template(packet.as_u16_array(), params.as_array());
+                    }
+                    i += 1;
                 }
             }
             init_live_materials(unsafe { materials.as_array::<UnlitMaterial>() });
@@ -823,6 +831,26 @@ impl Models {
         self.parts.add(pose as i16)
     }
 
+    // Sort the whole coplanar burst once. Four following slots hold twelve
+    // independent (half-width, half-span, sin/cos) records of six words each.
+    pub fn reserve_rays(&mut self, tile: u16, x: fix32, y: fix32, z: fix32) -> Ptr {
+        if self.next_live + 5 > DYN_INSTANCES { return Ptr::from_addr(0); }
+        let at = self.next_live * PART_WORDS;
+        let mut records = unsafe { self.parts.as_u16_array() };
+        records[at] = tile;
+        records[at + 1] = GP_RAYS;
+        records[at + 2] = LIVE_RAY_MATERIAL;
+        records[at + 3] = 65535;
+        records[at + 4] = 0;
+        records[at + 5] = LIGHT_PART | SPRITE_PART | 1;
+        fix32::store_words(records, at + PART_POSE, x);
+        fix32::store_words(records, at + PART_POSE + 2, y);
+        fix32::store_words(records, at + PART_DEPTH, z);
+        self.append_alpha(at);
+        self.next_live += 5;
+        self.parts.add((at + PART_WORDS) as i16)
+    }
+
     pub fn finish_smoke_quad(&mut self, pose: u16, tile: u16, depth: fix32, correction: fix32) {
         let mut records = unsafe { self.parts.as_u16_array() };
         let at = pose - PART_POSE;
@@ -1318,6 +1346,11 @@ impl Models {
                     light_state = light;
                 }
                 let options = records[at + 1];
+                if LIVE_RESIDENT && options == GP_RAYS {
+                    self.record_rays(pass, at, &materials[word]);
+                    instance += 1;
+                    continue;
+                }
                 if LIVE_RESIDENT && options == GP_PARTICLE && records[at+5] & SPRITE_PART != 0 {
                     instance += self.record_particles(pass, instance, alpha_min, &materials[word]);
                     continue;
@@ -1540,6 +1573,38 @@ impl Models {
         self.pickup.record(pass, first, atlas);
     }
 
+    fn record_rays(&self, pass: &mut Pass, at: u16, material: &UnlitMaterial) {
+        let scratch = map_stage::groups_scratch();
+        if scratch.addr() == 0 || GROUP_SCRATCH_WORDS < 272 { halt(0x7d31); }
+        let mut out = unsafe { scratch.as_u16_array() };
+        let records = unsafe { self.parts.as_u16_array() };
+        let tile = records[at];
+        let mut i = 0u16;
+        while i < 12 {
+            let dst = i * 20;
+            let src = at + PART_WORDS + i * 6;
+            // Unit scale. Rotate the local basis so the authored diagonal
+            // and winding match the smoke index table.
+            fix32::store_words(out, dst, fix32::one());
+            fix32::store_words(out, dst + 2, fix32::one());
+            fix32::store_words(out, dst + 4, fix32::load_words(records, src));
+            fix32::store_words(out, dst + 6, fix32::load_words(records, at + PART_POSE));
+            fix32::store_words(out, dst + 8, fix32::load_words(records, src + 2));
+            fix32::store_words(out, dst + 10, fix32::load_words(records, at + PART_POSE + 2));
+            let cs = (0u16 - records[src + 4]) as i16;
+            let sn = (0u16 - records[src + 5]) as i16;
+            out[dst + 12] = (cs as u16) << 4;
+            out[dst + 13] = (cs >> 12) as u16;
+            out[dst + 14] = (sn as u16) << 4;
+            out[dst + 15] = (sn >> 12) as u16;
+            out[dst + 16] = 128 + ((tile & 15) << 12);
+            out[dst + 17] = 128 + ((tile >> 4) << 12);
+            fix32::store_words(out, dst + 18, fix32::load_words(records, at + PART_DEPTH));
+            i += 1;
+        }
+        self.submit_particles(pass, material, 12, 2, 65535);
+    }
+
     fn record_particles(&self, pass: &mut Pass, first: u16, alpha_min: fix32, material: &UnlitMaterial) -> u16 {
         let visible = self.alpha_parts();
         let records = unsafe { self.parts.as_u16_array() };
@@ -1577,10 +1642,18 @@ impl Models {
             out[dst+19] = records[pose+13];
             n += 1;
         }
+        self.submit_particles(pass, material, n, if smoke { 0 } else { 1 }, records[start+3]);
+        n
+    }
+
+    fn submit_particles(&self, pass: &mut Pass, material: &UnlitMaterial,
+                        n: u16, kind: u16, ba: u16) {
+        let scratch = map_stage::groups_scratch();
+        let mut out = unsafe { scratch.as_u16_array() };
         // Three 18-bit triangles per row. Mask the final row and initialize
         // the entire ten-word speculative read after the last particle.
-        let table = self.materials.add((LIVE_MATERIALS * 3 + if smoke { 0 } else { 96 }) as i16);
-        let indices = unsafe { table.add(52).as_u16_array() };
+        let table = self.materials.add((LIVE_MATERIALS * 3) as i16);
+        let indices = unsafe { table.add(if kind == 1 { 44 } else { 0 }).as_u16_array() };
         let rows = (2*n+2)/3;
         let end = n*20;
         let mut j = 0u16;
@@ -1604,11 +1677,10 @@ impl Models {
             out[last-1] = 0;
         }
         unsafe {
-            let offset = LIVE_MATERIALS * 3 + 192 + if smoke { 0 } else { PARTICLE_TEMPLATE_WORDS };
-            let packet = self.materials.add(offset as i16);
-            pass.draw_particle_quads(material, packet.as_u16_array(), out, n, records[start+3]);
+            let offset = PARTICLE_PACKETS + kind * PARTICLE_TEMPLATE_WORDS;
+            let packet = table.add(offset as i16);
+            pass.draw_particle_quads(material, packet.as_u16_array(), out, n, ba);
         }
-        n
     }
 
     fn record_billboard_run(&mut self, pass: &mut Pass, first: u16, alpha_min: fix32) -> u16 {
@@ -2492,9 +2564,19 @@ pub fn record_units(
         if shadow_mesh.meshlet_count() != 0 {
             pass.set_camera(camera);
             pass.set_state(shadows.state);
-            pass.draw_unlit_material(
-                shadows.transform, shadows.mesh, &UnlitMaterial::colored(), 65535, 0x80ff,
-            );
+            if LIVE_RAW {
+                // The shared image includes PC336. Only the retired slot was updated.
+                unsafe {
+                    pass.draw_unlit_colored_with_entry(
+                        shadows.transform, shadow_mesh, Rgba8::new(255, 255, 255, 128),
+                        VertexEntry::new(336),
+                    );
+                }
+            } else {
+                pass.draw_unlit_material(
+                    shadows.transform, shadow_mesh, &UnlitMaterial::colored(), 65535, 0x80ff,
+                );
+            }
         }
         models.record_depth_writers(&mut pass, 0, camera, ALL_PARTS);
         models.record_depth_writers(&mut pass, 1, camera, ALL_PARTS);

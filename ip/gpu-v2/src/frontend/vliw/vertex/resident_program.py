@@ -1,4 +1,4 @@
-"""Resident 512-word image. Only the two application entries require opt-in.
+"""Resident 512-word image. Only the application entries require opt-in.
 
 Each row issues independent scratch reads, consumes the previous Q (swap
 exchanges Q ports), advances the MAC and publishes a previous pack result.
@@ -12,7 +12,7 @@ import control64
 import world_program
 from t32_program import read_image
 
-UNLIT, PARTICLES = 304, 352
+UNLIT, RAW_VERTEX, PARTICLES = 304, 336, 352
 # Physical PC, scratch L/R (vertex stream or uniform word), swap,
 # unpack, RF write (unpacked/acc), MAC RF, accumulator, pack RF,
 # emit (position or attribute), flow, target. None holds the unit.
@@ -145,6 +145,43 @@ def vertices():
     ]
 
 
+def raw_vertices():
+    """Four words per vertex: Q16 XYZ, RGB or UV. RF0=one, RF9=zero.
+    Three dot products consume every MAC slot. Read the next XYZ while
+    retiring this vertex, but read its attribute only after LAST falls through.
+    """
+    return [
+        # First XYZ and homogeneous one. EPOCH has no clipping predicate.
+        vertex(336, right='u21'),
+        vertex(337, V, swap=1, unpack=RAW),
+        vertex(338, None, V, unpack=RAW, write='U0'),
+        vertex(339, V, swap=1, unpack=RAW, write='U1'),
+        vertex(340, None, 'u21', unpack=RAW, write='U2'),
+        vertex(341, 'u0', swap=1, unpack=2, write='U3', flow=EPOCH, target=342),
+        # Start the first X dot product without draining a previous vertex.
+        vertex(342, None, 'u1', swap=1, write='U9', mac=1),
+        vertex(343, 'u2', V, mac=2, acc=CLEAR),
+        vertex(344, None, 'u3', swap=1, unpack=RAW, mac=3, acc=ADD),
+        vertex(345, 'u4', mac=0, acc=ADD),
+        vertex(346, None, 'u5', swap=1, mac=1, acc=ADD),
+        vertex(347, 'u6', write='A8', mac=2, acc=CLEAR, flow=JUMP, target=64),
+        # Retire X/Y. The last XYZ lookahead occupies two initialized rows.
+        vertex(64, V, 'u7', swap=1, write='U7', mac=3, acc=ADD, pack=8),
+        vertex(65, 'u8', V, unpack=RAW, mac=0, acc=ADD, emit=POS),
+        vertex(66, None, 'u9', swap=1, unpack=RAW, write='U1', mac=1, acc=ADD),
+        vertex(67, 'u10', write='A8', mac=2, acc=CLEAR),
+        vertex(68, V, 'u11', swap=1, write='U2', mac=3, acc=ADD, pack=8),
+        vertex(69, 'u0', unpack=RAW, mac=0, acc=ADD, emit=POS),
+        # Retire Z, zero normal and attribute while starting the next X.
+        vertex(70, None, 'u1', swap=1, write='U3', mac=1, acc=ADD),
+        vertex(71, 'u2', V, write='A8', mac=2, acc=CLEAR),
+        vertex(72, None, 'u3', swap=1, unpack=RAW, mac=3, acc=ADD, pack=8),
+        vertex(73, 'u4', mac=0, acc=ADD, pack=9, emit=POS),
+        vertex(74, None, 'u5', swap=1, mac=1, acc=ADD, pack=7, emit=ATTR, flow=LAST, target=127),
+        vertex(75, 'u6', write='A8', mac=2, acc=CLEAR, emit=POS, flow=LOOP, target=64),
+    ]
+
+
 def image(*, shared=False, tail=False):
     base = read_image(Path(__file__).with_name('control_rom.v').read_text())
     words = [base[i][0] for i in range(512)]
@@ -251,4 +288,10 @@ def compact(words, used, shared, tail):
         # PC246 stores the final position term and dispatches billboards.
         # Odd Unlit entry skips the normal matrix and the lighting response.
         output[247] = branch(output[247], 448, 5)
+        used = {reloc.get(pc, pc) for pc in used}
+        for pc, word in raw_vertices():
+            assert pc not in used
+            used.add(pc)
+            output[pc] = word
+        assert len(used) == 448
     return output

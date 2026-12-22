@@ -193,6 +193,8 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
     for tile in range(len(blast_quad_payload) // 512):
         offset = level_offset(8, (tile % 16) * 16, (tile // 16) * 16)
         atlas[offset:offset + 512] = blast_quad_payload[tile * 512:(tile + 1) * 512]
+    if resident and pickup_presets:
+        install_ray_tiles(atlas, blast_quad_payload)
     assets.texture('LIVE_BLAST_QUAD_ATLAS', atlas, 256, 'Rgba4444')
     symbols.append('LIVE_PICKUP_LIGHT_ATLAS')
     abilities['pickup_preset'] = len(model_rows) // 10 if pickup_presets else 65535
@@ -228,7 +230,7 @@ def append(assets, path, package_assets, meshlets, relocations, meshlet_count, m
     abilities['tiled_sprite'] = len(model_rows) // 10
     abilities['fireball_tile_pair'] = (len(smoke_tiles) + len(glow_tiles)) // (2 * 512)
     if resident:
-        smoke_tiles = fit_smoke_atlas(smoke_tiles)
+        smoke_tiles = fit_quad_tiles(smoke_tiles)
     meshlet_count = append_tiled_sprites(assets, smoke_tiles + glow_tiles + fireball_tiles, meshlets,
                                         relocations, meshlet_count, model_rows, draws)
     abilities['pickup_light'] = len(model_rows) // 10
@@ -297,17 +299,31 @@ def append_smoke_templates(meshlets, relocations, first):
     return first + SMOKE_PAGE_PAIRS
 
 
+def install_ray_tiles(atlas, payload):
+    """Join the two authored triangles for each of the 25 radial shades."""
+    pairs = b''.join(payload[t*512:(t+2)*512] for t in range(80, 180, 4))
+    tiles = fit_quad_tiles(pairs)
+    for i in range(25):
+        tile = 180 + i
+        offset = level_offset(8, (tile % 16) * 16, (tile // 16) * 16)
+        atlas[offset:offset+512] = tiles[i*512:(i+1)*512]
+
+
 def particle_tables():
-    """52 uniform halfwords and 11 packed triangle rows per material."""
+    """Three uniforms followed by two index tables. Rays use smoke winding."""
     data = bytearray()
-    for smoke in (True, False):
-        if smoke:
+    for material in ('smoke', 'trail', 'ray'):
+        if material == 'ray':
+            # Lateral +1..-1, longitudinal -2..0. Pivot is the explosion center.
+            scale, left, top, dx, dy, du, dv = 65536, 65536, -131072, -131072, 131072, 3840, 3840 << 16
+        elif material == 'smoke':
             scale, left, top, dx, dy, du, dv = 4096, -4096, 4096, 8192, -8192, 3840, 3840 << 16
         else:
             # GLOW nontransparent bounds plus one filtering texel.
             scale, left, top, dx, dy, du, dv = 65536, -61375, 59329, 122752, -120704, 60415, -402718720
         params = [-scale, left, top, dx, dy, -dx, -top, -dy, du, dv]
         data += struct.pack('<26i', 0, 65536, *(x for a in params for x in (a, a)), -1, 0, -du, -du)
+    for smoke in (True, False):
         rows = [0] * 11
         for tri in range(32):
             order = BILLBOARD_FACES[(tri & 1) ^ int(not smoke)]
@@ -317,12 +333,12 @@ def particle_tables():
     return bytes(data)
 
 
-def fit_smoke_atlas(payload):
+def fit_quad_tiles(payload):
     """Fit two triangular light maps to one bilinear RGBA4444 tile per shade."""
     import numpy as np
 
     channels = np.array([12, 8, 4, 0])
-    rgba = np.frombuffer(payload, dtype='<u2').reshape(256, 512, 1)
+    rgba = np.frombuffer(payload, dtype='<u2').reshape(-1, 512, 1)
     rgba = ((rgba >> channels) & 15).astype(np.float64)
 
     def taps(x, y, offset=0):

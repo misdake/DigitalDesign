@@ -119,19 +119,40 @@ def cases(reuse, short_unlit=False):
         if reuse:
             run(1,entry|64,flags,cycles+1,values)
 
-    for smoke in [False,True]:
-        scale,left,top,dx,dy,du,dv = ((4096,-4096,4096,8192,-8192,3840,3840<<16)
-                                     if smoke else (one,-61375,59329,122752,-120704,60415,-402718720))
+    if short_unlit:
+        # Cross terms catch accidental use of the *next* XYZ during lookahead.
+        world[1], world[6], world[8] = -one, one, one
+        load(320, world)
+        for n in (1, 2, 5, 40, 60):
+            inputs, values = [], []
+            for j in range(n):
+                x, y, z, attr = -100-j*37, 43*j, one+j, 0xf0120000+j
+                inputs += [x, y, z, attr]
+                values += [x-y+80, y+z, z+x, 0, attr]
+            load(0, inputs+[31, 32, 33, 34])
+            run(n, 53, 1, 57+12+12*n, values, 13)
+            if reuse:
+                run(n, 53|64, 1, 1+12+12*n, values)
+
+    for kind in ('trail', 'smoke', 'ray'):
+        smoke = kind == 'smoke'
+        if kind == 'ray':
+            scale,left,top,dx,dy,du,dv = one,one,-2*one,-2*one,2*one,3840,3840<<16
+        elif smoke:
+            scale,left,top,dx,dy,du,dv = 4096,-4096,4096,8192,-8192,3840,3840<<16
+        else:
+            scale,left,top,dx,dy,du,dv = one,-61375,59329,122752,-120704,60415,-402718720
         params = [-scale,left,top,dx,dy,-dx,-top,-dy,du,dv]
         load(320,[0,one]+[x for a in params for x in (a,a)]+[0xffffffff,0,-du,-du]+[0]*6)
-        for n in (1,2,5,16):
+        for n in ((12,) if kind == "ray" else (1,2,5,16)):
             inputs, values = [], []
             for j in range(n):
                 k = (16*one-1303 if smoke else one)
                 w,h,x,y,c,s,z = 312+j,256,-1200+j*40,230,60000,-26357,one+j
                 uv = 0x00800080+j*4096 if smoke else 0x0e000a00
-                inputs += [8*k,k,w,x,h,y,c,s,uv,z]
-                w,h,x,y = w*8*k>>16,h*8*k>>16,x*k>>16,y*k>>16
+                size = one if kind == 'ray' else 8*k
+                inputs += [size,k,w,x,h,y,c,s,uv,z]
+                w,h,x,y = w*size>>16,h*size>>16,x*k>>16,y*k>>16
                 cw,sw,ch,sh = w*c>>16,w*s>>16,h*c>>16,h*s>>16
                 for a,b,t in [(left,top,uv),(left+dx,top,uv+du),
                               (left+dx,top+dy,uv+du+dv),(left,top+dy,uv+dv)]:

@@ -370,6 +370,7 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
         let rgb = scenario == "rgb";
         let mesh = Meshlet {
             particles: None,
+            raw: None,
             vertices: [(0, 0, 255), (512, 0, 255 << 8), (256, 256, 255 << 16)]
                 .map(|(x, y, color)| {
                     [
@@ -520,8 +521,8 @@ fn resident_particles_publish_four_corners_and_require_lookahead() {
     for i in 0..4 {
         data[20 + i] = (row >> (16 * i)) as u16;
     }
-    assert!(Meshlet::decode_profile(true, &header, &data[..39]).is_err());
-    let mesh = Meshlet::decode_profile(true, &header, &data).unwrap();
+    assert!(Meshlet::decode_profile(true, false, &header, &data[..39]).is_err());
+    let mesh = Meshlet::decode_profile(true, false, &header, &data).unwrap();
     assert_eq!(mesh.vertex_count(), 4);
     assert_eq!(mesh.triangles, [[0, 1, 2], [0, 2, 3]]);
     let mut u = [0u32; 32];
@@ -535,5 +536,26 @@ fn resident_particles_publish_four_corners_and_require_lookahead() {
     assert_eq!(v[2].position, [3096, 4048, 65536]);
     assert_eq!(v[2].attribute, 0x1d001900);
     header[0] = 17 | (34 << 8);
-    assert!(Meshlet::decode_profile(true, &header, &data).is_err());
+    assert!(Meshlet::decode_profile(true, false, &header, &data).is_err());
+}
+
+#[test]
+fn raw_vertex_uses_four_words_and_two_lookahead_rows() {
+    let mut header = [0u16; 16];
+    header[0] = 1;
+    header[1] = 20 | (2 << 8);
+    header[4] = 0xffd0;
+    let mut data = [0u16; 16];
+    data[..8].copy_from_slice(&[65535, 65535, 42, 0, 0, 1, 0x3456, 0x12]);
+    assert!(Meshlet::decode_profile(true, true, &header, &data[..15]).is_err());
+    assert!(Meshlet::decode_profile(true, false, &header, &data).is_err());
+    let mesh = Meshlet::decode_profile(true, true, &header, &data).unwrap();
+    let mut u = [0u32; 32];
+    for i in [0, 5, 10, 21] {
+        u[i] = 65536;
+    }
+    let v = mesh.transform(&u).unwrap();
+    assert_eq!(v[0].position, [-1, 42, 65536]);
+    assert_eq!(v[0].attribute, 0x123456);
+    assert_eq!(v[0].normal, [0; 3]);
 }

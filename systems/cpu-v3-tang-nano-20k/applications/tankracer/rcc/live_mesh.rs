@@ -282,12 +282,18 @@ impl SurfaceMeshes {
                 unsafe { write_dseg_page(3, bank) };
                 let base = Ptr::from_addr(0xc000 + offset);
                 let mut retained = unsafe { base.as_u16_array() };
+                let mut moved = !reuse;
                 i = 0;
                 while i < LIVE_ROLLS_VERTEX_WORDS {
                     let x = vertices[i];
                     let y = vertices[i + 1];
                     let z = vertices[i + 2];
-                    if reuse && (retained[i] != x || retained[i + 1] != y || retained[i + 2] != z) {
+                    if reuse {
+                        if retained[i] == x && retained[i + 1] == y && retained[i + 2] == z {
+                            i += 3;
+                            continue;
+                        }
+                        moved = true;
                         // The native remap names each XYZ triple by its first word.
                         changed_vertices[i >> 4] |= 1u16 << (i & 15);
                     }
@@ -297,6 +303,11 @@ impl SurfaceMeshes {
                     i += 3;
                 }
                 unsafe { write_dseg_page(3, saved) };
+                // A revision can change without moving a single vertex in this
+                // slot. Its material grids and packed positions are then still valid.
+                if !moved {
+                    return model;
+                }
             }
             let draws = shape[1u16];
             let mut input = first + 2;

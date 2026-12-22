@@ -84,6 +84,7 @@ pub struct Executor {
     program: Option<Box<ProgramUpload>>,
     resident: bool,
     short_unlit: bool,
+    raw_vertex: bool,
     maximum_work: usize,
     texture_probe: bool,
     texture_samples: Option<(u8, usize)>,
@@ -125,6 +126,7 @@ impl Executor {
             program: None,
             resident: false,
             short_unlit: false,
+            raw_vertex: false,
             maximum_work,
             texture_probe: false,
             texture_samples: None,
@@ -274,12 +276,14 @@ impl Executor {
         image.pages |= 1 << page;
         // Only recognize schedules covered by the native RTL fixture.
         let id = image.signature();
-        self.short_unlit = id == 0xb36ecb7a029bcc75;
+        self.raw_vertex = id == 0x0c3b1c3263168b96;
+        self.short_unlit = self.raw_vertex || id == 0xb36ecb7a029bcc75;
         self.resident = self.short_unlit
             || matches!(
                 id,
                 0xa1d19a69b4594957 | 0x5f30eba54cf7b6ff | 0xf659110a603a5027 | 0x6efeaec822e19a73
             );
+        state.raw_vertex = self.raw_vertex;
         state.short_unlit = self.short_unlit;
         state.resident = self.resident;
         state.prepared = None;
@@ -302,6 +306,7 @@ impl Executor {
         let mut state = State {
             resident: self.resident,
             short_unlit: self.short_unlit,
+            raw_vertex: self.raw_vertex,
             ..State::default()
         };
         if self.texture_probe {
@@ -527,6 +532,7 @@ struct PreparedWorld {
 struct State {
     resident: bool,
     short_unlit: bool,
+    raw_vertex: bool,
     prepared: Option<PreparedWorld>,
     local: [u16; 2048],
     loaded: [bool; 128],
@@ -547,6 +553,7 @@ impl Default for State {
         Self {
             resident: false,
             short_unlit: false,
+            raw_vertex: false,
             prepared: None,
             local: [0; 2048],
             loaded: [false; 128],
@@ -653,6 +660,7 @@ impl State {
                 self.charge(16 + bytes as usize / 2, maximum)?;
                 self.pages[slot] = Some(geometry::Meshlet::decode_profile(
                     self.resident,
+                    self.raw_vertex,
                     memory.read(header)?,
                     memory.read(payload)?,
                 )?);
@@ -667,7 +675,10 @@ impl State {
                 let entry = word & 0x1f8;
                 let reuse = word & 0x200 != 0;
                 if (reuse && !world)
-                    || !matches!((entry, world), (0, _) | (0x198, true) | (0x1b0, false))
+                    || !matches!(
+                        (entry, world),
+                        (0, _) | (0x198 | 0x1a8, true) | (0x1b0, false)
+                    )
                     || (if world {
                         Command::draw_world_billboard(slot as u8, word & 4 != 0)?
                     } else {
@@ -689,12 +700,14 @@ impl State {
                     u32::from(self.local[start + 2 * i])
                         | (u32::from(self.local[start + 2 * i + 1]) << 16)
                 });
-                if (entry == 0x1b0) != mesh.particles.is_some()
+                if (entry == 0x1a8) != mesh.raw.is_some()
+                    || (entry == 0x1a8 && !self.raw_vertex)
+                    || (entry == 0x1b0) != mesh.particles.is_some()
                     || (entry == 0x198 && mesh.is_billboard())
                 {
                     return Err("vertex entry does not match input layout".into());
                 }
-                let position_only = self.short_unlit && entry == 0x198;
+                let position_only = self.short_unlit && matches!(entry, 0x198 | 0x1a8);
                 if reuse {
                     let cached = self.prepared.ok_or("no prepared World")?;
                     if cached.slot != mesh.uniform
@@ -757,7 +770,7 @@ impl State {
                         uniform,
                     });
                 }
-                if entry == 0x198 {
+                if matches!(entry, 0x198 | 0x1a8) {
                     uniform[12..21].fill(0);
                 }
                 let global = self.global.ok_or("DRAW_MESHLET needs SET_GLOBAL")?;
