@@ -57,12 +57,26 @@ pub fn tick(
     state: &mut scene_parent::State,
     world: &mut scene_world::World,
     player: &mut player_world::Player,
-    frame: Array<u16>,
-    entity: fix32,
+    tick: &game_update::ObjectTick,
 ) -> fix32 {
+    let frame = tick.frame;
+    let entity = tick.entity;
     let previous = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
+    }
+    // Waiting for the next proximity poll is distinct from a timed stop.
+    let object = tick.object;
+    if tick.phase() & 7 != 0 && object < world.fixed_count {
+        let offset = if object == ptr(0xc000 + OBJECT_WORD)[0u16] { 0 } else { 60 };
+        let travel = ptr(0xc000 + STATE_WORD + offset);
+        if attitude::get(travel, 1) == fix32::zero() && attitude::get(travel, 2) == fix32::zero() {
+            unsafe { write_dseg_page(3, previous); }
+            if !scene_world::update_collider_basis(world, object) {
+                return integer::from_i16(-1);
+            }
+            return fix32::zero();
+        }
     }
     let records: Buf<scene_train::Record, 2> = Buf::new([
         scene_train::Record {

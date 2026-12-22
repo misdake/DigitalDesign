@@ -35,9 +35,11 @@ fn entry(status: u16, id: fix32) -> Entry {
         id: id,
     }
 }
+#[inline]
 fn valid(state: &State, id: fix32) -> bool {
     id.hi_bits() == 0 && id.lo_bits() < state.header[0u16]
 }
+#[inline]
 fn row(state: &State, id: fix32) -> Array<u16> {
     unsafe {
         state

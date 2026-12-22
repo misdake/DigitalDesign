@@ -163,9 +163,8 @@ pub fn prepare(t: &mut Ticks, pass: &mut Pass) -> u16 {
     if pass.status != 0 {
         return pass.status;
     }
-    let current = unsafe { addr_of(&pass.current).as_u16_array() };
-    let lo = current[0u16];
-    let hi = current[1u16];
+    let lo = pass.current.lo_bits();
+    let hi = pass.current.hi_bits();
     if lo & hi == 65535 {
         t.next = fix32::from_words(65535, 65535);
         return 0;
@@ -196,19 +195,13 @@ pub fn prepare(t: &mut Ticks, pass: &mut Pass) -> u16 {
     }
     let successor = index + 1;
     pass.position = successor;
-    let next_ptr = view_of(&mut t.next).as_ptr();
-    let mut next = unsafe { next_ptr.as_u16_array() };
-    if successor >= count {
-        next[0u16] = 65535;
-        next[1u16] = 65535;
+    t.next = if successor >= count {
+        fix32::from_words(65535, 65535)
     } else if packed {
-        next[0u16] = order[successor];
-        next[1u16] = 0;
+        fix32::from_words(order[successor], 0)
     } else {
-        let at = successor * 2;
-        next[0u16] = order[at];
-        next[1u16] = order[at + 1];
-    }
+        fix32::load_words(order, successor * 2)
+    };
     1
 }
 pub fn resume(pass: &mut Pass, t: &Ticks) {

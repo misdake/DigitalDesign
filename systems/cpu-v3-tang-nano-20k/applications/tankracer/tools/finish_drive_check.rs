@@ -141,6 +141,7 @@ fn main(){
   fixed_count:count,dynamic_page:0,dynamic_capacity:0,grid:grid,deformables:empty};
  let routes=finish_drive::Routes{indices:indices,points:points,count:count,
   point_count:ptr(0x1ff6)[0u16],collider_page:collider_page};
+ if !finish_drive::prepare_rows(&routes){halt(0x7f90);}
  let race=player_route::Car{route:ptr(0x1300),race:ptr(0x1320),limit_laps:true};
  let config=finish_drive::Config{values:config_values,angle:unsafe{Ptr::from_addr(0x6400).as_i16_array()}};
  if banked{
@@ -241,7 +242,18 @@ fn main(){
             memory[0x1ff6] = point_count as u16;
             let mapping: Vec<u16> = (0..point_count as u16).collect();
             memory[0x1a00..0x1a00 + point_count].copy_from_slice(&mapping);
-            immutable.push((0x1a00, mapping));
+            // Check the exact prepared index on every step. Only the
+            // mapping on the selected page is converted to word offsets.
+            let prepared_offset = |index: u16| {
+                let offset = usize::from(index) * 22;
+                if memory[0x2000 + offset..0x2002 + offset] == [0, 0] {
+                    u16::MAX
+                } else {
+                    offset as u16
+                }
+            };
+            let offsets: Vec<_> = mapping.iter().copied().map(prepared_offset).collect();
+            immutable.push((0x1a00, if banked { mapping } else { offsets.clone() }));
             if banked {
                 let globals = case["object_ids"]
                     .as_array()
@@ -279,7 +291,11 @@ fn main(){
                         *values = ids.clone();
                     }
                 }
-                immutable.push((asset + 16, memory[asset + 16..asset + 1048 + config_words].to_vec()));
+                let mut prepared = memory[asset + 16..asset + 1048 + config_words].to_vec();
+                for (id, &offset) in globals.iter().zip(&offsets) {
+                    prepared[id.as_u64().unwrap() as usize] = offset;
+                }
+                immutable.push((asset + 16, prepared));
                 immutable.push((
                     colliders,
                     memory[colliders..colliders + count * 60].to_vec(),

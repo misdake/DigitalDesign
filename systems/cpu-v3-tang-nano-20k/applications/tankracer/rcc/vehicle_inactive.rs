@@ -55,6 +55,7 @@ pub struct Input {
     pub numerics: u16,
     pub dt: fix32,
     pub number: fix32,
+    pub correction_phase: u16,
     pub mode: fix32,
     // Device/frame controls are distinct from the car's stored drive input.
     pub throttle: fix32,
@@ -419,8 +420,7 @@ pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
     let controls: Buf<u16, 3> = Buf::new([0; 3]);
     let mut c = controls.as_array();
     p(c, 0, dt);
-    // 65536 is 6 modulo 10; both u16 halves retain the full frame's phase.
-    c[2u16] = (input.number.lo_bits() % 10 + (input.number.hi_bits() % 10) * 6) % 10;
+    c[2u16] = input.correction_phase;
     let flags: Buf<u16, 1> = Buf::new([0; 1]);
     let tuning: Buf<u16, 5> = Buf::new([0, 0, 0, 0, input.numerics]);
     if state.packed_attitude.as_ptr().addr() != 0 {

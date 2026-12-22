@@ -42,13 +42,6 @@ def driving_code_layout(modules, source_dir):
             integers += f'\n#[link_cseg = "{bank}"]\n{local}\n'
     (modules / 'integer.rs').write_text(integers)
 
-    entities_file = modules / 'entities.rs'
-    entities = entities_file.read_text()
-    # The dispatcher reads the same identity format in its own code bank.
-    local = function(entities, 'binding').replace('fn binding(', 'fn binding_for_tick(', 1)
-    entities += '#[link_cseg = "frame"]\n' + local + '\n'
-    entities_file.write_text(entities)
-
 
 def words(values):
     out = []

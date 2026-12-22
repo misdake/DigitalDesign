@@ -7,26 +7,34 @@ pub const CAMERA_WORD: u16 = 15312;
 fn ptr(word: u16) -> Array<u16> {
     unsafe { Ptr::from_addr(word).as_u16_array() }
 }
-pub struct Dispatch {
-    pub frame: Array<u16>,
-    pub entity: fix32,
-    pub object: u16,
-    pub kind: u16,
-}
 pub fn tick(
     scene: &scene_query::Scene,
     state: &mut scene_parent::State,
     world: &mut scene_world::World,
     player: &mut player_world::Player,
-    dispatch: &Dispatch,
+    dispatch: &game_update::ObjectTick,
+    kind: u16,
 ) -> fix32 {
     let frame = dispatch.frame;
     let entity = dispatch.entity;
     let object = dispatch.object;
-    let kind = dispatch.kind;
     let zero = integer::from_i16(0);
     if object >= state.lifetime.object_count {
         return integer::from_i16(-1);
+    }
+    // The directory selected this live mine. Leave contacts in the grid,
+    // but only build the vehicle table for an actual repeat or retirement.
+    if kind == 2 {
+        let weapons = &player.weapons;
+        let slot = weapons.directory[object * weapons.directory_stride + 1];
+        let saved = read_dseg_page(3);
+        let core = at(scene_creation::select_record(weapons, 2, slot, 3), 30);
+        let waiting = attitude::get(core, 0) != zero
+            && crate::mine::wait(core, attitude::get(frame, 0));
+        unsafe { write_dseg_page(3, saved); }
+        if waiting {
+            return zero;
+        }
     }
     let class = entities::class(&state.lifetime.identities, entity);
     if class < zero || class >= fix32::from_words(scene.header[4u16], 0) {
@@ -103,7 +111,7 @@ fn projectile_tick(
     state: &mut scene_parent::State,
     world: &mut scene_world::World,
     player: &mut player_world::Player,
-    dispatch: &Dispatch,
+    dispatch: &game_update::ObjectTick,
     saved_slot: fix32,
 ) -> fix32 {
     let frame = dispatch.frame;

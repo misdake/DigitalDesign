@@ -541,50 +541,68 @@ pub fn update_rank(state: &scene_parent::State, player: &player_world::Player, o
     value
 }
 
-fn neighbors(state: &scene_parent::State, driver: &Driver, range: fix32) {
-    let car = &state.cars[driver.owner];
-    let pos = at(car.motion, 18);
-    let x = g(pos, 0);
-    let z = g(pos, 2);
-    let mut best = fix32::from_words(32768, 1562);
-    let mut best_x = n(0);
-    let mut best_z = n(0);
-    let mut selected = false;
-    let mut slot = 2u16;
-    while slot < 9 {
-        let peer = state.slots[slot];
-        if peer < state.car_count && peer != driver.owner {
-            let p = at(state.cars[peer].motion, 18);
-            let dx = x - g(p, 0);
-            let dz = z - g(p, 2);
-            let ax = dx.abs();
-            let az = dz.abs();
-            if ax < range && az < range {
-                let mut distance = ax + az - integer::sar(az, 1);
-                if ax < az {
-                    distance = az + ax - integer::sar(ax, 1);
+// Only the spacing tick uses this scratch. Visit each unordered pair
+// once, in ascending peer order for both endpoints, preserving ties.
+fn neighbors(state: &scene_parent::State, player: &player_world::Player) {
+    let range = g(player.opponent_tuning.as_array(), 0);
+    let scratch: Buf<u16, 42> = Buf::new([0; 42]);
+    let best = scratch.as_array();
+    let mut i = 0u16;
+    while i < 7 {
+        p(best, i * 3, fix32::from_words(32768, 1562));
+        i += 1;
+    }
+    i = 0;
+    while i < 7 {
+        let owner = state.slots[i + 2];
+        if owner < state.car_count {
+            let car = &state.cars[owner];
+            let pos = at(car.motion, 18);
+            let x = g(pos, 0);
+            let z = g(pos, 2);
+            let row = i * 3;
+            let mut j = i + 1;
+            while j < 7 {
+                let peer = state.slots[j + 2];
+                if peer < state.car_count && peer != owner {
+                    let other = at(state.cars[peer].motion, 18);
+                    let dx = x - g(other, 0);
+                    let dz = z - g(other, 2);
+                    let ax = dx.abs();
+                    let az = dz.abs();
+                    if ax < range && az < range {
+                        let mut distance = ax + az - integer::sar(az, 1);
+                        if ax < az {
+                            distance = az + ax - integer::sar(ax, 1);
+                        }
+                        if distance < g(best, row) {
+                            p(best, row, distance);
+                            p(best, row + 1, dx);
+                            p(best, row + 2, dz);
+                        }
+                        let next = j * 3;
+                        if distance < g(best, next) {
+                            p(best, next, distance);
+                            p(best, next + 1, -dx);
+                            p(best, next + 2, -dz);
+                        }
+                    }
                 }
-                if distance < best {
-                    best = distance;
-                    best_x = dx;
-                    best_z = dz;
-                    selected = true;
-                }
+                j += 1;
             }
+            let mut spacing = n(0);
+            if g(best, row) < fix32::from_words(32768, 1562) {
+                let basis = at(car.attitude, 18);
+                let dot = integer::mul(g(best, row + 2), g(basis, 8))
+                    + integer::mul(g(best, row + 1), g(basis, 6));
+                spacing = if dot <= n(0) { n(2) } else { n(1) };
+            }
+            let ai = opponent_row(player.opponent_state, owner);
+            p(ai, 3, spacing);
+            flags(ai, 65535, 8);
         }
-        slot += 1;
+        i += 1;
     }
-    let mut spacing = n(0);
-    if selected {
-        let basis = at(car.attitude, 18);
-        let dot = integer::mul(best_z, g(basis, 8)) + integer::mul(best_x, g(basis, 6));
-        spacing = n(1);
-        if dot <= n(0) {
-            spacing = n(2);
-        }
-    }
-    p(driver.ai, 3, spacing);
-    flags(driver.ai, 65535, 8);
 }
 
 pub fn global_opponents(
@@ -595,7 +613,10 @@ pub fn global_opponents(
 ) -> fix32 {
     let ramp = number < n(200);
     let space = number > n(200) && number.lo_bits() & 31 == 0;
-    if !ramp && !space {
+    if space {
+        neighbors(state, player);
+    }
+    if !ramp {
         return n(0);
     }
     let saved2 = read_dseg_page(2);
@@ -605,7 +626,7 @@ pub fn global_opponents(
         let owner = state.slots[slot];
         if owner < state.car_count {
             let driver = opponent(player, state.slots[0u16], owner, ptr(0));
-            if ramp && g(driver.ai, 2).lo_bits() & 1 != 0 {
+            if g(driver.ai, 2).lo_bits() & 1 != 0 {
                 unsafe { write_dseg_page(2, DRIVING_ACTORS.first_sector() >> 8) };
                 let route = routes(DRIVING_WORLD.first_sector() >> 8);
                 let speed = integer::div_with_word_reciprocal(
@@ -613,9 +634,6 @@ pub fn global_opponents(
                 );
                 status = far(state, world, player, &route, &driver, speed);
                 effect_pool::restore(saved2);
-            }
-            if space {
-                neighbors(state, &driver, g(player.opponent_tuning.as_array(), 0));
             }
         }
         slot += 1;

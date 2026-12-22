@@ -47,13 +47,32 @@ pub fn tick(data: Array<u16>, frame: &Frame, out: Array<u16>) -> bool {
 
 // Advances the ordinary timer or reports that this tick must emit.
 pub fn advance_timer(data: Array<u16>, frame: &Frame) -> bool {
+    poll(
+        data,
+        frame.dt,
+        frame.position,
+        frame.camera,
+        frame.player,
+        frame.player_present,
+    )
+}
+
+// A due timer is left intact for dispatch. This stage never consumes RNG.
+pub fn poll(
+    data: Array<u16>,
+    dt: fix32,
+    position: Array<u16>,
+    camera: Array<u16>,
+    player: Array<u16>,
+    player_present: bool,
+) -> bool {
     let trigger = g(data, 7);
     let mut active = false;
     if trigger == n(0) {
         active = true;
         let mut axis = 0u16;
         while axis < 3 {
-            let mut delta = integer::sar(g(frame.position, axis), 3) - g(frame.camera, axis);
+            let mut delta = integer::sar(g(position, axis), 3) - g(camera, axis);
             if delta < n(0) {
                 delta = -delta;
             }
@@ -65,11 +84,11 @@ pub fn advance_timer(data: Array<u16>, frame: &Frame) -> bool {
         if !active {
             p(data, 0, n(0));
         }
-    } else if trigger == n(1) && frame.player_present {
-        active = g(data, 8) < g(frame.player, 0)
-            && g(frame.player, 0) < g(data, 10)
-            && g(data, 9) < g(frame.player, 2)
-            && g(frame.player, 2) < g(data, 11);
+    } else if trigger == n(1) && player_present {
+        active = g(data, 8) < g(player, 0)
+            && g(player, 0) < g(data, 10)
+            && g(data, 9) < g(player, 2)
+            && g(player, 2) < g(data, 11);
         if !active {
             p(data, 0, n(0));
         }
@@ -77,8 +96,8 @@ pub fn advance_timer(data: Array<u16>, frame: &Frame) -> bool {
     if !active {
         return false;
     }
-    if g(data, 0) >= frame.dt {
-        p(data, 0, g(data, 0) - frame.dt);
+    if g(data, 0) >= dt {
+        p(data, 0, g(data, 0) - dt);
         return false;
     }
     true

@@ -33,7 +33,7 @@ pub struct Config {
 }
 pub struct Frame {
     pub dt: fix32,
-    pub number: fix32,
+    pub correction_phase: u16,
     pub player: bool,
     pub mode: fix32,
     pub pose_timer: u16,
@@ -102,13 +102,7 @@ fn advance_attitude(state: &State, config: &Config, frame: &Frame) -> bool {
     let controls: Buf<u16, 3> = Buf::new([0; 3]);
     let mut control = controls.as_array();
     fix32::store_words(control, 0, frame.dt);
-    let low = frame.number.lo_bits() % 10;
-    let high = frame.number.hi_bits();
-    control[2u16] = if high == 0 {
-        low
-    } else {
-        (low + (high % 10) * 6) % 10
-    };
+    control[2u16] = frame.correction_phase;
     let flags: Buf<u16, 1> = Buf::new([0; 1]);
     let packed = state.packed_attitude;
     if packed.as_ptr().addr() != 0 {

@@ -182,9 +182,12 @@ fn normalize_near(value: vec3, denominator: fix32, difference: fix32) -> vec3 {
 /// Row pass, then columns of the updated matrix. Failure keeps earlier writes.
 pub fn normalize(m: Array<u16>, base: u16) -> bool {
     let region = unsafe { m.as_ptr().add((base * 2) as i16).as_u16_array() };
+    normalize_rows(region, narrow_q12(region))
+}
+
+fn normalize_rows(region: Array<u16>, narrow: bool) -> bool {
     // Each narrow row stays narrow: |a| below 4096 uses d >= 2048;
     // |a| at or above 4096 has a squared term forcing d >= 4096.
-    let narrow = narrow_q12(region);
     let mut transpose = 0u16;
     while transpose < 2 {
         let mut row = 0u16;
@@ -209,6 +212,15 @@ pub fn normalize(m: Array<u16>, base: u16) -> bool {
             let denominator = sum * fix32::from_words(8, 0) + n(2048);
             if narrow {
                 if denominator != fix32::from_words(4096, 0) {
+                    // At d = 4095 the quotient truncates to the input
+                    // for every |component| < 4095. This is common after
+                    // the row pass. Keep the exact division at the boundary.
+                    if denominator == fix32::from_words(4095, 0)
+                        && a.abs() < denominator && b.abs() < denominator && c.abs() < denominator
+                    {
+                        row += 1;
+                        continue;
+                    }
                     if denominator >= fix32::from_words(4051, 0)
                         && denominator <= fix32::from_words(4141, 0)
                     {
@@ -415,6 +427,11 @@ fn polar_fpu(a: Array<u16>, b: Array<u16>, g: Array<u16>) -> u16 {
     if !gram_bound(g, fix32::from_words(0, 32), true, fix32::zero()) {
         return 0;
     }
+    polar_bounded(a, b, g)
+}
+
+// Requires the checked Q12 input and its bounded Gram defect.
+fn polar_bounded(a: Array<u16>, b: Array<u16>, g: Array<u16>) -> u16 {
     // E = 4096²I - A Aᵀ. If each row of E has squared norm below
     // 255 * 65536, its absolute row sum is below 8193. Symmetry then
     // gives ||A||₂ <= 4097. Every entry of E A is strictly below
@@ -457,6 +474,13 @@ fn polar_apply(a: Array<u16>, b: Array<u16>, g: Array<u16>) -> bool {
             // The checked Gram bound guarantees |r| <= 2^30. Biasing by
             // 2^20 cannot wrap. Negative exact halves need the residue test.
             let bias = fdot(e, m) + fix32::from_words(0, 16);
+            // A correction strictly inside the half-unit boundaries
+            // rounds to zero. Exact negative ties still need the residue.
+            if bias.hi_bits() < 32 && bias.hi_bits() != 0 {
+                fix32::store_words(b, word + column, original);
+                row += 1;
+                continue;
+            }
             let high = bias.hi_bits() as i16;
             let mut rounded = original + fix32::from_words((high >> 5) as u16, (high >> 15) as u16);
             if bias.lo_bits() == 0 && bias.hi_bits() & 31 == 0 && rounded <= fix32::zero() {
@@ -512,17 +536,16 @@ pub fn polar_iteration(a: Array<u16>, b: Array<u16>, g: Array<u16>, w: Array<u16
 /// Both polar iterations and final Gram guard. Only success commits to caller.
 pub fn restore(m: Array<u16>, base: u16) -> bool {
     let source = unsafe { m.as_ptr().add((base * 2) as i16).as_u16_array() };
-    if !narrow_q12(source) {
-        return false;
-    }
+    narrow_q12(source) && restore_narrow(source)
+}
+
+fn restore_narrow(source: Array<u16>) -> bool {
     let local: Buf<u16, 18> = Buf::new([0; 18]);
     let a = local.as_array();
     let next: Buf<u16, 18> = Buf::new([0; 18]);
     let b = next.as_array();
     let grams: Buf<u16, 18> = Buf::new([0; 18]);
     let g = grams.as_array();
-    let mut wide: Buf<u16, 4> = Buf::new([0; 4]);
-    let w = wide.as_array();
     // The first pass borrows the input. A successful second pass is the
     // only path that publishes a changed matrix.
     gram_defect(source, g);
@@ -539,21 +562,18 @@ pub fn restore(m: Array<u16>, base: u16) -> bool {
         // The same integer inputs repeat the same rounded correction.
         return gram_bound(g, n(16384), false, fix32::zero());
     }
-    let second = polar_fpu(b, a, g);
-    if second == 0 {
-        gram(b, g);
-        polar_wide(b, a, g, w);
+    // In units of 4096, E = I - A A^T has infinity norm <= 1/8.
+    // Before rounding, B = (I + E/2) A has defect (3 E^2 + E^3)/4,
+    // bounded by 25/2048. Each row of B has length <= 2 and each
+    // rounding error row has length < 1/4096. The three dot products
+    // per defect row add < 15/4096, still well below 1/8. Both
+    // iterates therefore fit Q12 lanes and the second uses the same
+    // bounded kernel. Keep the stricter final acceptance test.
+    gram_defect(b, g);
+    if polar_bounded(b, a, g) != 2 {
+        gram_defect(a, g);
     }
-    let mut diagonal = fix32::zero();
-    if second != 2 {
-        if narrow_q12(a) {
-            gram_defect(a, g);
-        } else {
-            gram(a, g);
-            diagonal = fix32::from_words(0, 256);
-        }
-    }
-    if !gram_bound(g, n(16384), false, diagonal) {
+    if !gram_bound(g, n(16384), false, fix32::zero()) {
         return false;
     }
     vec4::store_words(source, 0, vec4::load_words(a, 0));
@@ -613,6 +633,19 @@ fn copy_mutable_attitude(out: Array<u16>, from: Array<u16>) {
     vec4::store_words(out, 16, vec4::load_words(from, 16));
     vec3::store_words(out, 24, vec3::load_words(from, 24));
 }
+// Only periodic correction sees the offset. Compute the frame phase
+// before adding it so the low-word wrap cannot shift the schedule.
+#[inline]
+pub fn correction_phase(number: fix32, offset: u16) -> u16 {
+    let low = number.lo_bits() % 10;
+    let high = number.hi_bits();
+    if high == 0 {
+        return low + offset;
+    }
+    // 2^16 is 6 modulo 10. The caller supplies a single cycle offset.
+    low + (high % 10) * 6 + offset
+}
+
 /// The packed owner keeps only these mutable words uncommitted on failure.
 pub fn step_with_rollback(
     state: Array<u16>,
@@ -758,12 +791,15 @@ pub fn step(
     }
     if frame % 10 == 0 {
         events[0u16] |= 16;
-        if !normalize(state, 9) {
+        let basis = unsafe { state.as_ptr().add(18).as_u16_array() };
+        let narrow = narrow_q12(basis);
+        if !normalize_rows(basis, narrow) {
             return false;
         }
         if config[4u16] != 0 {
             events[0u16] |= 32;
-            if !restore(state, 9) {
+            // Only the wide fallback needs a new range check.
+            if (!narrow && !narrow_q12(basis)) || !restore_narrow(basis) {
                 return false;
             }
         }

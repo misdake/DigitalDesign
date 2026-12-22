@@ -242,7 +242,6 @@ fn combined_code_segment(source: &str, symbol: &str) -> Option<u16> {
         module if module.starts_with("gpu_") => Some(1),
         "ordered.rs" | "level_io.rs" | "game_update.rs" | "lifecycle.rs" => Some(2),
         "pickup_runtime.rs" | "weapon_emitters.rs" => Some(2),
-        "entities.rs" if symbol.ends_with("binding_for_tick") => Some(2),
         "mine.rs" | "scene_mines.rs" | "weapon_mines.rs" => Some(4),
         "terrain.rs" => Some(5),
         _ => None,

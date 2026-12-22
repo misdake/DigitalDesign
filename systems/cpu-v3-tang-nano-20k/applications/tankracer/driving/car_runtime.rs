@@ -1,6 +1,14 @@
 //! Persistent vehicle effects, pose and inactive motion over the shared owner.
 #![link_cseg = "vehicle"]
 use super::*;
+
+// A stable owner follows the same cadence across active/inactive transitions.
+// Owner zero keeps the original timing. Reference runs retain lockstep.
+#[inline]
+fn correction_phase(number: fix32, owner: u16) -> u16 {
+    attitude::correction_phase(number, if DRIVING_LIVE_INPUT { owner } else { 0 })
+}
+
 pub const CAR_WORD: u16 = 12212;
 pub const CAR_WORDS: u16 = 956;
 pub const CAR_CAPACITY: u16 = 3;
@@ -165,6 +173,7 @@ pub fn inactive(
     p(sub(state.hit_fields, car.owner * 24 + 20), 0, g(core, 8));
     p(sub(state.hit_fields, car.owner * 24 + 20), 1, g(core, 9));
     state.smoke_live.as_array()[car.owner] = vehicle_smoke::MASK_UNKNOWN;
+    let number = g(frame, 26);
     let input = vehicle_inactive::Input {
         entity: car.entity,
         player: car.player,
@@ -175,7 +184,8 @@ pub fn inactive(
         light_material: g(sub(b, 944), 0),
         numerics: config.attitude[4u16],
         dt: g(frame, 0),
-        number: g(frame, 26),
+        number,
+        correction_phase: correction_phase(number, car.owner),
         mode: g(frame, 1),
         throttle: g(frame, 19),
         brake: g(frame, 20),
@@ -287,7 +297,7 @@ pub fn advance(
         },
         &car_motion::Frame {
             dt: dt,
-            number: number,
+            correction_phase: correction_phase(number, car.owner),
             player: car.player,
             mode: g(frame, 1),
             pose_timer: g(sub(b, 902), 0).lo_bits(),

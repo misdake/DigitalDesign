@@ -168,6 +168,12 @@ pub fn advance_airborne(
     index + 1
 }
 
+pub fn spin_visible(position: Array<u16>, camera: Array<u16>, visibility: u16) -> bool {
+    let cap = fmul_lo32(fix32::from_words(visibility, 0), n(128));
+    magnitude(integer::sar(g(position, 0), 3) - g(camera, 0)) < cap
+        && magnitude(integer::sar(g(position, 2), 3) - g(camera, 2)) < cap
+}
+
 // 0 None, 1 immediate activation, 2 immediate auxiliary update, negative error.
 // The scene owner commits external-basis presence on every return and performs
 // the selected immediate action before finish_frame reads the live flags.
@@ -309,10 +315,7 @@ pub fn phase(
             );
         }
     } else {
-        let cap = fmul_lo32(fix32::from_words(frame.visibility, 0), n(128));
-        if magnitude(integer::sar(g(pose.position, 0), 3) - g(frame.camera, 0)) < cap
-            && magnitude(integer::sar(g(pose.position, 2), 3) - g(frame.camera, 2)) < cap
-        {
+        if spin_visible(pose.position, frame.camera, frame.visibility) {
             attitude::rotate(
                 pose.basis,
                 0,

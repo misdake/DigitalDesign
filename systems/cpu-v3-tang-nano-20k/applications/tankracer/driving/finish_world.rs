@@ -364,13 +364,6 @@ pub fn load(world: &scene_world::World) -> finish_drive::Routes {
     let data = unsafe { Ptr::from_addr(0x8000 + WORD).as_u16_array() };
     read(data, DRIVING_FINISH_SCENE, fix32::zero(), h[2u16]);
     let indices = at(data, h[5u16] as i16);
-    let mut id = 0u16;
-    while id < h[3u16] {
-        if indices[id] != 65535 && indices[id] >= h[4u16] {
-            halt(0x7f90);
-        }
-        id += 1;
-    }
     let routes = finish_drive::Routes {
         indices,
         points: at(data, h[6u16] as i16),
@@ -378,6 +371,9 @@ pub fn load(world: &scene_world::World) -> finish_drive::Routes {
         point_count: h[4u16],
         collider_page: saved,
     };
+    if !finish_drive::prepare_rows(&routes) {
+        halt(0x7f90);
+    }
     effect_pool::restore(saved);
     routes
 }

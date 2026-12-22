@@ -43,22 +43,35 @@ pub fn contact(state: &State, frame: fix32) -> bool {
     }
     false
 }
+fn repeating(s: Array<u16>) -> bool {
+    let count = g(s, 3).lo_bits() & 255;
+    g(s, 4) != n(0) && (count <= 2 || count >= 128)
+}
+
+// Consume only idle ticks. The ordinary tick owns both boundary transitions.
+pub fn wait(s: Array<u16>, dt: fix32) -> bool {
+    let elapsed = g(s, 8) + dt;
+    if elapsed > n(20000) || (elapsed > n(250) && repeating(s)) {
+        return false;
+    }
+    p(s, 8, elapsed);
+    true
+}
+
 // 0 None, 1 Repeat, 2 Retire. A repeat discards elapsed remainder.
 pub fn tick(state: &State, dt: fix32) -> u16 {
     let s = state.core;
-    let elapsed = g(s, 8) + dt;
-    p(s, 8, elapsed);
-    let count = g(s, 3).lo_bits() & 255;
-    if g(s, 4) == n(0) || (count > 2 && count < 128) {
-        if elapsed > n(20000) {
-            return 2;
-        }
-    } else if elapsed > n(250) {
-        p(s, 8, n(0));
-        p(s, 3, fix32::from_words((count + 1) & 255, 0));
-        return 1;
+    if wait(s, dt) {
+        return 0;
     }
-    0
+    if !repeating(s) {
+        p(s, 8, g(s, 8) + dt);
+        return 2;
+    }
+    let count = g(s, 3).lo_bits() & 255;
+    p(s, 8, n(0));
+    p(s, 3, fix32::from_words((count + 1) & 255, 0));
+    1
 }
 pub fn align(
     pose: &projectile::Pose,

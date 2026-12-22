@@ -38,9 +38,10 @@ pub fn tick(
     state: &mut scene_parent::State,
     world: &mut scene_world::World,
     player: &mut player_world::Player,
-    frame: Array<u16>,
-    entity: fix32,
+    tick: &game_update::ObjectTick,
 ) -> fix32 {
+    let frame = tick.frame;
+    let entity = tick.entity;
     let saved = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
@@ -50,6 +51,33 @@ pub fn tick(
     spatial::select(&world.grid);
     let base = 0xc000 + player.ambient_word;
     let smoke = base + 6 + player.ambient_sounds * 10;
+    let object = tick.object;
+    // A sound selection can only change on its polling phase.
+    if object == 0 && tick.phase() & 4 != 0 {
+        let selected = attitude::get(ptr(base + 4), 0);
+        if selected < fix32::zero()
+            || (selected.hi_bits() == 0 && selected.lo_bits() < player.ambient_sounds)
+        {
+            unsafe { write_dseg_page(3, saved); }
+            return fix32::zero();
+        }
+    }
+    // Off-camera smoke still publishes the visibility flag and collider.
+    if object == 1
+        && object < world.fixed_count
+        && !smoker::near(
+            at(world.colliders, (object * 60 + 2) as i16),
+            camera.as_array(),
+            fix32::from_words(19200, 0),
+        )
+    {
+        attitude::put(ptr(smoke), 3, fix32::zero());
+        unsafe { write_dseg_page(3, saved); }
+        if !scene_world::update_collider_basis(world, object) {
+            return integer::from_i16(-1);
+        }
+        return fix32::zero();
+    }
     let records: Buf<scene_ambient::Smoke, 1> = Buf::new([scene_ambient::Smoke {
         object: 1,
         present: true,

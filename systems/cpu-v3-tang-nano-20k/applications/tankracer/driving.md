@@ -448,7 +448,16 @@ The scenery trajectories run the original ordered car/scenery tick
 pass, including activation at its actual frame boundary, then drain Stop and
 destruction requests. The tick cursor compares packed and wide IDs as integer
 words and saves the successor before dispatch. After a successful callback,
-it resumes from the successor as updated by any list mutation.
+it resumes from the successor as updated by any list mutation. Live dispatch
+reads the packed three-word identity row at that point. Only the immutable
+finish route index is prepared at load time, in place. Its entries are word
+offsets into the route table or 65535. Recycled entity IDs still resolve
+through the current identity table.
+
+After the launch ramp, opponent spacing samples the original positions every
+32 ticks. The seven AI slots share one distance per unordered pair. Each
+endpoint sees its peers in ascending slot order, so a tie retains the same
+winner. The scratch holds a distance and two signed offsets per slot.
 `scene_lifecycle::Store` shares the current entity records,
 component rows, collision grid and lifetime lists. Peer and scheduled-object
 resolution use these entity records, so a released ID stops resolving on the
@@ -496,6 +505,19 @@ integrates physical position and then runs the source attitude transaction.
 The 116-byte local attitude transaction is required by the source commit rule:
 failed normalization preserves integrated position while leaving the previous
 body matrix/position and angular state intact.
+
+Vehicles integrate motion and apply steering every tick. Live races normalize
+the physics basis by rows and columns when `(tick + owner) % 10 == 0`.
+The stable owner follows the car through active/inactive transitions.
+Owner zero keeps the original timing. Only correction uses that offset.
+Contacts, effects and controls read the real race tick. Reference fixtures
+use offset zero for all cars. Record fresh live inputs after changing this
+schedule because the corrected basis affects later contacts.
+The orthogonal policy also applies two polar corrections.
+The checked first correction bounds the input to the second, so the live path
+can reuse the narrow kernel without a second wide fallback. The final Gram
+test still gates publication. Changing this cadence changes the basis read
+by later movement and contact calculations.
 
 After a successful attitude commit, the existing body kernel updates recoil,
 pitch and selected gun vertices. Invalid vertices retain the earlier body and

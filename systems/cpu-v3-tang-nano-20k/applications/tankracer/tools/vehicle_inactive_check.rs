@@ -44,7 +44,7 @@ fn main(){
  };
  let count=ptr(0x2300)[0u16];let mut tick=0u16;
  while tick<count{
-  let f=ptr(0x3000+tick*10);let input=vehicle_inactive::Input{entity:g(at(s,701),0),player:g(at(s,701),2)!=fix32::zero(),drive:at(s,14280),hull:ptr(0x2400),pickup:ptr(0x2420),light_offset:ptr(0x2450),light_material:g(ptr(0x2460),0),numerics:ptr(0x2300)[1u16],dt:g(f,0),number:g(f,1),mode:g(f,2),throttle:g(f,3),brake:g(f,4)};
+  let f=ptr(0x3000+tick*10);let input=vehicle_inactive::Input{entity:g(at(s,701),0),player:g(at(s,701),2)!=fix32::zero(),drive:at(s,14280),hull:ptr(0x2400),pickup:ptr(0x2420),light_offset:ptr(0x2450),light_material:g(ptr(0x2460),0),numerics:ptr(0x2300)[1u16],dt:g(f,0),number:g(f,1),correction_phase:attitude::correction_phase(g(f,1),0),mode:g(f,2),throttle:g(f,3),brake:g(f,4)};
   let status=vehicle_inactive::step(&state,&input,&mut world,&prefix,&mut shared,&mut context);
   p(pool,2570,live_quads.count);p(pool,2571,context.pool.count);copy(at(pool,6744),overflow,16);
   copy(at(s,14204),at(s,1655),6);

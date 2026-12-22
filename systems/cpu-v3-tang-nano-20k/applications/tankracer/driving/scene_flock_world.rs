@@ -118,18 +118,25 @@ pub fn tick(
     state: &mut scene_parent::State,
     world: &mut scene_world::World,
     player: &mut player_world::Player,
-    frame: Array<u16>,
-    entity: fix32,
+    tick: &game_update::ObjectTick,
 ) -> fix32 {
-    let object = scene_lifecycle::object(&state.lifetime, entity);
-    if object.hi_bits() != 0 || !contains(object.lo_bits()) {
-        return integer::from_i16(-1);
-    }
+    let frame = tick.frame;
+    let entity = tick.entity;
+    let object = tick.object;
     let saved = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, DRIVING_ACTORS.first_sector() >> 8);
     }
-    let row = ptr(0xc000 + WORD + 16 + (object.lo_bits() - 183) * ROW);
+    let row = ptr(0xc000 + WORD + 16 + (object - 183) * ROW);
+    // Grounded flocks only test the player every eighth tick.
+    let flight = at(row, 4);
+    if tick.phase() & 7 != 0 && attitude::get(flight, 0) == fix32::zero() {
+        unsafe { write_dseg_page(3, saved); }
+        if !scene_world::update_collider_basis(world, object) {
+            return integer::from_i16(-1);
+        }
+        return fix32::zero();
+    }
     let first = at(row, 292);
     let second = at(row, 320);
     let models: Buf<flock::Model, 2> = Buf::new([
@@ -151,15 +158,15 @@ pub fn tick(
         geometry(&state.resources, second[0u16]),
     ]);
     let records: Buf<scene_flock::Record, 1> = Buf::new([scene_flock::Record {
-        object: object.lo_bits(),
+        object,
         present: true,
         state: flock::State {
-            flight: at(row, 4),
+            flight,
             birds: at(row, 68),
             models: models.as_array(),
             model_count: 2,
             range: attitude::get(row, 1),
-            terminal: terminal(object.lo_bits() - 183),
+            terminal: terminal(object - 183),
         },
         meshes: meshes.as_array(),
         mesh_count: 2,

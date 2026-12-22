@@ -35,7 +35,7 @@ fn main(){
    p(a,24,g(at(s,226),1));p(a,25,g(at(s,226),0));
   }
   let dt=g(f,1);let op=g(f,0).lo_bits();let mut status=fix32::zero();
-  if op!=1{status=car_motion::integrate_and_pose(&state,&config,&car_motion::Frame{dt:dt,number:g(f,2),player:g(f,3)!=fix32::zero(),mode:g(f,4),pose_timer:g(f,5).lo_bits(),pose_values:e});}
+  if op!=1{status=car_motion::integrate_and_pose(&state,&config,&car_motion::Frame{dt:dt,correction_phase:attitude::correction_phase(g(f,2),0),player:g(f,3)!=fix32::zero(),mode:g(f,4),pose_timer:g(f,5).lo_bits(),pose_values:e});}
   if op!=0 && status==fix32::zero(){car_motion::finish(&state,dt);}
   if use_packed{
    copy(at(s,6),a,18);copy(at(s,30),at(a,18),18);copy(at(s,48),at(a,36),6);

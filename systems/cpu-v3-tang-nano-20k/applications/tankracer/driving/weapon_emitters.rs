@@ -51,22 +51,15 @@ pub fn tick(
     state: &mut scene_parent::State,
     world: &mut scene_world::World,
     player: &mut player_world::Player,
-    frame: Array<u16>,
-    entity: fix32,
+    tick: &game_update::ObjectTick,
 ) -> fix32 {
-    let index = scene_lifecycle::object(&state.lifetime, entity);
-    if index < fix32::zero() {
-        return index;
-    }
-    let object = index.lo_bits();
-    let h = player.context_header.as_array();
-    let resources = at(player.projectile_params.as_array(), 38);
+    let frame = tick.frame;
+    let entity = tick.entity;
+    let object = tick.object;
     let previous = read_dseg_page(3);
     unsafe {
         write_dseg_page(3, player.weapons.effect_page);
     }
-    let camera: Buf<u16, 6> = Buf::new([0; 6]);
-    copy(camera.as_array(), ptr(0xc000 + 10174), 6);
     let index = if object == 81 { 0u16 } else { object - 111 };
     if index >= 5 || ptr(0xc000 + OBJECT_WORD)[index] != object {
         unsafe {
@@ -74,10 +67,27 @@ pub fn tick(
         }
         return integer::from_i16(-1);
     }
+    let data = ptr(0xc000 + STATE_WORD + index * 50);
+    let dt = attitude::get(frame, 0);
+    let car = at(state.cars[state.slots[0u16]].motion, 18);
+    let eye = ptr(0xc000 + 10174);
+    // A due timer is unchanged. Only a launch needs dispatch, copied
+    // camera data across bank changes, and the projectile factory.
+    if object < world.fixed_count {
+        let raw = at(world.colliders, (object * 60) as i16);
+        if !crate::emitter::poll(data, dt, at(raw, 2), eye, car, true) {
+            unsafe { write_dseg_page(3, previous); }
+            return fix32::zero();
+        }
+    }
+    let camera: Buf<u16, 6> = Buf::new([0; 6]);
+    copy(camera.as_array(), eye, 6);
+    let h = player.context_header.as_array();
+    let resources = at(player.projectile_params.as_array(), 38);
     let record: Buf<scene_emitter::Record, 1> = Buf::new([scene_emitter::Record {
         object,
         present: true,
-        data: ptr(0xc000 + STATE_WORD + index * 50),
+        data,
     }]);
     let status = scene_emitter::dispatch(
         scene,
@@ -87,10 +97,10 @@ pub fn tick(
         &mut player.weapons,
         &scene_emitter::Tick {
             call: scene_creation::Call { entity, slot: 12 },
-            dt: attitude::get(frame, 0),
+            dt,
             simulation: true,
             camera: camera.as_array(),
-            player: at(state.cars[state.slots[0u16]].motion, 18),
+            player: car,
             player_present: true,
             records: record.as_array(),
             count: 1,

@@ -248,6 +248,17 @@ pub fn pickup_tick(
             .add((object * 16) as i16)
             .as_u16_array()
     };
+    // A landed, fully revealed pickup only spins inside its visibility box.
+    // Keep the external basis in sync even when the spin is culled.
+    let collider = at(world.colliders, (object * 60) as i16);
+    if properties[8u16] & 9 == 9
+        && store.airborne.as_array()[selected] == 0
+        && !powerup::spin_visible(at(collider, 2), frame.camera, definition[24u16])
+    {
+        vehicle_pose::copy_basis(at(collider, 26), at(collider, 8));
+        attitude::put(collider, 29, fix32::from_words(1, 0));
+        return fix32::zero();
+    }
     let class = attitude::get(properties, 0);
     if class < fix32::zero() || class >= fix32::from_words(scene.header[4u16], 0) {
         return missing;
@@ -265,13 +276,6 @@ pub fn pickup_tick(
         if method.id != 114 {
             return fix32::from_words(65531, 65535);
         }
-        let collider = unsafe {
-            world
-                .colliders
-                .as_ptr()
-                .add((object * 60) as i16)
-                .as_u16_array()
-        };
         let core = unsafe {
             store
                 .flights

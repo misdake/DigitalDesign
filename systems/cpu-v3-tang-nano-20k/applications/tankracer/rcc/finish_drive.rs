@@ -12,7 +12,7 @@ const SHIFT_12: fix32 = fix32::from_words(16, 0);
 const SHIFT_14: fix32 = fix32::from_words(4, 0);
 
 pub struct Routes {
-    // Global obstacle ID -> compact row; 65535 is not a route point.
+    // Global obstacle ID -> validated word offset, or 65535 for non-route objects.
     pub indices: Array<u16>,
     // Per object: present, next0 kind/entity, next1 kind/entity, lap byte,
     // braking range (u16), gate size, maximum speed, width, lap flag.
@@ -82,9 +82,33 @@ pub fn advance_rail(position: Array<u16>, velocity: Array<u16>, dt: fix32) {
 fn at(v: Array<u16>, w: u16) -> Array<u16> {
     unsafe { v.as_ptr().add(w as i16).as_u16_array() }
 }
+// Prepare the immutable index once while its actor page is mapped.
+// Entity bindings remain dynamic and are checked on every lookup.
+pub fn prepare_rows(r: &Routes) -> bool {
+    let mut indices = r.indices;
+    let mut id = 0u16;
+    while id < r.count {
+        let index = indices[id];
+        if index != 65535 {
+            if index >= r.point_count {
+                return false;
+            }
+            let offset = index * 22;
+            indices[id] = if fix32::load_words(r.points, offset) == fix32::zero() {
+                65535
+            } else {
+                offset
+            };
+        }
+        id += 1;
+    }
+    true
+}
+
 // ID has already been validated by point/next; retain global IDs in identities.
+#[inline]
 pub fn row(r: &Routes, id: u16) -> Array<u16> {
-    at(r.points, r.indices[id] * 22)
+    at(r.points, r.indices[id])
 }
 pub fn load_collider(r: &Routes, world: &scene_world::World, id: u16, out: Array<u16>) -> bool {
     let saved = read_dseg_page(2);
@@ -111,11 +135,7 @@ pub fn load_target_position(r: &Routes, world: &scene_world::World, id: u16, out
 }
 pub fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
     let id = entities::obstacle_index(ids, entity);
-    if id >= r.count {
-        return n(-4);
-    }
-    let index = r.indices[id];
-    if index >= r.point_count || g(at(r.points, index * 22), 0) == n(0) {
+    if id >= r.count || r.indices[id] == 65535 {
         return n(-4);
     }
     fix32::from_words(id, 0)
@@ -141,7 +161,7 @@ pub fn next(r: &Routes, id: u16, side: u16) -> fix32 {
     if side > 1 || id >= r.count {
         return n(-4);
     }
-    if r.indices[id] >= r.point_count {
+    if r.indices[id] == 65535 {
         return n(-4);
     }
     next_on_row(row(r, id), side)

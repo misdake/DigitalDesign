@@ -61,23 +61,42 @@ fn draw(seed: Array<u16>) -> fix32 {
     attitude::put(seed, 0, value);
     value
 }
-fn scatter_draw(seed: Array<u16>, angular: bool) -> fix32 {
-    let sign = draw(seed);
-    if !angular {
-        let bits = (sign.lo_bits() >> 4) | (sign.hi_bits() << 12);
-        return fix32::from_words(bits, 0) - n(32767);
-    }
-    let value = draw(seed);
-    let bits = ((value.lo_bits() >> 5) | (value.hi_bits() << 11)) & 32767;
-    let value = fix32::from_words(bits, 0) + n(20000);
+#[inline]
+fn linear_sample(value: fix32) -> fix32 {
+    let bits = (value.lo_bits() >> 4) | (value.hi_bits() << 12);
+    return fix32::from_words(bits, 0) - fix32::from_words(32767, 0);
+}
+
+#[inline]
+fn angular_sample(sign: fix32, magnitude: fix32) -> fix32 {
+    let bits = ((magnitude.lo_bits() >> 5) | (magnitude.hi_bits() << 11)) & 32767;
+    let value = fix32::from_words(bits + 20000, 0);
     if sign.lo_bits() & 32 != 0 {
         return value;
     }
     -value
 }
+
 fn scatter(seed: Array<u16>, factor: fix32, shift: u16, angular: bool) -> fix32 {
-    let first = integer::mul(scatter_draw(seed, angular), factor);
-    let second = integer::mul(scatter_draw(seed, angular), factor);
+    // A component owns two consecutive samples. Only their final LCG state
+    // escapes; spin draws one extra magnitude word for each sign.
+    let mul = random::MULTIPLIER;
+    let add = random::INCREMENT;
+    let a = fmul_lo32(fix32::load_words(seed, 0), mul) + add;
+    let b = fmul_lo32(a, mul) + add;
+    let mut first = fix32::zero();
+    let mut second = fix32::zero();
+    if angular {
+        let c = fmul_lo32(b, mul) + add;
+        let d = fmul_lo32(c, mul) + add;
+        fix32::store_words(seed, 0, d);
+        first = fmul_lo32(angular_sample(a, b), factor);
+        second = fmul_lo32(angular_sample(c, d), factor);
+    } else {
+        fix32::store_words(seed, 0, b);
+        first = fmul_lo32(linear_sample(a), factor);
+        second = fmul_lo32(linear_sample(b), factor);
+    }
     // The first product selects the sign branch; the second supplies its bits.
     if first < n(0) {
         return -integer::sar(-second, shift);

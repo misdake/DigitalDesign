@@ -39,15 +39,25 @@ pub fn retain_except(list: &mut List, id: fix32) {
     let end = list.count * stride;
     let mut items = list.items;
     let mut from = 0u16;
-    let mut to = 0u16;
+    // Most removals miss. Leave the prefix in place and only compact
+    // the suffix after the first match.
+    while from < end {
+        if items[from] == low && (packed || items[from + 1] == high) {
+            break;
+        }
+        from += stride;
+    }
+    if from == end {
+        return;
+    }
+    let mut to = from;
+    from += stride;
     while from < end {
         let found = items[from] == low && (packed || items[from + 1] == high);
         if !found {
-            if from != to {
-                items[to] = items[from];
-                if !packed {
-                    items[to + 1] = items[from + 1];
-                }
+            items[to] = items[from];
+            if !packed {
+                items[to + 1] = items[from + 1];
             }
             to += stride;
         }
@@ -78,12 +88,11 @@ pub fn find(list: &List, id: fix32, limit: fix32) -> Found {
     let packed = is_packed(list);
     let low = id.lo_bits();
     let fits = id.hi_bits() == 0;
-    while i < list.count {
-        // Work limits are u32; every stored index fits one word.
-        if limit.hi_bits() == 0 && i >= limit.lo_bits() {
-            result.status = 3;
-            return result;
-        }
+    let mut end = list.count;
+    if limit.hi_bits() == 0 && limit.lo_bits() < end {
+        end = limit.lo_bits();
+    }
+    while i < end {
         let matches = if packed {
             fits && list.items[i] == low
         } else {
@@ -95,6 +104,10 @@ pub fn find(list: &List, id: fix32, limit: fix32) -> Found {
             return result;
         }
         i += 1;
+    }
+    if end < list.count {
+        result.status = 3;
+        return result;
     }
     result.index = list.count;
     if limit.hi_bits() == 0 && list.count >= limit.lo_bits() {

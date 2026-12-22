@@ -2,6 +2,20 @@
 #![link_cseg = "frame"]
 use super::*;
 
+// The ordered pass has already resolved and range-checked this binding.
+pub struct ObjectTick {
+    pub frame: Array<u16>,
+    pub entity: fix32,
+    pub object: u16,
+}
+
+impl ObjectTick {
+    // The scene polls dormant actors on the low bits of the frame number.
+    pub fn phase(&self) -> u16 {
+        self.entity.lo_bits() ^ self.frame[52u16]
+    }
+}
+
 // These views are bound once after construction. They borrow the existing
 // owners in place; frame updates neither clone state nor install callbacks.
 pub struct Runtime {
@@ -54,20 +68,35 @@ fn peer_basis(
         && world.properties[properties + 8] & 2 != 0
     {
         let source = at(components.state, components.records[row + 1] as i16);
-        let peer =
-            entities::binding_for_tick(&state.lifetime.identities, fix32::load_words(source, 8));
-        if peer.index.hi_bits() == 0 {
-            let index = peer.index.lo_bits();
-            if peer.kind == 2 && index < state.car_count {
-                return state.cars[index].attitude;
-            }
-            if peer.kind == 1 && index < world.count {
-                return at(world.colliders, (index * 60 + 8) as i16);
-            }
+        let peer = tick_binding(&state.lifetime.identities, fix32::load_words(source, 8));
+        if peer.kind == 2 && peer.index < state.car_count {
+            return state.cars[peer.index].attitude;
+        }
+        if peer.kind == 1 && peer.index < world.count {
+            return at(world.colliders, (peer.index * 60 + 8) as i16);
         }
         halt(0x7f19);
     }
     state.cars[state.slots[0u16]].attitude
+}
+
+// Live scenery installs three-word identities. Resolve the current row
+// after each dispatch: callbacks can recycle IDs or change a binding.
+struct TickBinding {
+    kind: u16,
+    index: u16,
+}
+
+fn tick_binding(ids: &entities::State, id: fix32) -> TickBinding {
+    if id.hi_bits() != 0 || id.lo_bits() >= ids.header[0u16]
+        || ids.row_words != entities::PACKED_ROWS
+    {
+        return TickBinding { kind: 0, index: 0 };
+    }
+    let word = id.lo_bits() * entities::PACKED_ROWS;
+    let flags = ids.rows[word];
+    let kind = if flags & 1 != 0 { (flags >> 2) & 7 } else { 0 };
+    TickBinding { kind, index: ids.rows[word + 1] }
 }
 
 struct ParentContact {
@@ -278,44 +307,30 @@ pub fn tick(
             if progress != 1 {
                 halt(0x7f1e);
             }
-            let identity = entities::binding_for_tick(&state.lifetime.identities, pass.current);
+            let identity = tick_binding(&state.lifetime.identities, pass.current);
             if identity.kind == 1 {
                 let entity = pass.current;
                 if entity.hi_bits() != 0 || entity.lo_bits() >= runtime.entity_limit {
                     halt(0x7f15);
                 }
-                let index = identity.index;
-                if index.hi_bits() != 0 {
-                    halt(0x7f33);
-                }
-                let object = index.lo_bits();
+                let object = identity.index;
                 if object >= scenery.count {
                     halt(0x7f16);
                 }
                 spatial::select(&scenery.grid);
                 let mut status = fix32::zero();
+                let tick = ObjectTick { frame: data, entity, object };
                 let weapon = scene_creation::component_kind(&player.weapons, object);
                 if weapon != 0 {
-                    status = weapon_world::tick(
-                        scene,
-                        state,
-                        scenery,
-                        player,
-                        &weapon_world::Dispatch {
-                            frame: data,
-                            entity,
-                            object,
-                            kind: weapon,
-                        },
-                    );
+                    status = weapon_world::tick(scene, state, scenery, player, &tick, weapon);
                 } else if scene_ambient_world::contains(object) {
-                    status = scene_ambient_world::tick(scene, state, scenery, player, data, entity);
+                    status = scene_ambient_world::tick(scene, state, scenery, player, &tick);
                 } else if scene_flock_world::contains(object) {
-                    status = scene_flock_world::tick(scene, state, scenery, player, data, entity);
+                    status = scene_flock_world::tick(scene, state, scenery, player, &tick);
                 } else if scene_trains::contains(object) {
-                    status = scene_trains::tick(scene, state, scenery, player, data, entity);
+                    status = scene_trains::tick(scene, state, scenery, player, &tick);
                 } else if weapon_emitters::contains(object) {
-                    status = weapon_emitters::tick(scene, state, scenery, player, data, entity);
+                    status = weapon_emitters::tick(scene, state, scenery, player, &tick);
                 } else {
                     let frame = scenery_contact::Frame {
                         object: object,
@@ -379,10 +394,10 @@ pub fn tick(
                 continue;
             }
             let id = identity.index;
-            if identity.kind != 2 || id.hi_bits() != 0 || id.lo_bits() >= state.car_count {
+            if identity.kind != 2 || id >= state.car_count {
                 halt(0x7f13);
             }
-            own = id.lo_bits();
+            own = id;
             if DRIVING_RACE && !DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
                 let decision = at(
                     frame.decisions,
