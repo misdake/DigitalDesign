@@ -240,8 +240,26 @@ fn check_geometry_cb(ram: &[u16], signal: u16, full: usize, patch: usize) {
             .copied()
             .filter(|w| w >> 28 == 3)
             .collect::<Vec<_>>(),
-        [0x3000_01aa, 0x3000_0002, 0x3000_0102, 0x3000_01aa]
+        [
+            0x3000_01aa,
+            0x3000_0002,
+            0x3000_0102,
+            0x3000_01aa,
+            0x3000_0002
+        ]
     );
+    // The last raw sector overwrites rows 400..415. Only fresh bindings
+    // after that transfer can satisfy the final draw.
+    let last_upload = 0x1000_0000 | ((((patch + 256) >> 5) as u32) << 10) | (400 << 1) | 4;
+    let begin = cb.iter().rposition(|&w| w == last_upload).unwrap() + 1;
+    let end = cb.iter().rposition(|w| w >> 28 == 3).unwrap();
+    for row in [320, 368] {
+        let dma = 0x1000_0000 | (row << 1) | 4;
+        assert!(
+            cb[begin..end].iter().any(|&w| w & 0xf000_03ff == dma),
+            "missing reload at row {row}"
+        );
+    }
     assert_eq!(&ram[patch / 2 + 132..patch / 2 + 192], &[0; 60]);
 }
 

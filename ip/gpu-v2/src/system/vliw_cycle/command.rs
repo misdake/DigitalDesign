@@ -470,6 +470,10 @@ impl Processor {
                     0 => n.advance(self),
                     1 | 2 => {
                         if i.draw.work_ready {
+                            if o.work.mesh {
+                                n.draw.as_mut().unwrap().last_sector[usize::from(o.work.slot)] =
+                                    o.work.blocks;
+                            }
                             n.advance(self);
                         }
                     }
@@ -555,9 +559,7 @@ impl Processor {
                     n.phase = Phase::DrawStart;
                 }
                 Phase::DrawStart if o.start && i.draw.meshlet_ready => {
-                    if n.draw.as_ref().unwrap().config.world_transform {
-                        n.draw.as_mut().unwrap().local_valid &= !(15 << (88 - 66));
-                    }
+                    n.draw.as_mut().unwrap().start_draw();
                     n.all_fence = false;
                     n.stored = false;
                     n.phase = Phase::DrawWait;

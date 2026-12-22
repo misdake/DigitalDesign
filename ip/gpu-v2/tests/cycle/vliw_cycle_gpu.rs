@@ -189,7 +189,7 @@ fn input_image(
             record[at] = (record[at] & !(0xffff_ffffu64 << shift)) | (u64::from(uv) << shift);
         }
     }
-    let inline = block == 9;
+    let inline = (8..16).contains(&block);
     // Selector 9 addresses the second sector of either input page.
     // The two draws have different tints so a stale base is observable.
     record[0] = (record[0] & !(63 << 16)) | (u64::from(block) << 16);
@@ -207,45 +207,29 @@ fn input_image(
         if inline {
             backing.copy_within(constants / 2..constants / 2 + 64, (mesh + 256) / 2);
         }
-        let upload = Command::dma_local(
-            constants as u32,
-            if inline { 320 } else { 16 * u16::from(block) },
-            128,
-        )
-        .unwrap();
         let mut cb = CommandBuffer::new();
-        for c in [
-            Command::dma_local(0x20000, 264, 128).unwrap(),
-            Command::dma_local(
-                if job == 1 && texture.is_some() {
-                    0x20180
-                } else {
-                    0x20080
-                },
-                280,
-                32,
-            )
-            .unwrap(),
-            upload,
-            Command::wait(true, true),
-            Command::FLUSH,
-            Command::set_target(264).unwrap(),
-            Command::set_global(272).unwrap(),
-            Command::set_render(280).unwrap(),
-            Command::TEX_INVALIDATE,
-            Command::dma_meshlet(mesh as u32, job as u8, if inline { 256 } else { 128 }).unwrap(),
-            Command::wait(true, false),
-            Command::draw_meshlet(job as u8).unwrap(),
-            Command::wait(true, true),
-            Command::FLUSH,
-            Command::END,
-        ] {
-            if !(inline && c == upload
-                || job == 1 && texture.is_some() && c == Command::TEX_INVALIDATE)
-            {
-                cb.push(c);
-            }
+        let reuse_texture = job == 1 && texture.is_some();
+        let render = if reuse_texture { 0x20180 } else { 0x20080 };
+        cb.push(Command::dma_local(0x20000, 264, 128).unwrap());
+        cb.push(Command::dma_local(render, 280, 32).unwrap());
+        if !inline {
+            cb.push(Command::dma_local(constants as u32, 16 * u16::from(block), 128).unwrap());
         }
+        cb.push(Command::wait(true, true));
+        cb.push(Command::FLUSH);
+        cb.push(Command::set_target(264).unwrap());
+        cb.push(Command::set_global(272).unwrap());
+        cb.push(Command::set_render(280).unwrap());
+        if !reuse_texture {
+            cb.push(Command::TEX_INVALIDATE);
+        }
+        let bytes = if inline { 256 } else { 128 };
+        cb.push(Command::dma_meshlet(mesh as u32, job as u8, bytes).unwrap());
+        cb.push(Command::wait(true, false));
+        cb.push(Command::draw_meshlet(job as u8).unwrap());
+        cb.push(Command::wait(true, true));
+        cb.push(Command::FLUSH);
+        cb.push(Command::END);
         let image = cb.image().unwrap();
         let base = 0x40000 + job as u32 * 256;
         store(&mut backing, base as usize, &image.storage);
@@ -478,13 +462,19 @@ fn functional_constants_resolve_both_pages_and_reject_a_short_payload() {
     for block in [9, 28] {
         assert!(execute(block) == expected, "functional block {block}");
     }
-    let (mut ram, jobs, _) = input_image(9, false, texture);
     // The fixture includes two payload sectors. Selector 10 needs three.
-    ram[0x22000 / 2 + 1] = (ram[0x22000 / 2 + 1] & !63) | 10;
+    let (mut ram, jobs, _) = input_image(10, false, texture);
     let err = Executor::new(1_000_000)
         .execute(&mut ram, jobs[0])
         .unwrap_err();
     assert!(err.reason.contains("meshlet metadata"), "{err:?}");
+}
+
+#[cfg(feature = "geometry-control-upload")]
+#[test]
+#[should_panic(expected = "embedded constants exceed mesh payload")]
+fn cycle_rejects_embedded_constants_past_the_dma_payload() {
+    run_binding(false, None, 10);
 }
 
 #[cfg(feature = "geometry-control-upload")]

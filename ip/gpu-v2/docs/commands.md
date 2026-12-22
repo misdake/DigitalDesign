@@ -109,9 +109,12 @@ memory only on the writable profile. For data, align the source to the
 transfer length and the destination to 32 B. The entire destination must
 fit slots 66..115 (64-bit rows 264..463). An aligned 128 B constant block
 may be assembled from smaller writes. No command assigns a permanent purpose
-to any of these slots. DMA_MESHLET uses the
-[prefixed record](/ip/gpu-v2/docs/formats.md#command-meshlet-record), reads32 B
-metadata and then1..8 complete128 B payload sectors.
+to any of these slots. DMA_MESHLET reads 32 B of metadata followed by
+1–8 complete 128 B payload sectors from a
+[prefixed record](/ip/gpu-v2/docs/formats.md#command-meshlet-record).
+An embedded constant block must fit in **this** DMA payload. For example,
+selector 10 needs at least three sectors even if a longer meshlet previously
+occupied the page.
 
 Both copies are asynchronous after their descriptor is installed. A second
 data copy waits at its command until the single descriptor becomes free.
@@ -182,7 +185,9 @@ sector in DMA_MESHLET and keep it clear of live vertex/index data.
 
 Bit 62 redirects **all** CFG sources (selector 3) in that vertex word.
 It cannot combine a fixed CFG read with an indexed read. The assembler
-rejects an indexed R with a work RAM access. At PCs 192–255 and 448–511
+rejects an indexed R paired with a work RAM **read** because both use the
+right operand. A work RAM write can issue with either indexed port.
+At PCs 192–255 and 448–511
 bit 62 is a matrix store and cannot accompany a CFG read. Triangle PCs
 128–191 retain their own encoding. Raw uploads bypass assembler checks.
 

@@ -4,6 +4,8 @@ The assembler and cycle model use the original logical fields. Pack once
 when building the program. Only the currently active consumer reads a field.
 """
 
+WORK_READ = 1 << 53
+WORK_WRITE = 1 << 54
 INDEXED_READ = 1 << 62
 
 
@@ -52,8 +54,8 @@ def pack(pc, o):
                     raise ValueError(f'PC {pc}: matrix store conflicts with CFG read')
             elif not (left or right):
                 raise ValueError(f'PC {pc}: indexed read requires a CFG source')
-            elif right and o & (3 << 53):
-                raise ValueError(f'PC {pc}: indexed right read conflicts with work RAM')
+            elif right and o & WORK_READ:
+                raise ValueError(f'PC {pc}: indexed R and work RAM read share the right operand')
         n = ((o & ((1 << 55) - 1)) | (o & (3 << 61)) |
              ((o >> 70 & 1) << 63) | ((o >> 71) << 60))
         if _matrix(pc):

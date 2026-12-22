@@ -5,6 +5,19 @@ use gpu_packet::*;
 mod gpu_scene_math;
 use gpu_scene_math::*;
 
+// Target and UI are reset at pass start. World and View can survive it.
+// Invalidate only cached bindings that alias an explicit scratch DMA.
+fn gpu_bind_scratch_written(slot: u16, first: u16, slots: u16) {
+    let mut c = gpu_record_data(slot);
+    if gpu_record_overlap(first, slots, GPU_PACKET_WORLD_LOCAL, 4) {
+        c[GPU_RECORD_VALID] &= 65535 ^ 4;
+        c[GPU_RECORD_INSTANCE_WORD] = 0;
+    }
+    if gpu_record_overlap(first, slots, GPU_PACKET_VIEW_LOCAL, 4) {
+        c[GPU_CB_VIEW_WORD] = 0;
+    }
+}
+
 // Private CPU-owned canonical spans. Forward stores retain overlap order.
 fn gpu_bind_copy(c: Array<u16>, dst: u16, data: Array<u16>, src: u16, words: u16) {
     let mut to = c.as_ptr().add(dst as i16);
@@ -359,7 +372,7 @@ fn gpu_bind_code(slot: u16, plan: Array<u16>, mut code: Array<u16>) -> u16 {
             c,
             plan[GPU_BIND_PLAN_WORLD_OFFSET],
             GPU_PACKET_WORLD_LOCAL,
-            GPU_PACKET_MATRIX_SIZE,
+            GPU_PACKET_SECTOR_SIZE,
         );
         at += 2;
     }

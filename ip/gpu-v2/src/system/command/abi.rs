@@ -133,6 +133,21 @@ impl Command {
         }
         Ok(Self((op << 28) | dst))
     }
+    /// Validate descriptor fields shared by functional and cycle execution.
+    /// Bit 7 selects the short scene/material form, except on ranged UI draws
+    /// where bits 26:7 hold two cell indices. Only a full Global spans two slots.
+    pub(crate) fn object_slot(self) -> Option<usize> {
+        let slot = self.0 & 127;
+        let payload = self.0 & 0x0fff_ffff;
+        let count = match self.0 >> 28 {
+            5 if payload < 128 => 2,
+            5 | 6 if payload < 256 => 1,
+            10..=12 if payload < 128 => 1,
+            11 if payload & (1 << 27) != 0 => 1,
+            _ => return None,
+        };
+        crate::system::scratch::data_slots(slot, count).then_some(slot as usize)
+    }
     pub const FLUSH: Self = Self(7 << 28);
     /// Only after WAIT(all); independent of SET_RENDER and framebuffer FLUSH.
     pub const TEX_INVALIDATE: Self = Self(9 << 28);
@@ -436,6 +451,29 @@ mod tests {
         assert!(CommandSlice::new(0, 8192).is_ok());
         assert!(CommandSlice::new(4, 8192).is_err());
         assert!(CommandSlice::decode(0, 31).is_err());
+    }
+    #[test]
+    fn last_data_slot_accepts_short_objects_but_not_a_full_global() {
+        let last = 460;
+        for word in [
+            Command::set_scene_at(last).unwrap(),
+            Command::set_material(last).unwrap(),
+            Command::set_render(last).unwrap(),
+            Command::set_target(last).unwrap(),
+            Command::ui_grid_range(last, 1, 750).unwrap(),
+            Command::memcpy(last).unwrap(),
+        ] {
+            assert_eq!(word.object_slot(), Some(115));
+        }
+        for word in [
+            0x5000_0073,
+            0x6000_0173,
+            0xa000_00f3,
+            0xb000_00f3,
+            0xc000_0074,
+        ] {
+            assert_eq!(Command(word).object_slot(), None);
+        }
     }
     #[test]
     fn compact_encoding_and_ranges() {

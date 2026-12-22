@@ -25,7 +25,7 @@ wire[35:0] value;
 wire[6:0] published;
 wire[2:0] error;
 reg[63:0] rom[0:511];
-integer i,j,ticks,edges,light,stores;
+integer i,j,ticks,edges,light,stores,paired_writes;
 GSR GSR(.GSRI(1'b1));
 shared_frontend #(.SP_COMPACT(1),.RESULT_COMPACT(1),.BOUNDS_CULL(1),.WORLD_PREPARE(1)) dut(
 .clk(clk),.reset(reset),.ce(ce),.mesh_color(32'hffffffff),.start_v(start),.start_t(1'b0),
@@ -44,17 +44,19 @@ task run(input integer id,input integer n,input integer e,input integer flags);b
  count=n;entry=e;world=flags[0];bb=flags[1];vertical=flags[2];
  clear=1;tick;clear=0;start=1;tick;start=0;ticks=0;edges=0;stores=0;light=0;
  // Stress the opposite page's DMA write port during indexed reads.
- dma_we=flags[3];
+ dma_we=flags[3];paired_writes=0;
  while(!done && ticks<5000)begin
   ticks=ticks+1;ce=ticks%7!=2;ready=ticks%5!=3;#1;
   if(dut.step)begin
    edges=edges+1;
+   if(dut.sp.re && dut.sp.work_we)paired_writes=paired_writes+1;
    if(emit)$display("E %0d %h",id,value);
    if(dut.matrix_write)stores=stores+1;
    if(dut.prepared_light_we)light=light+1;
   end
   tick;
  end
+ if(flags[3] && paired_writes!=1)$fatal(1,"missing paired right read/work write");
  if(done!==1||error!==0)$fatal(1,"vertex timeout/error");
  $display("D %0d %0d %0d %0d %0d",id,edges,published,stores,light);
  dma_we=0;ce=1;ready=1;tick;
@@ -89,10 +91,10 @@ def check_indexed_encoding():
             reject(control64.pack, pc, flag | 12)
     for pc in (0, 127, 256, 447):
         reject(control64.pack, pc, flag)
-        for bit in (53, 54):
-            reject(control64.pack, pc, flag | 12 | (1 << bit))
-            left = flag | 3 | (1 << bit)
-            assert control64.pack(pc, left) == left
+        reject(control64.pack, pc, flag | 12 | control64.WORK_READ)
+        for op in (3 | control64.WORK_READ, 3 | control64.WORK_WRITE,
+                   12 | control64.WORK_WRITE, 15 | control64.WORK_WRITE):
+            assert control64.pack(pc, flag | op) == flag | op
 
 
 def cases(reuse, short_unlit=False):
@@ -179,6 +181,9 @@ def cases(reuse, short_unlit=False):
         (12, (1 << 38) | (2 << 35)),  # Emit Z and pack a zero normal.
         v(13, pack=1, emit=2), v(14, emit=1, flow=4),
     ]
+    # The independent work write must not steal the indexed right operand.
+    pc, word = program[5]
+    program[5] = (pc, word | control64.WORK_WRITE)
     lines.append("program_we=1;")
     for pc, word in program:
         lines.append(f"addr={pc};data=64'h{control64.pack(pc, word):016x};tick;")
@@ -187,8 +192,8 @@ def cases(reuse, short_unlit=False):
         lines.append(f"cfg_base={129+2*slot};")
         # Exercise both mesh pages and the entire private-data boundary.
         # Row 384 used to select work RAM on R. Neither bank may alias it.
-        for row in (128, 135, 255, 264, 319, 383, 384, 447, 448, 463):
-            physical = slot*128 + row-128 if row < 256 else row
+        for row in (0, 127, 128, 135, 255, 264, 319, 383, 384, 447, 448, 463):
+            physical = slot*128 + (row & 127) if row < 256 else row
             lo = 0x12340000 + physical
             hi = lo ^ 0xffffffff
             load(320, [1, (row << 16) | 0x1234])

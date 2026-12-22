@@ -302,11 +302,11 @@ fn gpu_mesh_draw_template(
             at = 2;
             code[4u16] = 1;
             code[5u16] = 0x4000;
-            code[6u16] = 128 | 83;
+            code[6u16] = 128 | GPU_PACKET_MATERIAL_LOCAL;
             code[7u16] = 0x6000;
         }
         code[at] =
-            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
         code[at + 1] = 0x1000 | (sector >> 4);
     }
     if total == 1 {
@@ -454,11 +454,11 @@ fn gpu_mesh_linked_tint_words(
         code[0u16] = 3;
         code[1u16] = 0x4000;
         code[2u16] =
-            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
         code[3u16] = 0x1000 | (sector >> 4);
         code[4u16] = 1;
         code[5u16] = 0x4000;
-        code[6u16] = 128 | 83;
+        code[6u16] = 128 | GPU_PACKET_MATERIAL_LOCAL;
         code[7u16] = 0x6000;
         code[8u16] = rows[0u16];
         code[9u16] = rows[1u16];
@@ -473,7 +473,7 @@ fn gpu_mesh_linked_tint_words(
     while row < count {
         let first = row * 4;
         code[next] =
-            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
         code[next + 1] = 0x1000 | (sector >> 4);
         code[next + 2] = rows[first];
         code[next + 3] = rows[first + 1];
@@ -546,7 +546,7 @@ fn gpu_mesh_write_position(
         native.as_ptr().add(GPU_SCRATCH_COMMAND as i16).as_u16_array()
     };
     code[0u16] =
-        (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+        (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
     code[1u16] = 0x1000 | (sector >> 4);
     if !gpu_window_write_world_meshlet(c[GPU_RECORD_COMMAND_BASE], used, code, 2, entry) {
         c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;
@@ -621,7 +621,7 @@ fn gpu_mesh_draw_published_world(
         code[3u16] = fields[5u16];
         code[4u16] = 1;
         code[5u16] = 0x4000;
-        code[6u16] = 128 | 83;
+        code[6u16] = 128 | GPU_PACKET_MATERIAL_LOCAL;
         code[7u16] = 0x6000;
     } else if world {
         code[0u16] = fields[4u16];
@@ -693,7 +693,7 @@ fn gpu_mesh_draw_tinted(mut c: Array<u16>, entry: Array<u16>, rg: u16, ba: u16) 
             return false;
         }
         code[0u16] =
-            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
         code[1u16] = 0x1000 | (sector >> 4);
         if !gpu_window_write_world_meshlet(c[GPU_RECORD_COMMAND_BASE], used, code, prefix, entry) {
             c[GPU_RECORD_PHASE] = RecordPhase::Poisoned as u16;

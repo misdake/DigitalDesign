@@ -1040,6 +1040,15 @@ fn gpu_api_copy_plane(slot: u16, s: Array<u16>, d: Array<u16>, kind: ResourceFac
         0
     };
 }
+// Both destinations use 64-bit rows, but DMA always replaces whole sectors.
+// Bound the length before rounding it up in 16-bit arithmetic.
+fn gpu_upload_fits(asset: AssetBytes, rows: u16) -> bool {
+    let bytes = asset.byte_len_lo;
+    asset.byte_len_hi == 0 && bytes != 0 && bytes <= rows * 8
+        && asset.sector_count == (bytes + 127) >> 7
+        && asset.sector_count <= rows >> 4
+}
+
 impl CommandBuffer {
     /// Upload a packed GP asset between passes. A final partial block replaces
     /// all 16 instructions, including the asset loader's zero padding.
@@ -1049,20 +1058,12 @@ impl CommandBuffer {
     /// this address and preserve every entry used by subsequent draws.
     pub unsafe fn upload_program(&mut self, pc: u16, asset: AssetBytes) {
         gpu_api_checked(GPU_RESIDENT[0u16] == 0, GpuCheck::GeometryProgram);
-        let bytes = asset.byte_len_lo;
-        let blocks = asset.sector_count;
         gpu_api_checked(
-            pc < 512
-                && pc & 15 == 0
-                && asset.byte_len_hi == 0
-                && bytes != 0
-                && bytes & 7 == 0
-                && bytes <= 4096
-                && blocks == (bytes + 127) >> 7
-                && blocks <= (512 - pc) >> 4,
+            pc < 512 && pc & 15 == 0 && asset.byte_len_lo & 7 == 0
+                && gpu_upload_fits(asset, 512 - pc),
             GpuCheck::GeometryProgram,
         );
-        self.upload_sectors(pc, asset, 3);
+        self.upload_sectors(pc, asset, GPU_PACKET_PROGRAM_SIZE);
     }
 
     /// Upload data between passes at a 64-bit scratch row. Each 128-byte
@@ -1072,27 +1073,13 @@ impl CommandBuffer {
     /// The program and driver must agree on live ranges. In particular the
     /// default driver may overwrite rows 264..383 during the next pass.
     pub unsafe fn upload_scratch(&mut self, row: u16, asset: AssetBytes) {
-        let bytes = asset.byte_len_lo;
         gpu_api_checked(
             row & 3 == 0 && row >= GPU_LOCAL_FIRST * 4 && row < GPU_LOCAL_END * 4
-                && asset.byte_len_hi == 0 && bytes != 0 && bytes <= (GPU_LOCAL_END - GPU_LOCAL_FIRST) * 32
-                && asset.sector_count == (bytes + 127) >> 7
-                && asset.sector_count <= (GPU_LOCAL_END * 4 - row) >> 4,
+                && gpu_upload_fits(asset, GPU_LOCAL_END * 4 - row),
             GpuCheck::ScratchData,
         );
-        self.upload_sectors(row, asset, 2);
-        // Pass start always reloads Target and invalidates the UI staging
-        // slot. World and View can survive a pass boundary, unless aliased.
-        let mut c = gpu_record_data(self.slot);
-        let first = row >> 2;
-        let slots = asset.sector_count << 2;
-        if gpu_record_overlap(first, slots, GPU_PACKET_WORLD_LOCAL, 4) {
-            c[GPU_RECORD_VALID] &= 65535 ^ 4;
-            c[GPU_RECORD_INSTANCE_WORD] = 0;
-        }
-        if gpu_record_overlap(first, slots, GPU_PACKET_VIEW_LOCAL, 4) {
-            c[GPU_CB_VIEW_WORD] = 0;
-        }
+        self.upload_sectors(row, asset, GPU_PACKET_SECTOR_SIZE);
+        gpu_bind_scratch_written(self.slot, row >> 2, asset.sector_count << 2);
     }
 
     fn upload_sectors(&mut self, row: u16, asset: AssetBytes, size: u16) {
@@ -1469,7 +1456,7 @@ pub unsafe fn init_particle_template(mut packet: Array<u16>, params: Array<u16>)
     packet[62u16] = 3 | ((Shininess::S4 as u16) << 2);
     packet[68u16] = 0xffe0;
     let code: Buf<u16, 14> = Buf::new([
-        3, 0x4000, 0, 0, 1, 0x4000, 128 | 83, 0x6000,
+        3, 0x4000, 0, 0, 1, 0x4000, 128 | GPU_PACKET_MATERIAL_LOCAL, 0x6000,
         0, 0, 1, 0x4000, 0x1b0, 0x3000,
     ]);
     gpu_bind_copy(packet, 80, code.as_array(), 0, 14);
@@ -1530,7 +1517,7 @@ impl Pass {
         let mut code = unsafe { packet.as_ptr().add(80).as_u16_array() };
         code[8u16] = (mesh << 12) | ((sectors-1) << 1);
         code[9u16] = 0x2000 | (mesh >> 4);
-        gpu_packet_dma(code, 2, c, base, GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+        gpu_packet_dma(code, 2, c, base, GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
         gpu_api_checked(gpu_record_append_reserved(slot, code, 14, code, 0, end), GpuCheck::Mesh);
         c[GPU_RECORD_VALID] &= 65535 ^ (6 | GPU_BIND_TEMPLATE_VALID | GPU_BIND_RESPONSE_VALID);
         c[GPU_RECORD_UI_CLEAN] = 0;
@@ -3731,7 +3718,7 @@ pub unsafe fn prepare_unlit_worlds(
         words[row + 2] = native[at + 4];
         words[row + 3] = native[at + 9];
         words[row + 4] =
-            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_MATRIX_SIZE);
+            (sector << 12) | gpu_packet_dma_fields(GPU_PACKET_WORLD_LOCAL, GPU_PACKET_SECTOR_SIZE);
         words[row + 5] = 0x1000 | (sector >> 4);
         i += 1;
     }

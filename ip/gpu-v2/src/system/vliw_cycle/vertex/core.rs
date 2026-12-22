@@ -468,20 +468,17 @@ impl Core {
             !r.busy && !i.reset && !i.start_v && !i.start_t && i.source_address & 512 == 0;
         let source_take = i.ce && i.source_read && source_ready;
         let work_read = c.field("work_en") != 0;
+        let work_addr = c.field("work_addr") as u16 & 15;
         let address = |src| match src {
             1 => {
                 (u16::from(if c.bit(61) { 23 } else { r.uniform_base }) << 4)
                     | u16::from(c.field("u_off") >> 1)
             }
             #[cfg(feature = "geometry-control-upload")]
-            3 if c.bit(62) => {
-                let row = r.acc.slice(16, 9).value as u16;
-                if row < 256 {
-                    ((r.config_base & 2) << 6) | (row & 127)
-                } else {
-                    row
-                }
-            }
+            3 if c.bit(62) => crate::system::scratch::resolve_row(
+                r.acc.slice(16, 9).value as u16,
+                r.config_base & 2 != 0,
+            ),
             3 => (r.config_base << 1) | u16::from(c.field("cfg_off") >> 1),
             _ => r.vertex_pointer >> 1,
         };
@@ -659,7 +656,7 @@ impl Core {
                 work_ra: if r.triangle_mode {
                     t.work_ra
                 } else {
-                    c.field("work_addr") as u16 & 15
+                    work_addr
                 },
                 work_write: step
                     && if r.triangle_mode {
@@ -670,7 +667,7 @@ impl Core {
                 work_address: if r.triangle_mode {
                     t.work_wa
                 } else {
-                    c.field("work_addr") as u16 & 15
+                    work_addr
                 },
                 work_data: if r.triangle_mode {
                     t.work_data

@@ -51,6 +51,11 @@ module gpu_command_processor(
  // driver's ownership contract, never a per-slot hardware scoreboard.
 `ifndef SYNTHESIS
  reg[115:66] local_valid;
+ // DMA_MESHLET encodes the last payload sector. A previous, longer upload
+ // to this page must not make out-of-range embedded constants look valid.
+ reg[2:0] last_sector[0:1];
+ always @(posedge clk)if(!reset&&ce&&work_valid&&work_ready&&work_mesh)
+  last_sector[work_slot]<=work_blocks;
  wire[6:0] first_slot=local_span[8:2];
  always @(posedge clk)begin
   if(reset||(submit&&submit_ready))local_valid<=0;
@@ -383,6 +388,8 @@ module gpu_command_processor(
   if(ce&&!stop&&state==APPLY_W&&opcode!=UI_GRID&&object_bad)$fatal(1,"CP state data contract");
   if(ui_start&&cp_q[63:23]!=0)$fatal(1,"CP UI descriptor");
   if(ce&&!stop&&state==COLOR_W&&!command[1]&&cp_q[63:32]!=0)$fatal(1,"CP mesh color encoding");
+  if(ce&&!stop&&state==COLOR_R&&draw_block<16&&draw_block[2:0]>last_sector[command[0]])
+   $fatal(1,"embedded constants exceed mesh payload");
   if(ce&&!stop&&state==COLOR_R&&draw_block>=17&&
     local_valid[draw_block*4+:4]!=4'hf)$fatal(1,"missing draw constants");
   if(ce&&!stop&&state==COLOR_W&&command[1]&&

@@ -118,7 +118,7 @@ impl Meshlet {
             i.dma_address & 768 == 0 && (i.dma_address & 128 != 0) != self.active_slot;
         let inactive_metadata =
             (i.dma_address & 1023) >> 3 == 32 && (i.dma_address & 4 != 0) != self.active_slot;
-        let cp_region = (i.dma_address & 511) >= 464
+        let cp_region = (i.dma_address & 511) >= crate::system::scratch::SEGMENTS
             || (i.dma_address & 511) >> 6 == 4 && (i.dma_address >> 3) & 7 != 0;
         let safe = self.phase == Phase::Idle || inactive_payload || inactive_metadata || cp_region;
         (

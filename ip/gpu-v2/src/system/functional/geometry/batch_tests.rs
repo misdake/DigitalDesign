@@ -123,7 +123,6 @@ fn assert_batch_preserves_state_and_writes(visible: bool) {
     let target = [0x20000, 0x40000];
     state.target = Some(target);
     state.loaded.fill(true);
-    state.loaded.fill(true);
     let mut global = [0; 64];
     for (i, value) in [
         100u32 * 65536,
@@ -165,7 +164,7 @@ fn assert_batch_preserves_state_and_writes(visible: bool) {
         shift: 8,
         normal18: false,
         billboard: false,
-        uniform: 20,
+        uniform_selector: 20,
         rgb: true,
         cull: false,
     });

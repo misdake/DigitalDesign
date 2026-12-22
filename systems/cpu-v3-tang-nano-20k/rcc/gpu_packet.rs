@@ -66,6 +66,7 @@ fn gpu_packet_upload(slot: u16, row: u16, first: u16, blocks: u16, size: u16) ->
     code[0u16] = 3;
     code[1u16] = 0x4000;
     let mut at = 2u16;
+    let first_slot = row >> 2;
     let mut block = 0u16;
     while block < blocks {
         // Keep room for the trailing WAIT even on a full 512-word upload.
@@ -76,7 +77,7 @@ fn gpu_packet_upload(slot: u16, row: u16, first: u16, blocks: u16, size: u16) ->
             at = 0;
         }
         let sector = first + block;
-        let local = (row >> 2) + block * 4;
+        let local = first_slot + block * 4;
         code[at] = (sector << 12) | gpu_packet_dma_fields(local, size);
         code[at + 1] = 0x1000 | (sector >> 4);
         at += 2;
@@ -98,8 +99,9 @@ const GPU_PACKET_WORLD_LOCAL: u16 = 80;
 const GPU_PACKET_MATERIAL_LOCAL: u16 = GPU_PACKET_WORLD_LOCAL + 3;
 const GPU_PACKET_VIEW_LOCAL: u16 = 92;
 const GPU_PACKET_SCENE_LOCAL: u16 = GPU_PACKET_VIEW_LOCAL + 3;
-// The native size code2 transfers the complete 128-byte World matrix packet.
-const GPU_PACKET_MATRIX_SIZE: u16 = 2;
+// Both codes transfer 128 bytes. Code 3 selects GP instruction memory.
+const GPU_PACKET_SECTOR_SIZE: u16 = 2;
+const GPU_PACKET_PROGRAM_SIZE: u16 = 3;
 fn gpu_packet_dma_fields(local: u16, size: u16) -> u16 {
     (local << 3) | (size << 1)
 }
