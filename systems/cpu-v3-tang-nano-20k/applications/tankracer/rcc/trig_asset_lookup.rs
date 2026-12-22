@@ -134,11 +134,23 @@ pub fn pair(table: Array<i16>, first: u16, second: u16) -> fix32 {
 
 // Two sine/cosine pairs share the same immutable packed table page.
 pub fn quarter_pairs(table: Array<i16>, a: u16, b: u16) -> vec2 {
+    let packed = quarter_turns(table, a, b, 0, false);
+    vec2::new(packed.x(), packed.y())
+}
+
+// One borrowed page covers all six coefficients of a three-axis rotation.
+pub fn quarter_triple(table: Array<i16>, a: u16, b: u16, c: u16) -> vec3 {
+    quarter_turns(table, a, b, c, true)
+}
+
+#[inline]
+fn quarter_turns(table: Array<i16>, a: u16, b: u16, c: u16, third: bool) -> vec3 {
     let root = unsafe { table.as_ptr().as_u16_array() };
     if !PACKED_SINE || root[2u16] != PACKED_SINE_BYTES || root[3u16] != 0 {
-        return vec2::new(pair(table, a, a + 4096), pair(table, b, b + 4096));
+        let last = if third { pair(table, c, c + 4096) } else { fix32::zero() };
+        return vec3::new(pair(table, a, a + 4096), pair(table, b, b + 4096), last);
     }
-    if a >= 16384 || b >= 16384 {
+    if a >= 16384 || b >= 16384 || c >= 16384 {
         halt(0x7d01);
     }
     let start = root[0u16];
@@ -157,10 +169,15 @@ pub fn quarter_pairs(table: Array<i16>, a: u16, b: u16) -> vec2 {
     let hi_a = unpack_sine(words[a_next & 8191], a_next);
     let lo_b = unpack_sine(words[b & 8191], b);
     let hi_b = unpack_sine(words[b_next & 8191], b_next);
+    let last = if third {
+        let lo = unpack_sine(words[c & 8191], c);
+        let hi = unpack_sine(words[(c + 4096) & 8191], c + 4096);
+        fix32::from_words(lo, hi)
+    } else { fix32::zero() };
     if saved != page {
         unsafe { write_dseg_page(3, saved); }
     }
-    vec2::new(fix32::from_words(lo_a, hi_a), fix32::from_words(lo_b, hi_b))
+    vec3::new(fix32::from_words(lo_a, hi_a), fix32::from_words(lo_b, hi_b), last)
 }
 
 // Filled only by the driving packer after checking the canonical table.

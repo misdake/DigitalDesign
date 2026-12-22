@@ -127,12 +127,15 @@ and assets throughout. Set each environment variable only for its step.
    recording the initial upload makes input 960 correspond to START 961.
    For a multi-frame profile, concatenate the binary traces in a fixed order
    and reserve other frames for validation. The 20 FPS profile uses inputs
-   500, 831, 960 and 964. The 30 FPS profile uses inputs 609, 1675, 2292,
-   2400 and 2793 from its own race recording.
+   500, 831, 960 and 964. The 30 FPS profile uses inputs 2292 and 2400
+   in that order, with 609 and 1675 held out for functional validation.
 3. Build with `RCC_LAYOUT_TRACE` pointing to the resulting file. The
    snapshot contains `application.order.json`. The execution trace stays
    outside the snapshot. Use absolute environment values if the build
-   changes its working directory.
+   changes its working directory. Training stops after at most 40 rotations.
+   The checked-in 30 FPS order used an extended offline search (1,536
+   trials per eligible bank per step). Standard training uses 192 trials
+   and can produce a different order. Ordinary builds replay the JSON.
 4. Build with `RCC_FUNCTION_ORDER` pointing to that JSON to replay the
    order without training. A failed boundary or size check drops the
    entire order and emits a warning. Reprofile after changing code.

@@ -236,20 +236,18 @@ impl SurfaceMeshes {
             halt(0x7e3a);
         }
         let revision = slot * 13 + 4;
-        let mut previous = unsafe { self.revisions.as_u16_array() };
+        let previous = unsafe { self.revisions.as_u16_array() };
         let bit = 1u16 << key;
         let cache_index = (key + LIVE_SURFACE_COUNT * second as u16) * 4;
-        let mut dirty = self.ready[second as u16] & bit == 0;
-        let mut i = 0u16;
-        while i < 4 {
-            let value = store.records[revision + i];
-            if dirty || previous[cache_index + i] != value {
-                previous[cache_index + i] = value;
-                dirty = true;
-            }
-            i += 1;
-        }
-        if dirty {
+        // The four revision words are one snapshot, independent for each CB.
+        let source = store.records;
+        if self.ready[second as u16] & bit == 0
+            || previous[cache_index] != source[revision]
+            || previous[cache_index + 1] != source[revision + 1]
+            || previous[cache_index + 2] != source[revision + 2]
+            || previous[cache_index + 3] != source[revision + 3]
+        {
+            vec2::store_words(previous, cache_index, vec2::load_words(source, revision));
             let view = scene_meshes::view(store, slot, false);
             if !view.valid {
                 halt(0x7e3a);
@@ -265,9 +263,17 @@ impl SurfaceMeshes {
             if view.page != 65535 {
                 unsafe { write_dseg_page(3, view.page) };
             }
+            // Stage complete raw words before borrowing DSEG3 for the other
+            // recording slot. An XYZ stream need not end on a vector boundary.
             let mut vertices = scratch;
-            i = 0;
-            while i < shape[0u16] {
+            let words = shape[0u16];
+            let mut i = 0u16;
+            while words - i >= 8 {
+                let src = view.mesh.vertices.as_ptr().add(i as i16);
+                vec4::export(vec4::import(src), vertices.as_ptr().add(i as i16));
+                i += 8;
+            }
+            while i < words {
                 vertices[i] = view.mesh.vertices[i] as u16;
                 i += 1;
             }
@@ -543,48 +549,6 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
         header.write(14, 6 + shift);
     }
     let payload = first_word + 64;
-    let same_page = count * 6 <= 16384 - payload;
-    if shift == 0 && same_page {
-        // Each coordinate is already on the packet grid. The complete
-        // payload stays on the mapped header page.
-        let mut position = base.add(payload as i16);
-        i = 0;
-        while i < count {
-            let point = vertices.as_ptr().add(ids[i] as i16);
-            unsafe {
-                let x = point.read(0) - min_x as u16;
-                let y = point.read(1) - min_y as u16;
-                let z = point.read(2) - min_z as u16;
-                position.write(0, x | (y << 10));
-                position.write(1, (y >> 6) | (z << 4));
-            }
-            position = position.add(6);
-            i += 1;
-        }
-        return;
-    }
-    if absolute && shift == 1 && same_page {
-        // The common shared grid uses an immediate shift and rounds absolute
-        // half steps to even. The origin is already snapped to its grid.
-        let mut position = base.add(payload as i16);
-        i = 0;
-        while i < count {
-            let point = vertices.as_ptr().add(ids[i] as i16);
-            unsafe {
-                let px = point.read(0);
-                let py = point.read(1);
-                let pz = point.read(2);
-                let x = (px - min_x as u16 + ((px >> 1) & 1)) >> 1;
-                let y = (py - min_y as u16 + ((py >> 1) & 1)) >> 1;
-                let z = (pz - min_z as u16 + ((pz >> 1) & 1)) >> 1;
-                position.write(0, x | (y << 10));
-                position.write(1, (y >> 6) | (z << 4));
-            }
-            position = position.add(6);
-            i += 1;
-        }
-        return;
-    }
     let mut page = first_page;
     let mut word = payload;
     i = 0;
@@ -603,6 +567,60 @@ fn write_meshlet(vertices: Array<u16>, ids: Array<u16>, sector: u16, count: u16,
         let stop = if room < count - i { i + room } else { count };
         let mut position = base.add(offset as i16);
         word += (stop - i) * 6;
+        // Split pages first: even a single meshlet can span two windows.
+        if shift == 0 {
+            while i < stop {
+                let point = vertices.as_ptr().add(ids[i] as i16);
+                unsafe {
+                    let x = point.read(0) - min_x as u16;
+                    let y = point.read(1) - min_y as u16;
+                    let z = point.read(2) - min_z as u16;
+                    position.write(0, x | (y << 10));
+                    position.write(1, (y >> 6) | (z << 4));
+                }
+                position = position.add(6);
+                i += 1;
+            }
+            continue;
+        }
+        if absolute && shift == 1 {
+            while i < stop {
+                let point = vertices.as_ptr().add(ids[i] as i16);
+                unsafe {
+                    let px = point.read(0);
+                    let py = point.read(1);
+                    let pz = point.read(2);
+                    let x = (px - min_x as u16 + ((px >> 1) & 1)) >> 1;
+                    let y = (py - min_y as u16 + ((py >> 1) & 1)) >> 1;
+                    let z = (pz - min_z as u16 + ((pz >> 1) & 1)) >> 1;
+                    position.write(0, x | (y << 10));
+                    position.write(1, (y >> 6) | (z << 4));
+                }
+                position = position.add(6);
+                i += 1;
+            }
+            continue;
+        }
+        if local && shift < 7 {
+            // At most 1023 steps plus half a step fit in a word for
+            // shifts 1..6. Ties are relative to the unsnapped minimum.
+            while i < stop {
+                let point = vertices.as_ptr().add(ids[i] as i16);
+                unsafe {
+                    let dx = point.read(0) - min_x as u16;
+                    let dy = point.read(1) - min_y as u16;
+                    let dz = point.read(2) - min_z as u16;
+                    let x = (dx + bias + ((dx >> shift) & 1)) >> shift;
+                    let y = (dy + bias + ((dy >> shift) & 1)) >> shift;
+                    let z = (dz + bias + ((dz >> shift) & 1)) >> shift;
+                    position.write(0, x | (y << 10));
+                    position.write(1, (y >> 6) | (z << 4));
+                }
+                position = position.add(6);
+                i += 1;
+            }
+            continue;
+        }
         while i < stop {
             let start = ids[i];
             let point = unsafe { vertices.as_ptr().add(start as i16).as_u16_array() };

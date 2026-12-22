@@ -79,21 +79,26 @@ pub fn trunc_scale3(value: vec3, coefficient: fix32) -> vec3 {
 // each lane. Preserve the full-width fallback outside the race presets.
 #[inline]
 pub fn displacement(velocity: vec3, dt: fix32) -> vec3 {
-    let scale = fix32::from_words(256, 0);
+    scaled_displacement(velocity, dt, fix32::from_words(256, 0))
+}
+
+// Scale is the Q16 reciprocal of the velocity units per position unit.
+#[inline]
+pub fn scaled_displacement(velocity: vec3, dt: fix32, scale: fix32) -> vec3 {
     if fits_i16(dt) {
         return trunc_scale3(velocity * fix32::from_words(0, dt.lo_bits()), scale);
     }
-    wide_displacement(velocity, dt)
+    wide_displacement(velocity, dt, scale)
 }
 
 #[inline(never)]
-fn wide_displacement(velocity: vec3, dt: fix32) -> vec3 {
+fn wide_displacement(velocity: vec3, dt: fix32, scale: fix32) -> vec3 {
     let product = vec3::new(
         fmul_lo32(velocity.x(), dt),
         fmul_lo32(velocity.y(), dt),
         fmul_lo32(velocity.z(), dt),
     );
-    trunc_scale3(product, fix32::from_words(256, 0))
+    trunc_scale3(product, scale)
 }
 
 /// Legacy sign/magnitude shift, including the wrapping INT_MIN behavior.

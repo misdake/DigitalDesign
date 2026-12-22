@@ -327,7 +327,7 @@ fn advance_vertices(
     tri: Array<u16>,
     step: Array<u16>,
     center: Array<u16>,
-    rotation: Array<u16>,
+    angles: vec3,
     tail: Ptr,
 ) -> bool {
     let mut points = mesh.vertices;
@@ -339,18 +339,19 @@ fn advance_vertices(
     let pz = fix32::load_words(center, 4);
     // Scale the signed sine and cosine words by 2^16 to recover the original
     // wrapping integer dot through DOTSTORE before each signed Q12 shift.
-    let yaw = vec2::new(
-        fix32::from_words(0, rotation[0u16]),
-        fix32::from_words(0, rotation[1u16]),
-    );
-    let pitch = vec2::new(
-        fix32::from_words(0, rotation[2u16]),
-        fix32::from_words(0, rotation[3u16]),
-    );
-    let roll = vec2::new(
-        fix32::from_words(0, rotation[4u16]),
-        fix32::from_words(0, rotation[5u16]),
-    );
+    // Both rows of each rotation share the same coordinate pair.
+    let c = fix32::from_words(0, angles.x().hi_bits());
+    let s = fix32::from_words(0, angles.x().lo_bits());
+    let yaw_a = vec2::new(c, -s);
+    let yaw_b = vec2::new(s, c);
+    let c = fix32::from_words(0, angles.y().hi_bits());
+    let s = fix32::from_words(0, angles.y().lo_bits());
+    let pitch_a = vec2::new(c, -s);
+    let pitch_b = vec2::new(s, c);
+    let c = fix32::from_words(0, angles.z().hi_bits());
+    let s = fix32::from_words(0, angles.z().lo_bits());
+    let roll_a = vec2::new(c, -s);
+    let roll_b = vec2::new(s, c);
     // Split each pair into positive and negative magnitudes in the FPU.
     // Shifting both before subtraction preserves truncation toward zero.
     let zero = vec2::new(fix32::zero(), fix32::zero());
@@ -380,21 +381,18 @@ fn advance_vertices(
         let vz = fix32::from_words(tz as u16, (tz >> 15) as u16) - pz;
         // Keep all three pairs in this loop so the compiler can retain the
         // point and basis in registers. Each pair truncates before the next.
-        let x = fdot(yaw, vec2::new(vx, -vz));
-        let z = fdot(yaw, vec2::new(vz, vx));
-        let pair = vec2::new(x, z);
+        let input = vec2::new(vx, vz);
+        let pair = vec2::new(fdot(yaw_a, input), fdot(yaw_b, input));
         let pos = pair.max(zero);
         let xz = pos * shift - (pos - pair) * shift;
 
-        let z = fdot(pitch, vec2::new(xz.y(), -vy));
-        let y = fdot(pitch, vec2::new(vy, xz.y()));
-        let pair = vec2::new(z, y);
+        let input = vec2::new(xz.y(), vy);
+        let pair = vec2::new(fdot(pitch_a, input), fdot(pitch_b, input));
         let pos = pair.max(zero);
         let zy = pos * shift - (pos - pair) * shift;
 
-        let x = fdot(roll, vec2::new(xz.x(), -zy.y()));
-        let y = fdot(roll, vec2::new(zy.y(), xz.x()));
-        let pair = vec2::new(x, y);
+        let input = vec2::new(xz.x(), zy.y());
+        let pair = vec2::new(fdot(roll_a, input), fdot(roll_b, input));
         let pos = pair.max(zero);
         let xy = pos * shift - (pos - pair) * shift;
         points[base] = (px + xy.x()).lo_bits() as i16;
@@ -412,8 +410,6 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
     }
     let delta: Buf<u16, 3> = Buf::new([0; 3]);
     let center: Buf<u16, 6> = Buf::new([0; 6]);
-    let rotation: Buf<u16, 6> = Buf::new([0; 6]);
-    let mut turn = rotation.as_array();
     let mut step = delta.as_array();
     let pivot = center.as_array();
     let mut flags = mesh.flags;
@@ -485,32 +481,39 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                         }
                     }
                 }
-                j = 0;
-                while j < 3 {
-                    step[j] =
-                        integer::trunc_shift(fmul_lo32(fix32::load_words(face, (j) * 2), frame.dt), 11)
-                            .lo_bits();
-                    if mesh.center_lengths[j] == 65535 || i >= mesh.center_lengths[j] {
-                        return fix32::from_words(65535, 65535);
-                    }
-                    let coordinate = mesh.centers[j * mesh.center_stride + i];
-                    let coordinate = fix32::from_words(coordinate as u16, (coordinate >> 15) as u16);
-                    fix32::store_words(pivot, j * 2, coordinate);
-                    j += 1;
+                // Fragment positions use eleven fractional bits, compared
+                // to eight for vehicles. Truncate only after multiplying.
+                let motion = integer::scaled_displacement(
+                    vec3::load_words(face, 0),
+                    frame.dt,
+                    fix32::from_words(32, 0),
+                );
+                step[0u16] = motion.x().lo_bits();
+                step[1u16] = motion.y().lo_bits();
+                step[2u16] = motion.z().lo_bits();
+                let lengths = mesh.center_lengths;
+                if lengths[0u16] == 65535 || i >= lengths[0u16]
+                    || lengths[1u16] == 65535 || i >= lengths[1u16]
+                    || lengths[2u16] == 65535 || i >= lengths[2u16] {
+                    return fix32::from_words(65535, 65535);
                 }
+                let x_index = i;
+                let y_index = i + mesh.center_stride;
+                let z_index = y_index + mesh.center_stride;
+                let mut centers = mesh.centers;
+                let cx = centers[x_index];
+                let cy = centers[y_index];
+                let cz = centers[z_index];
+                fix32::store_words(pivot, 0, integer::from_i16(cx));
+                fix32::store_words(pivot, 2, integer::from_i16(cy));
+                fix32::store_words(pivot, 4, integer::from_i16(cz));
                 // Bounce has already changed this face's angular velocity.
                 // Reuse its six exact lookup values for all three/four vertices;
                 // retain the Y, X, Z arithmetic and truncation for each vertex.
                 let y = fmul_lo32(frame.dt, fix32::load_words(face, 8)).lo_bits() >> 2;
                 let x = fmul_lo32(frame.dt, fix32::load_words(face, 6)).lo_bits() >> 2;
                 let z = fmul_lo32(frame.dt, fix32::load_words(face, 10)).lo_bits() >> 2;
-                // quarter_pairs packs sine first. The vertex loop takes cosine first.
-                let yx = trig_lookup::quarter_pairs(frame.sine, y, x);
-                turn[0u16] = yx.x().hi_bits();
-                turn[1u16] = yx.x().lo_bits();
-                turn[2u16] = yx.y().hi_bits();
-                turn[3u16] = yx.y().lo_bits();
-                fix32::store_words(turn, 4, trig_lookup::pair(frame.sine, 4096 + z, z));
+                let angles = trig_lookup::quarter_triple(frame.sine, y, x, z);
                 let has_tail = paired && i + 1 < state.count;
                 let tail = if has_tail {
                     state.faces.as_ptr().add(((i + 1) * 16 + 14) as i16)
@@ -518,16 +521,12 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     Ptr::from_addr(0)
                 };
                 // Preserve first-face writes before reporting a missing tail.
-                if !advance_vertices(mesh, tri, step, pivot, turn, tail) || (paired && !has_tail) {
+                if !advance_vertices(mesh, tri, step, pivot, angles, tail) || (paired && !has_tail) {
                     return fix32::from_words(65535, 65535);
                 }
-                let mut centers = mesh.centers;
-                j = 0;
-                while j < 3 {
-                    let index = j * mesh.center_stride + i;
-                    centers[index] = (centers[index] as u16 + step[j]) as i16;
-                    j += 1;
-                }
+                centers[x_index] = (cx as u16 + step[0u16]) as i16;
+                centers[y_index] = (cy as u16 + step[1u16]) as i16;
+                centers[z_index] = (cz as u16 + step[2u16]) as i16;
             }
         }
         i += 1;

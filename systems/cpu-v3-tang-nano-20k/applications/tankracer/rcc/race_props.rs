@@ -291,8 +291,6 @@ fn apply_dirty(
 ) -> u16 {
     let part = if second { &props.second_part } else { &props.part };
     let colliders = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
-    let packed: Buf<u16, 24> = Buf::new([0; 24]);
-    let mut words = packed.as_array();
     let pose: Buf<u16, 24> = Buf::new([0; 24]);
     let resident: Buf<u16, 24> = Buf::new([0; 24]);
     let cache = unsafe {
@@ -306,24 +304,17 @@ fn apply_dirty(
         if initial || dirty[object >> 4] & bit != 0 {
             let saved = read_dseg_page(3);
             unsafe { write_dseg_page(3, world_page) };
+            // Read the Q12 basis and translation while the collider is
+            // mapped. Only the finished World needs to survive this window.
             let first = object * 60;
-            let mut i = 0u16;
-            while i < 6 {
-                words[i] = colliders[first + 2 + i];
-                i += 1;
-            }
             let basis = if colliders[first + 58] != 0 { 26 } else { 8 };
             let visible = lifetimes[object * 8 + 7] & 129 == 1;
-            while i < 24 {
-                words[i] = if visible { colliders[first + basis + i - 6] } else { 0 };
-                i += 1;
-            }
+            live_pose::world_words(pose.as_array(), colliders, first + basis, first + 2, visible);
             unsafe { write_dseg_page(3, saved) };
-            live_pose::world_words(pose.as_array(), words, 6, 0);
             let old = resident.as_array();
             let next = pose.as_array();
             let mut changed = false;
-            i = cache[slot];
+            let mut i = cache[slot];
             let end = cache[slot + 1];
             while i < end {
                 let memory = unsafe { GpuMemory::from_sectors(cache[i], 1) };

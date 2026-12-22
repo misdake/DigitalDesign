@@ -16,6 +16,10 @@ pub fn quarter_pairs(table: Array<i16>, a: u16, b: u16) -> vec2 {
     vec2::new(pair(table, a, a + 4096), pair(table, b, b + 4096))
 }
 
+pub fn quarter_triple(table: Array<i16>, a: u16, b: u16, c: u16) -> vec3 {
+    vec3::new(pair(table, a, a + 4096), pair(table, b, b + 4096), pair(table, c, c + 4096))
+}
+
 pub fn steep_angle_limit(_table: Array<i16>) -> u16 {
     0
 }

@@ -81,19 +81,29 @@ pub fn part_position(source: Array<u16>, translation: u16) -> vec3 {
     relative_to_map(scaled)
 }
 
-pub fn world_words(mut output: Array<u16>, source: Array<u16>, basis: u16, translation: u16) {
+pub fn world_words(
+    mut output: Array<u16>,
+    source: Array<u16>,
+    basis: u16,
+    translation: u16,
+    visible: bool,
+) {
+    let point = part_position(source, translation);
+    // Collapse hidden props to their origin without moving the command ring.
     let mut axis = 0u16;
     while axis < 6 {
         let row = axis * 4;
         let first = basis + axis;
         let mut column = 0u16;
         while column < 6 {
-            let value = source[first + column * 3];
+            let value = if visible { source[first + column * 3] } else { 0 };
             output[row + column] = value << 4;
             output[row + column + 1] = ((value as i16) >> 12) as u16;
             column += 2;
         }
-        fix32::store_words(output, row + 6, position(source, translation + axis, axis));
         axis += 2;
     }
+    fix32::store_words(output, 6, point.x());
+    fix32::store_words(output, 14, point.y());
+    fix32::store_words(output, 22, point.z());
 }
