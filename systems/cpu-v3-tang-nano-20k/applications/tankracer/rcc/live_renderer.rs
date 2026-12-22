@@ -81,6 +81,7 @@ fn leave_render_heap(saved: u16) {
 enum VehicleDetail {
     Hidden,
     Distant,
+    Medium,
     Full,
 }
 
@@ -100,6 +101,11 @@ fn vehicle_detail(car: &driving::Car, view: &Mat3x4) -> VehicleDetail {
     // covers fewer than four pixels here. Keep the two silhouette parts.
     if z >= fix!(65) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI) {
         return VehicleDetail::Distant;
+    }
+    // Below six pixels per source unit, omit only the attachments.
+    // Keep the tracks, gun and ground shadow.
+    if z >= fix!(44) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI) {
+        return VehicleDetail::Medium;
     }
     VehicleDetail::Full
 }
@@ -359,7 +365,7 @@ impl Renderer {
                 let effects = car.effects.as_ptr();
                 self.models.publish_vehicle_part(body, parts[0u16] | styling, view);
                 self.models.publish_vehicle_part(car.effects, parts[1u16] | styling, view);
-                if detail == VehicleDetail::Full || shell {
+                if detail != VehicleDetail::Distant || shell {
                     let gun = unsafe { effects.add(24).as_u16_array() };
                     let right = unsafe { car.tracks.as_ptr().add(24).as_u16_array() };
                     let attachment0 = unsafe { effects.add(48).as_u16_array() };
@@ -367,8 +373,16 @@ impl Renderer {
                     self.models.publish_vehicle_part(gun, parts[2u16] | styling, view);
                     track_parts[owner * 2] = self.models.publish_vehicle_part(car.tracks, parts[3u16] | styling, view);
                     track_parts[owner * 2 + 1] = self.models.publish_vehicle_part(right, parts[4u16] | styling, view);
-                    self.models.publish_vehicle_part(attachment0, parts[5u16] | styling, view);
-                    self.models.publish_vehicle_part(attachment1, parts[6u16] | styling, view);
+                    if detail == VehicleDetail::Full || shell {
+                        if crate::LIVE_RACE_EFFECTS {
+                            // Packed pose config follows the effects rows, as in car_runtime.
+                            let config = unsafe { effects.add(848).as_u16_array() };
+                            let origin = unsafe { body.as_ptr().add(18).as_u16_array() };
+                            vehicle_pose::place_attachments(attachment0, body, origin, config);
+                        }
+                        self.models.publish_vehicle_part(attachment0, parts[5u16] | styling, view);
+                        self.models.publish_vehicle_part(attachment1, parts[6u16] | styling, view);
+                    }
                     if LIVE_PLAYER_AERIAL != 65535 && car.slot == 0 {
                         self.publish_player_aerial(car, LIVE_PLAYER_AERIAL | styling, sine, view);
                     }

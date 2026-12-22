@@ -127,8 +127,7 @@ fn power(state: &State, c: Array<u16>, dt: fix32) {
             dt,
         ),
     );
-    p(angular, 0, drive::damp(g(angular, 0), c, 38, dt));
-    p(angular, 2, drive::damp(g(angular, 2), c, 38, dt));
+    drive::damp_tilt(angular, c, dt);
     p(angular, 1, drive::damp(g(angular, 1), c, 35, dt));
     p(rates, 2, g(s, 0));
     let mut track = n(0);
@@ -218,7 +217,8 @@ pub fn step(
     state: &State, input: &Input, world: &mut ground::World,
     prepared: &prefix::Shared, shared: &mut car_effects::Shared, context: &mut impact::Context,
 ) -> fix32 {
-    let status = ground_step(state, input, world, prepared, context);
+    let hints = unsafe { Ptr::from_addr(0).as_array::<terrain::ContactHint>() };
+    let status = ground_step(state, input, world, prepared, context, hints);
     if status == n(1) { return n(-1); }
     if status != n(0) { return status; }
     integrate(state, input, shared, context)
@@ -228,6 +228,7 @@ pub fn step(
 pub fn ground_step(
     state: &State, input: &Input, world: &mut ground::World,
     prepared: &prefix::Shared, context: &mut impact::Context,
+    mut hints: Array<terrain::ContactHint>,
 ) -> fix32 {
     let core = state.core;
     let sample = state.sample;
@@ -276,21 +277,30 @@ pub fn ground_step(
         g(sample, 1),
         g(sample, 2),
     );
-    p(sample, 3, g(state.poses.body_position, 0));
+    let px = g(state.poses.body_position, 0);
+    let pz = g(state.poses.body_position, 2);
+    p(sample, 3, px);
     p(sample, 4, y);
-    p(sample, 5, g(state.poses.body_position, 2));
+    p(sample, 5, pz);
     p(state.pivot, 0, n(0));
     p(state.pivot, 1, n(0));
     p(state.pivot, 2, n(0));
     let mut hit = ground::zero_hit();
-    let found = world.query(g(sample, 3), g(sample, 5), &mut hit);
+    // The first wheel is not sampled in this mode. Its hint is safe to
+    // borrow: both callers recheck the current cell and strict interior.
+    let found = if world.contact_geometry_proven && hints.as_ptr().addr() != 0 {
+        let saved = read_dseg_page(3);
+        let cell = world.bind(px, pz);
+        let status = world.terrain.chassis_contact(cell, px, pz, &mut hints[0u16], &mut hit);
+        unsafe { write_dseg_page(3, saved); }
+        status
+    } else {
+        world.query(px, pz, &mut hit)
+    };
     if found > 1 {
         return n(-2);
     }
     let mut height = g(state.height, 0);
-    p(v, 0, n(0));
-    p(v, 1, n(0));
-    p(v, 2, n(0));
     if found == 1 {
         height = hit.height;
         p(v, 0, hit.nx);
@@ -305,7 +315,7 @@ pub fn ground_step(
             y: g(sample, 13),
             z: g(sample, 14),
         };
-        let found = world.fallback(g(sample, 3), g(sample, 4), g(sample, 5), 0, &mut normal);
+        let found = world.fallback(px, y, pz, 0, &mut normal);
         if found > 1 {
             return n(-2);
         }
@@ -479,7 +489,10 @@ pub fn integrate(state: &State, input: &Input, shared: &mut car_effects::Shared,
     // Refresh the render parts from the current body without suspension wobble,
     // recoil, turret yaw, articulation or the full pose update's other stores.
     i = 0;
-    while i < 6 {
+    // In live races only the full-detail renderer reads the two rigid
+    // attachments. Tracks and armament remain simulation inputs.
+    let parts = if crate::LIVE_RACE_EFFECTS { 4 } else { 6 };
+    while i < parts {
         let mut part = state.poses.tracks;
         if i == 1 {
             part = at(part, 24);

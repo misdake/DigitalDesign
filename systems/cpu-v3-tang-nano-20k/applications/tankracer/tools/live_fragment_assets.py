@@ -178,7 +178,9 @@ def append(assets, objects, compact_textures, models, draws, mesh, relocations):
         for (texture, rg, ba, phase), packet, remap in records:
             mask |= 1 << phase
             draws.append((len(relocations), 1, compact_textures[texture], rg, ba, phase, 0, 0))
-            metadata.extend((len(mesh) // 128, len(remap) // 2, *remap))
+            # Split position offsets from owners. Until the first retirement
+            # the uploader consumes the offsets verbatim, with no compaction.
+            metadata.extend((len(mesh) // 128, len(remap) // 2, *remap[::2], *remap[1::2]))
             append_packet(mesh, relocations, packet)
         models.extend(struct.pack('<5H', draw_start, len(records), mask, 5 * 256, distance * 32))
         count = len(metadata) - first

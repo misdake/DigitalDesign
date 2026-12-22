@@ -3188,6 +3188,36 @@ impl UnlitAssetRecorder {
     }
 
     #[inline]
+    fn stage_world(&mut self, position: Array<u16>) -> Array<u16> {
+        let slot = self.slot;
+        let world = unsafe { Ptr::from_addr(self.world).as_u16_array() };
+        if self.position.addr() != 0 {
+            GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_POSITION;
+        } else {
+            if GPU_NATIVE_TEMPLATE_READY[0u16] >= GPU_NATIVE_TEMPLATE_WORLD {
+                GPU_NATIVE_TEMPLATE_READY[0u16] = 1;
+            }
+            gpu_api_stage_unlit_world_data(slot, world, position);
+        }
+        world
+    }
+
+    /// Record CPU-built five-word rows with the same World template as linked assets.
+    ///
+    /// # Safety
+    /// Fill the view returned by position_words and pass it as position.
+    /// Keep the pass and owners valid as for draw. Supply 1..=8 contiguous
+    /// rows outside DSEG3 following the draw_unlit_batch layout.
+    pub unsafe fn draw_rows(
+        &mut self, materials: Array<UnlitMaterial>, rows: Array<u16>,
+        count: u16, position: Array<u16>,
+    ) {
+        gpu_api_checked(count != 0 && count <= 8, GpuCheck::Mesh);
+        let world = self.stage_world(position);
+        gpu_api_draw_unlit_rows(self.slot, world, &self.source, materials, rows, count);
+    }
+
+    #[inline]
     unsafe fn draw_linked(
         &mut self,
         materials: Array<UnlitMaterial>,
@@ -3199,15 +3229,7 @@ impl UnlitAssetRecorder {
             return;
         }
         let slot = self.slot;
-        let world = unsafe { Ptr::from_addr(self.world).as_u16_array() };
-        if self.position.addr() != 0 {
-            GPU_NATIVE_TEMPLATE_READY[0u16] = GPU_NATIVE_TEMPLATE_POSITION;
-        } else {
-            if GPU_NATIVE_TEMPLATE_READY[0u16] >= GPU_NATIVE_TEMPLATE_WORLD {
-                GPU_NATIVE_TEMPLATE_READY[0u16] = 1;
-            }
-            gpu_api_stage_unlit_world_data(slot, world, position);
-        }
+        let world = self.stage_world(position);
         let sector = batch.asset.first_sector;
         let first = sector + (batch.word >> 6);
         let offset = ((first & 255) << 6) | (batch.word & 63);

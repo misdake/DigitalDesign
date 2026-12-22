@@ -200,7 +200,9 @@ fn activate_inner(
         }
         attitude::put(header, 3, n(2000));
         i = 0;
-        while i < count * 16 {
+        // Live activation overwrites each head and the tail metadata.
+        // Unused motion words of paired tails are never sampled.
+        while !crate::LIVE_RACE_EFFECTS && i < count * 16 {
             faces[i] = 0;
             i += 1;
         }
@@ -260,8 +262,10 @@ fn activate_inner(
         gravity: object.config.gravity,
         gains: object.config.gains,
     };
+    // A preclassified mesh needs no index reads or window-local copies.
+    let needs_indices = object.index_page != 65535 && !mesh_break::has_plan(&object.motion, call.limit);
     let saved2 = read_dseg_page(2);
-    if object.index_page != 65535 {
+    if needs_indices {
         let mut i = 0u16;
         let mut local = velocity.as_array();
         if hit.has_velocity {
@@ -299,7 +303,7 @@ fn activate_inner(
         runtime.seed,
         call.limit,
     );
-    if object.index_page != 65535 {
+    if needs_indices {
         unsafe {
             write_dseg_page(2, saved2);
         }

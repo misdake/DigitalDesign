@@ -44,6 +44,7 @@ pub struct Config {
     // travel gain/shift, track length, two track offsets.
     pub pose: Array<u16>,
     pub sampling: Array<u16>,
+    pub shared_load: bool,
     pub auxiliary: Array<u16>,
     pub environment: Array<u16>,
     pub body: Array<u16>,
@@ -265,7 +266,9 @@ fn apply_contacts(
     fix32::store_words(pending.effect.as_array(), 12, car.turret_z);
     let s = car.suspension;
     let dt = fix32::load_words(f, 0);
-    let sample_frame = ground::SampleFrame {
+    let mut sample_frame = ground::SampleFrame {
+        contact_mask: 0,
+        missing: false,
         dt,
         number: f[52u16],
         player: fix32::load_words(f, 4),
@@ -282,20 +285,16 @@ fn apply_contacts(
         world,
         car.tracks,
         c.sampling,
-        &sample_frame,
+        &mut sample_frame,
         surface,
     );
     if status != 0 {
         return status;
     }
-    let mut contact_mask = 0u16;
     i = 0;
     while i < 4 {
         let point = &pending.points[i];
         vec2::store_words(s, i * 12, vec2::new(point.kind, point.gap));
-        if point.kind == fix32::zero() || point.kind == fix32::from_words(1, 0) {
-            contact_mask |= 1u16 << i;
-        }
         i += 1;
     }
     i = 0;
@@ -309,13 +308,8 @@ fn apply_contacts(
     fix32::store_words(s, 62, fix32::load_words(car.motion, 2));
     fix32::store_words(s, 64, fix32::load_words(car.motion, 8));
     // Both computations use the original spring travel before response.
-    // The authored profiles duplicate the four load coefficients.
-    if fix32::load_words(c.sampling, 22) == fix32::load_words(c.spring, 34)
-        && fix32::load_words(c.sampling, 24) == fix32::load_words(c.spring, 36)
-        && fix32::load_words(c.sampling, 26) == fix32::load_words(c.spring, 38)
-        && fix32::load_words(c.sampling, 28) == fix32::load_words(c.spring, 40)
-    {
-        suspension::prepare_contacts(s, c.spring, events, contact_mask, pending.load);
+    if c.shared_load {
+        suspension::prepare_contacts(s, c.spring, events, sample_frame.contact_mask, pending.load);
     } else {
         suspension::prepare(s, c.spring, events);
     }

@@ -396,6 +396,29 @@ fn release_lights(s: Array<u16>, pool: &mut quad_pool::Pool, lines: &effect_pool
     }
     release_light(s, 1, pool, lines)
 }
+// Share column products across the four corners. Shift only after
+// the full wrapping dot product, exactly as collision::transform does.
+fn light_corners(q: Array<u16>, input: &LightInput, x1: fix32, x2: fix32) {
+    let z = g(input.offset, 2);
+    let scale = fix32::from_words(16, 0);
+    let mut axis = 0u16;
+    while axis < 3 {
+        let bx = g(input.basis, axis);
+        let by = fmul_lo32(g(input.basis, axis + 3), n(-1500));
+        let bz = g(input.basis, axis + 6);
+        let left = fmul_lo32(bx, x1) + by;
+        let right = fmul_lo32(bx, x2) + by;
+        let near = fmul_lo32(bz, z);
+        let far = fmul_lo32(bz, z + n(1200));
+        let origin = g(input.position, axis);
+        p(q, axis, origin + (right + far) * scale);
+        p(q, axis + 3, origin + (left + far) * scale);
+        p(q, axis + 6, origin + (left + near) * scale);
+        p(q, axis + 9, origin + (right + near) * scale);
+        axis += 1;
+    }
+}
+
 // State: brake-mode byte, active2 bytes, handles2, all extended i32 (20 B).
 pub fn lights(
     s: Array<u16>,
@@ -437,8 +460,6 @@ pub fn lights(
         i += 1;
     }
     height = integer::sar(height, 2);
-    let local: Buf<u16, 6> = Buf::new([0; 6]);
-    let v = local.as_array();
     let quad: Buf<u16, 32> = Buf::new([0; 32]);
     let q = quad.as_array();
     let mut bytes = q;
@@ -449,6 +470,7 @@ pub fn lights(
     bytes[29u16] = 287;
     bytes[30u16] = 7967;
     bytes[31u16] = 7937;
+    let mut first_free = 0u16;
     let mut side = 0u16;
     while side < 2 {
         if g(input.materials, side) != n(1) || g(input.position, 1) - height > n(2999) {
@@ -466,31 +488,25 @@ pub fn lights(
             x1 = x - n(125);
             x2 = x + n(325);
         }
-        i = 0;
-        while i < 4 {
-            let mut px = x1;
-            if i == 0 || i == 3 {
-                px = x2;
-            }
-            let mut z = g(input.offset, 2);
-            if i >= 2 {
-                z = z + n(1200);
-            }
-            p(v, 0, px);
-            p(v, 1, n(-1500));
-            p(v, 2, z);
-            if input.has_basis {
-                collision::transform(v, input.basis, v, false);
-            }
-            let mut axis = 0u16;
-            while axis < 3 {
-                p(q, (3 - i) * 3 + axis, g(v, axis) + g(input.position, axis));
-                axis += 1;
-            }
-            i += 1;
+        if input.has_basis {
+            light_corners(q, input, x1, x2);
+        } else {
+            let pos = vec3::load_words(input.position, 0);
+            let y = n(-1500);
+            let z = g(input.offset, 2);
+            vec3::store_words(q, 0, pos + vec3::new(x2, y, z + n(1200)));
+            vec3::store_words(q, 6, pos + vec3::new(x1, y, z + n(1200)));
+            vec3::store_words(q, 12, pos + vec3::new(x1, y, z));
+            vec3::store_words(q, 18, pos + vec3::new(x2, y, z));
         }
         if g(s, 1 + side) == n(0) {
-            p(s, 3 + side, quad_pool::allocate(pool, lines, q));
+            // No release between the left and right claims. Recheck the
+            // returned slot in case its packed Y is itself the free marker.
+            let handle = quad_pool::allocate_from(pool, lines, q, first_free);
+            p(s, 3 + side, handle);
+            if handle.lo_bits() < 160 {
+                first_free = handle.lo_bits();
+            }
             p(s, 1 + side, n(1));
         } else {
             let handle = g(s, 3 + side);

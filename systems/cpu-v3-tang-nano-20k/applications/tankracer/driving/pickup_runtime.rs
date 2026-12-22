@@ -251,6 +251,18 @@ pub fn pickup_tick(
     // A landed, fully revealed pickup only spins inside its visibility box.
     // Keep the external basis in sync even when the spin is culled.
     let collider = at(world.colliders, (object * 60) as i16);
+    // Dormant pickups can only wake on the player entering their XZ box.
+    // Keep flashing and active debris on the full path. A positive timer
+    // is decremented once. On expiry the full path sees an already zero timer.
+    if crate::LIVE_RACE_EFFECTS && properties[8u16] & 5 == 0 && definition[10u16] == 0 {
+        let core = at(store.flights, (selected * 54) as i16);
+        let player = at(state.cars[state.slots[0u16]].motion, 18);
+        if powerup::waiting(core, at(collider, 2), player, frame.dt) {
+            vehicle_pose::copy_basis(at(collider, 26), at(collider, 8));
+            attitude::put(collider, 29, fix32::from_words(1, 0));
+            return fix32::zero();
+        }
+    }
     if properties[8u16] & 9 == 9
         && store.airborne.as_array()[selected] == 0
         && !powerup::spin_visible(at(collider, 2), frame.camera, definition[24u16])

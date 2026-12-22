@@ -45,11 +45,7 @@ fn checkpoint(
     if target < fix32::zero() {
         return target;
     }
-    let next_id = finish_drive::point(r, ids, target);
-    if next_id < n(0) {
-        return next_id;
-    }
-    let object = next_id.lo_bits();
+    let object = finish_drive::point_index(r, ids, target);
     if object >= world.count {
         return n(-4);
     }

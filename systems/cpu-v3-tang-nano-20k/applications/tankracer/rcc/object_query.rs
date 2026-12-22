@@ -215,12 +215,7 @@ fn relative(out: Array<u16>, point: Array<u16>, collider: &Collider, external: b
         collision::transform(out, collider.external.as_array(), out, true);
     }
 }
-fn world_hit(
-    hit: &mut SegmentHit,
-    basis: Array<u16>,
-    origin: Array<u16>,
-    delta: Array<u16>,
-) -> bool {
+fn entering(hit: &mut SegmentHit, basis: Array<u16>, delta: Array<u16>) -> bool {
     collision::transform(hit.normal.as_array(), basis, hit.normal.as_array(), false);
     let direction: Buf<u16, 6> = Buf::new([0; 6]);
     copy(direction.as_array(), delta);
@@ -235,11 +230,19 @@ fn world_hit(
             );
         i += 1;
     }
-    if projection >= n(0) {
+    projection < n(0)
+}
+fn world_hit(
+    hit: &mut SegmentHit,
+    basis: Array<u16>,
+    origin: Array<u16>,
+    delta: Array<u16>,
+) -> bool {
+    if !entering(hit, basis, delta) {
         return false;
     }
     collision::transform(hit.point.as_array(), basis, hit.point.as_array(), false);
-    i = 0;
+    let mut i = 0u16;
     while i < 3 {
         p(
             hit.point.as_array(),
@@ -419,7 +422,10 @@ pub fn contains(tank: &Tank, point: Array<u16>) -> bool {
         * q12;
     local_z > fix32::load_words(bounds, 4) && local_z < fix32::load_words(bounds, 10)
 }
-pub fn overlap(a: &Tank, b: &Tank) -> bool {
+// Low four bits identify own corners for impact emission. One bit suffices
+// for the other vehicle because its exact corner is not used by this response.
+pub fn overlap_mask(a: &Tank, b: &Tank) -> u16 {
+    let mut mask = 0u16;
     let mut i = 0u16;
     while i < 4 {
         let point = unsafe {
@@ -430,7 +436,8 @@ pub fn overlap(a: &Tank, b: &Tank) -> bool {
                 .as_u16_array()
         };
         if contains(a, point) {
-            return true;
+            mask = 16;
+            break;
         }
         i += 1;
     }
@@ -444,13 +451,24 @@ pub fn overlap(a: &Tank, b: &Tank) -> bool {
                 .as_u16_array()
         };
         if contains(b, point) {
-            return true;
+            mask |= 1u16 << i;
         }
         i += 1;
     }
-    false
+    mask
 }
-pub fn tank_candidate(own: &Tank, object: &Tank, q: &Query, out: &mut SegmentHit) -> u16 {
+
+pub struct TankContact {
+    pub corners: u16,
+    pub segment: SegmentHit,
+}
+pub fn tank_candidate(
+    own: &Tank,
+    object: &Tank,
+    q: &Query,
+    out: &mut TankContact,
+    geometry: bool,
+) -> u16 {
     if object.disabled != n(0) || object.ready == n(0) {
         return 0;
     }
@@ -463,7 +481,8 @@ pub fn tank_candidate(own: &Tank, object: &Tank, q: &Query, out: &mut SegmentHit
     {
         return 0;
     }
-    if overlap(own, object) {
+    out.corners = overlap_mask(own, object);
+    if out.corners != 0 {
         return 2;
     }
     let a: Buf<u16, 6> = Buf::new([0; 6]);
@@ -491,9 +510,15 @@ pub fn tank_candidate(own: &Tank, object: &Tank, q: &Query, out: &mut SegmentHit
         if object.collider.has_external != n(0) {
             basis = object.collider.external.as_array();
         }
+        if !geometry {
+            if entering(&mut hit, basis, delta.as_array()) {
+                return 1;
+            }
+            return 0;
+        }
         if world_hit(&mut hit, basis, origin, delta.as_array()) {
-            copy(out.point.as_array(), hit.point.as_array());
-            copy(out.normal.as_array(), hit.normal.as_array());
+            copy(out.segment.point.as_array(), hit.point.as_array());
+            copy(out.segment.normal.as_array(), hit.normal.as_array());
             return 1;
         }
     }
@@ -508,16 +533,19 @@ pub fn tanks(own: &Tank, objects: Array<Tank>, slots: Array<u16>, q: &Query, out
             if index >= q.object_count {
                 return 4;
             }
-            let mut hit = segment_zero();
-            let code = tank_candidate(own, &objects[index], q, &mut hit);
+            let mut hit = TankContact {
+                corners: 0,
+                segment: segment_zero(),
+            };
+            let code = tank_candidate(own, &objects[index], q, &mut hit, true);
             if code == 3 {
                 return 3;
             }
             if code != 0 {
                 set(out, index, objects[index].collider.entity, code);
                 if code == 1 {
-                    copy(out.point.as_array(), hit.point.as_array());
-                    copy(out.normal.as_array(), hit.normal.as_array());
+                    copy(out.point.as_array(), hit.segment.point.as_array());
+                    copy(out.normal.as_array(), hit.segment.normal.as_array());
                 }
                 return code;
             }

@@ -44,25 +44,34 @@ fn average(v: fix32, c: Array<u16>, a: u16, b: u16, channel: u16) -> fix32 {
     // Preserve the wrapped addition even when the same gain supplies both sides.
     (first + second) * fix32::from_words(32768, 0)
 }
+// X and Z angular rates share one coefficient pair and one time step.
+pub fn damp_tilt(rates: Array<u16>, c: Array<u16>, dt: fix32) {
+    let amount = fmul_lo32(g(c, 38), dt);
+    let shift = g(c, 40).lo_bits();
+    p(rates, 0, damp_step(g(rates, 0), amount, shift, dt));
+    p(rates, 2, damp_step(g(rates, 2), amount, shift, dt));
+}
+fn damp_step(v: fix32, amount: fix32, shift: u16, dt: fix32) -> fix32 {
+    let remaining = integer::approach_zero(v, amount);
+    if remaining == fix32::zero() {
+        return remaining;
+    }
+    integer::decay(remaining, shift, dt)
+}
 pub fn damp(v: fix32, c: Array<u16>, i: u16, dt: fix32) -> fix32 {
-    integer::decay(
-        integer::rate_step(v, g(c, i), dt),
-        g(c, i + 2).lo_bits(),
-        dt,
-    )
+    damp_step(v, fmul_lo32(g(c, i), dt), g(c, i + 2).lo_bits(), dt)
 }
 #[inline]
 pub fn damp_force(v: fix32, force: i16, c: Array<u16>, i: u16, dt: fix32) -> fix32 {
-    integer::decay(
-        integer::rate_step(v, n(force), dt),
-        g(c, i + 2).lo_bits(),
-        dt,
-    )
+    damp_step(v, fmul_lo32(n(force), dt), g(c, i + 2).lo_bits(), dt)
 }
 fn approach(v: fix32, target: fix32, c: Array<u16>, i: u16, dt: fix32) -> fix32 {
     let scaled = n(((g(c, i + 1).lo_bits() * dt.lo_bits()) & 255) as i16);
     let force = n(integer::mul(g(c, i), dt).lo_bits() as i16);
     let remaining = integer::rate_step(v - target, force, n(1));
+    if remaining == n(0) {
+        return target;
+    }
     let mut result =
         remaining - integer::trunc_shift(integer::mul(remaining, scaled), g(c, i + 2).lo_bits());
     if (remaining < n(0) && result > n(0)) || (remaining > n(0) && result < n(0)) {
@@ -163,8 +172,7 @@ fn damping_step(s: Array<u16>, c: Array<u16>, f: Array<u16>) -> u16 {
         2,
         damp_force(fix32::load_words(s, 4), force.lo_bits() as i16, c, 20, dt),
     );
-    p(s, 3, damp(fix32::load_words(s, 6), c, 38, dt));
-    p(s, 5, damp(fix32::load_words(s, 10), c, 38, dt));
+    damp_tilt(unsafe { s.as_ptr().add(6).as_u16_array() }, c, dt);
     let mut descriptor = 35u16;
     let force = if alternate {
         descriptor = 20;

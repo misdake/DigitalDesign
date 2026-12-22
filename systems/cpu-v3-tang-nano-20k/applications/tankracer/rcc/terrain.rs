@@ -357,28 +357,17 @@ impl Terrain {
         let sz = z * scale;
         let mut selected = empty_selection();
         self.select(cell, sx, sz, &mut selected);
-        if selected.status == 0 {
-            out.height = miss_height();
-        }
-        if selected.status != 1 {
-            return selected.status;
-        }
-        let result = plane(&selected, self.data, false);
-        if result.status != 1 {
-            return result.status;
+        let status = self.contact_plane(&selected, out);
+        if status != 1 {
+            return status;
         }
         let data = self.data;
         let node = selected.node;
         let mesh = selected.mesh;
         let face = selected.face;
-        out.height = result.height;
         out.node = i32_at(data, node + 13);
         out.face = i32_at(data, mesh + 14) + fix32::from_words(selected.index * 24, 0);
-        out.nx = signed(data[face]);
-        out.ny = signed(data[face + 1]);
-        out.nz = signed(data[face + 2]);
         out.surface = fix32::from_words(data[node + 7], 0);
-        out.special = fix32::from_words((data[face + 5] >> 8) & 1, 0);
         let mut flags = (data[face + 5] & 0x2000) | data[mesh + 6];
         if data[node + 12] != 0 {
             flags |= 0x20;
@@ -460,6 +449,34 @@ impl Terrain {
             }
         }
     }
+    // A distant car consumes only the contact height, normal and special bit.
+    // Reuse the certified face search, including its ordered fallback.
+    pub fn chassis_contact(&self, cell: u16, x: fix32, z: fix32, hint: &mut ContactHint, out: &mut Hit) -> u16 {
+        let scale = fix32::from_words(8192, 0);
+        let mut selected = empty_selection();
+        self.select_contact(cell, x * scale, z * scale, hint, &mut selected);
+        self.contact_plane(&selected, out)
+    }
+
+    fn contact_plane(&self, selected: &Selection, out: &mut Hit) -> u16 {
+        if selected.status == 0 {
+            out.height = miss_height();
+        }
+        if selected.status != 1 {
+            return selected.status;
+        }
+        let result = plane(selected, self.data, false);
+        if result.status == 1 {
+            let face = selected.face;
+            out.height = result.height;
+            out.nx = signed(self.data[face]);
+            out.ny = signed(self.data[face + 1]);
+            out.nz = signed(self.data[face + 2]);
+            out.special = fix32::from_words((self.data[face + 5] >> 8) & 1, 0);
+        }
+        result.status
+    }
+
     pub fn prime_contact(&self, cell: u16, x: fix32, z: fix32, hint: &mut ContactHint) {
         let scale = fix32::from_words(8192, 0);
         let mut selected = empty_selection();

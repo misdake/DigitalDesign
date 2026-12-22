@@ -275,12 +275,27 @@ mode. Mesh views address strided vertices, triangle indices/flags, three center
 columns and the radius. The loader reserves these spans and keeps word offsets
 within the CPU's signed pointer range.
 
-Activation transforms the captured incoming velocity, applies the configured
-push, then initializes every face in source order. Scatter deliberately draws
+During live level loading, the immutable index list determines which adjacent
+triangles move together. The loader stores the extra vertex in word 14 and
+uses bits 2 and 3 of word 15 for a pending plan and its activation flag.
+Activation consumes those bits once, leaving mode 0 for a head, 1 for a tail
+and 2 for a single. Restored motions, missing plans and limited work budgets
+retain the runtime classifier. No extra geometry or motion bank is needed.
+
+Activation transforms the captured incoming velocity and applies the configured
+push. A paired tail shares its head's motion but still advances the random
+stream by 19 draws. Scatter deliberately draws
 twice: the first wrapped product selects the sign branch and the second product
 is shifted. Angular scatter takes two RNG draws for each sample. Pair detection
 preserves the carried extra-vertex tail and its missing-tail error. Geometry
 flags, random consumption and completed faces remain committed on work failure.
+
+The live renderer tests the pose before uploading private vertices. A culled
+object still advances its motion and lifetime. Each visible meshlet reads a
+sector, vertex count, then two equal-length columns of position word offsets
+and owner faces. Before any face retires the first column is ready for upload.
+After retirement the second column identifies corners to collapse onto a
+live point. Regenerate the fragment layout with its matching reader.
 
 Updates apply gravity once per update, then the source friction/bounce policy
 across all six velocity/angular words. Each visible face moves its existing

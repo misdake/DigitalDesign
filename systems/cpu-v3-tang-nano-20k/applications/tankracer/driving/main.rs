@@ -572,6 +572,44 @@ fn load_motion_layout(bank: &mut scene_fragments::MotionBank) {
     }
 }
 
+#[link_cseg = "frame"]
+fn plan_level_fragments(state: &scene_parent::State, pickups: &pickup_runtime::Pickups, parents: Array<u16>) {
+    plan_fragments(&state.models, pickups.motion_page, at(parents, 8), 13);
+    if pickups.enabled {
+        plan_fragments(&state.models, pickups.motion_page, pickups.bindings, 30);
+    }
+}
+
+#[link_cseg = "frame"]
+fn plan_fragments(models: &mesh_catalog::Sources, page: u16, rows: Array<u16>, count: u16) {
+    let saved2 = read_dseg_page(2);
+    let saved3 = read_dseg_page(3);
+    let mut i = 0u16;
+    while i < count {
+        let row = at(rows, (i * 26) as i16);
+        let id = row[2u16];
+        let capacity = row[4u16];
+        if id < models.count && capacity != 0 {
+            let source = at(models.records, (id * 6) as i16);
+            let faces = source[1u16];
+            if faces != 0 && faces == capacity {
+                let motion = scene_fragments::motion(row[5u16], faces);
+                let indices = at(models.indices, source[4u16] as i16);
+                unsafe {
+                    write_dseg_page(2, models.index_page);
+                    write_dseg_page(3, page);
+                }
+                mesh_break::plan(&motion, indices);
+                unsafe {
+                    write_dseg_page(2, saved2);
+                    write_dseg_page(3, saved3);
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
 fn check_world_guards() {
     let page = DRIVING_WORLD.first_sector() >> 8;
     if read_dseg_page(2) != page {

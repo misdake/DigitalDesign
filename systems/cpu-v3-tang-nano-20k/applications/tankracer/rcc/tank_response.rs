@@ -159,8 +159,9 @@ fn exchange(pair: &Pair, normal: Array<u16>) {
         i += 1;
     }
 }
-pub fn resolve_overlap(
+fn resolve_overlap(
     pair: &Pair,
+    corners: u16,
     speed: fix32,
     env: &Environment,
     impacts: &mut impact::State,
@@ -169,34 +170,12 @@ pub fn resolve_overlap(
     if pair.a == pair.b {
         return 4;
     }
-    let mut overlap = false;
+    if corners == 0 {
+        return 0;
+    }
     let mut i = 0u16;
     while i < 4 {
-        let point = unsafe {
-            pair.geometry[pair.b]
-                .contacts
-                .as_array()
-                .as_ptr()
-                .add((i * 6) as i16)
-                .as_u16_array()
-        };
-        if object_query::contains(&pair.geometry[pair.a], point) {
-            overlap = true;
-            break;
-        }
-        i += 1;
-    }
-    i = 0;
-    while i < 4 {
-        let point = unsafe {
-            pair.geometry[pair.a]
-                .contacts
-                .as_array()
-                .as_ptr()
-                .add((i * 6) as i16)
-                .as_u16_array()
-        };
-        if object_query::contains(&pair.geometry[pair.b], point) {
+        if corners & (1u16 << i) != 0 {
             let mut vehicles = pair.vehicles;
             let a = &mut vehicles[pair.a];
             if a.damage.player && env.mode != n(4) && env.mode != n(5) {
@@ -210,12 +189,8 @@ pub fn resolve_overlap(
                     return status;
                 }
             }
-            overlap = true;
         }
         i += 1;
-    }
-    if !overlap {
-        return 0;
     }
     let normals: Buf<u16, 12> = Buf::new([0; 12]);
     let a = normals.as_array();
@@ -346,7 +321,8 @@ pub fn step(
         a: own,
         b: other,
     };
-    let status = resolve_overlap(&pair, collision::distance(delta), env, impacts, c);
+    let corners = object_query::overlap_mask(&pair.geometry[own], &pair.geometry[other]);
+    let status = resolve_overlap(&pair, corners, collision::distance(delta), env, impacts, c);
     if status >= 2 {
         return status;
     }
@@ -450,12 +426,20 @@ pub fn cars(
                 if world.present[other] == 0 {
                     return n(-1);
                 }
-                let mut hit = object_query::SegmentHit {
-                    point: Buf::new([0; 6]),
-                    normal: Buf::new([0; 6]),
+                let mut hit = object_query::TankContact {
+                    corners: 0,
+                    segment: object_query::SegmentHit {
+                        point: Buf::new([0; 6]),
+                        normal: Buf::new([0; 6]),
+                    },
                 };
-                let code =
-                    object_query::tank_candidate(tank, &world.geometry[other], &query, &mut hit);
+                let code = object_query::tank_candidate(
+                    tank,
+                    &world.geometry[other],
+                    &query,
+                    &mut hit,
+                    false,
+                );
                 if code == 3 {
                     return n(-2);
                 }
@@ -478,8 +462,14 @@ pub fn cars(
                         a: own,
                         b: other,
                     };
-                    let status =
-                        resolve_overlap(&pair, collision::distance(delta), &car_env, impacts, c);
+                    let status = resolve_overlap(
+                        &pair,
+                        hit.corners,
+                        collision::distance(delta),
+                        &car_env,
+                        impacts,
+                        c,
+                    );
                     if status == 2 {
                         return n(-2);
                     }

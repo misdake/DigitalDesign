@@ -17,6 +17,7 @@ pub fn config_view(storage: Array<u16>, sine: Array<i16>, angle: Array<i16>) -> 
         attitude: at(storage, 572),
         pose: at(storage, 577),
         sampling: at(storage, 595),
+        shared_load: DRIVING_SHARED_LOAD,
         environment: at(storage, 625),
         auxiliary: at(storage, 661),
         body: at(storage, 673),

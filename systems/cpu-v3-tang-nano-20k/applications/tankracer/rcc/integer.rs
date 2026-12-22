@@ -18,7 +18,11 @@ pub fn mul(a: fix32, b: fix32) -> fix32 {
 }
 
 pub fn rate_step(value: fix32, force: fix32, dt: fix32) -> fix32 {
-    let amount = fmul_lo32(force, dt);
+    approach_zero(value, fmul_lo32(force, dt))
+}
+
+#[inline]
+pub fn approach_zero(value: fix32, amount: fix32) -> fix32 {
     if value > amount {
         return value - amount;
     }

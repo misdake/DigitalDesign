@@ -192,44 +192,28 @@ pub fn sample(surface: &mut Surface, world: Array<u16>) -> Sample {
         offset: n(0),
         activated: n(0),
     };
-    let mut i = 0u16;
-    while i < 3 {
-        p(out.local.as_array(), i, g(world, i) - g(surface.origin, i));
-        i += 1;
-    }
+    vec3::store_words(
+        out.local.as_array(),
+        0,
+        vec3::load_words(world, 0) - vec3::load_words(surface.origin, 0),
+    );
     collision::transform(
         out.local.as_array(),
         surface.basis,
         out.local.as_array(),
         true,
     );
-    i = 0;
-    while i < 3 {
-        p(
-            out.clamped.as_array(),
-            i,
-            integer::trunc_shift(g(out.local.as_array(), i), 3),
-        );
-        i += 1;
-    }
-    i = 0;
-    while i < 2 {
-        let axis = i * 2;
-        let mut value = g(out.clamped.as_array(), axis);
-        if value < g(surface.bounds, i * 2) {
-            value = g(surface.bounds, i * 2);
-        }
-        if value > g(surface.bounds, i * 2 + 1) {
-            value = g(surface.bounds, i * 2 + 1);
-        }
-        p(out.clamped.as_array(), axis, value);
-        i += 1;
-    }
-    let clamped = out.clamped.as_array();
-    let x = fix32::load_words(clamped, 0);
-    let z = fix32::load_words(clamped, 4);
+    // Scale XYZ together, retaining the signed truncation of each axis.
+    let local = vec3::load_words(out.local.as_array(), 0);
+    let zero = fix32::zero();
+    let positive = local.max(vec3::new(zero, zero, zero));
+    let scale = fix32::from_words(8192, 0);
+    let v = positive * scale - (positive - local) * scale;
+    let x = v.x().max(g(surface.bounds, 0)).min(g(surface.bounds, 1));
+    let z = v.z().max(g(surface.bounds, 2)).min(g(surface.bounds, 3));
+    vec3::store_words(out.clamped.as_array(), 0, vec3::new(x, v.y(), z));
     out.height = integer::from_i16(sample_height(surface, x, z));
-    i = 0;
+    let mut i = 0u16;
     let mut records = surface.records;
     while surface.attached && i < surface.record_count {
         let state = records[i].state;

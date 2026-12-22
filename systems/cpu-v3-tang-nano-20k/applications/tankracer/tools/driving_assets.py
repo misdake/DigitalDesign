@@ -753,6 +753,11 @@ pub fn scene_changed(object: u16) {}
         for suffix in ('START', 'TUNING'):
             declarations.append(f'pub const DRIVING_OPPONENT_{suffix}:AssetBytes=AssetBytes'
                                 '{first_sector:0,sector_count:0,byte_len_lo:0,byte_len_hi:0};\n')
+    # Both paths consume the same four raw load coefficients. Validate every
+    # installable profile, not just the starting model. Grip updates are disjoint.
+    def shared_load(row):
+        return row[34*2:42*2] == row[(595+22)*2:(595+30)*2]
+    shared = shared_load((out / 'config.bin').read_bytes())
     profile_lines = []
     if race:
         profiles = (out / 'recorded-profiles.bin').read_bytes()
@@ -761,6 +766,7 @@ pub fn scene_changed(object: u16) {}
             raise ValueError('unexpected recorded physics profile table size')
         # The live view writes steering and two grip fields in drive[2,18,19].
         # Reset their lines even when their captured values match all models.
+        shared = shared and all(shared_load(profiles[i:i+stride]) for i in range(0, len(profiles), stride))
         mutable_lines = {56, 88, 90}
         for word in range(0, 704, 16):
             start = word * 2
@@ -769,6 +775,7 @@ pub fn scene_changed(object: u16) {}
                     or any(profiles[row + start:row + start + 32] != line
                            for row in range(stride, len(profiles), stride))):
                 profile_lines.append(word)
+    declarations.append(f'pub const DRIVING_SHARED_LOAD:bool={str(shared).lower()};\n')
     declarations.append(f'pub const DRIVING_REPLAY_PROFILE_LINE_COUNT:u16={len(profile_lines)};\n')
     offsets = profile_lines or [0]
     declarations.append(f'pub static DRIVING_REPLAY_PROFILE_LINES:Buf<u16,{len(offsets)}>='

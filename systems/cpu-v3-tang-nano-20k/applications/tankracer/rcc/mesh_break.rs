@@ -77,6 +77,7 @@ fn angular_sample(sign: fix32, magnitude: fix32) -> fix32 {
     -value
 }
 
+#[inline]
 fn scatter(seed: Array<u16>, factor: fix32, shift: u16, angular: bool) -> fix32 {
     // A component owns two consecutive samples. Only their final LCG state
     // escapes; spin draws one extra magnitude word for each sign.
@@ -98,6 +99,10 @@ fn scatter(seed: Array<u16>, factor: fix32, shift: u16, angular: bool) -> fix32 
         second = fmul_lo32(linear_sample(b), factor);
     }
     // The first product selects the sign branch; the second supplies its bits.
+    if shift == 10 {
+        let scale = fix32::from_words(64, 0);
+        return if first < fix32::zero() { -((-second) * scale) } else { second * scale };
+    }
     if first < n(0) {
         return -integer::sar(-second, shift);
     }
@@ -112,6 +117,16 @@ fn scaled(value: fix32, gains: Array<u16>, pair: u16) -> fix32 {
 fn contains(indices: Array<u16>, index: u16) -> bool {
     indices[0u16] == index || indices[1u16] == index || indices[2u16] == index
 }
+// A pending topology lives in the two otherwise unused words of each
+// reserved face. Consume it once, before the first live simulation step.
+const PLANNED: u16 = 4;
+const SET_FLAG: u16 = 8;
+pub fn has_plan(state: &State, limit: fix32) -> bool {
+    crate::LIVE_RACE_EFFECTS && state.count != 0
+        && limit >= fix32::from_words(state.count * 2, 0)
+        && state.faces[15u16] & PLANNED != 0
+}
+
 pub fn activate(
     state: &State,
     mesh: &Mesh,
@@ -159,6 +174,18 @@ pub fn activate(
     let velocity_shift = config.gains[7u16];
     let spin_shift = config.gains[9u16];
     attitude::put(state.header, 1, hit.height);
+    // Live effects only integrate the head of a paired face. Classify first
+    // when the budget permits both passes. Diagnostics retain all face data
+    // and the original partial-write order on a budget failure.
+    let compact = crate::LIVE_RACE_EFFECTS && limit >= fix32::from_words(state.count * 2, 0);
+    let planned = has_plan(state, limit);
+    if compact && !planned {
+        let status = pair_faces(state, mesh, hit, limit);
+        if status != n(0) {
+            return status;
+        }
+    }
+    let mut flags = mesh.flags;
     let mut used = n(0);
     i = 0;
     while i < state.count {
@@ -167,6 +194,19 @@ pub fn activate(
         }
         used = used + n(1);
         let mut face = at(state.faces, i * 16);
+        if planned {
+            let mode = face[15u16];
+            face[15u16] = mode & 3;
+            if mode & SET_FLAG != 0 {
+                flags[i] |= 1;
+            }
+        }
+        if compact && face[15u16] == 1 {
+            // 3 linear draws of 2 steps, 3 angular draws of 4, and lifetime.
+            fix32::store_words(seed, 0, random::advance_face(fix32::load_words(seed, 0)));
+            i += 1;
+            continue;
+        }
         let mut j = 0u16;
         while j < 3 {
             let value =
@@ -180,8 +220,10 @@ pub fn activate(
             j += 1;
         }
         let value = draw(seed);
-        face[15u16] = 2;
-        face[14u16] = 65535;
+        if !compact {
+            face[15u16] = 2;
+            face[14u16] = 65535;
+        }
         attitude::put(
             face,
             6,
@@ -189,19 +231,70 @@ pub fn activate(
         );
         i += 1;
     }
-    let mut tail = hit.paired_tail;
-    let mut tail_valid = hit.has_paired_tail;
-    let mut flags = mesh.flags;
-    i = 0;
-    while i + 1 < state.count {
+    if !compact {
+        let status = pair_faces(state, mesh, hit, limit);
+        if status != n(0) {
+            return status;
+        }
+    }
+    let mut radius = mesh.radius;
+    radius[0u16] = 5120;
+    attitude::put(state.header, 0, n(0));
+    n(0)
+}
+fn pair_faces(state: &State, mesh: &Mesh, hit: &Hit, limit: fix32) -> fix32 {
+    let tail = if hit.has_paired_tail { fix32::from_words(hit.paired_tail, 0) } else { n(-1) };
+    classify(state, mesh.indices, mesh.flags, tail, limit, false)
+}
+
+// At level load the immutable index list and reserved face slots are enough.
+// Bit 2 marks a pending plan, bit 3 requests the original activation flag.
+// Restored motions and diagnostic callers still use the normal classifier.
+pub fn plan(state: &State, indices: Array<u16>) {
+    let limit = fix32::from_words(state.count * 2, 0);
+    if classify(state, indices, state.faces, n(-1), limit, true) != n(0) {
+        let mut faces = state.faces;
+        faces[15u16] = 0;
+    }
+}
+fn classify(
+    state: &State,
+    indices: Array<u16>,
+    mut flags: Array<u16>,
+    mut tail: fix32,
+    limit: fix32,
+    plan: bool,
+) -> fix32 {
+    let mut touched = false;
+    let paired = if plan { PLANNED | SET_FLAG } else { 0 };
+    let mut used = fix32::from_words(state.count, 0);
+    let mut i = 0u16;
+    while i < state.count {
+        if crate::LIVE_RACE_EFFECTS {
+            let mut face = at(state.faces, i * 16);
+            // A trailing single is flagged only if the previous attempt
+            // already inspected it as the second face.
+            face[15u16] = if plan && i + 1 == state.count && !touched {
+                PLANNED | 2
+            } else {
+                paired | 2
+            };
+            face[14u16] = 65535;
+        }
+        if i + 1 == state.count {
+            break;
+        }
         if exhausted(used, limit) {
             return n(-3);
         }
         used = used + n(1);
-        flags[i] |= 1;
-        flags[i + 1] |= 1;
-        let first = at(mesh.indices, i * 3);
-        let second = at(mesh.indices, (i + 1) * 3);
+        touched = true;
+        if !plan {
+            flags[i] |= 1;
+            flags[i + 1] |= 1;
+        }
+        let first = at(indices, i * 3);
+        let second = at(indices, (i + 1) * 3);
         if contains(second, first[0u16])
             || contains(second, first[1u16])
             || contains(second, first[2u16])
@@ -209,28 +302,26 @@ pub fn activate(
             let mut j = 0u16;
             while j < 3 {
                 if !contains(first, second[j]) {
-                    tail = second[j];
-                    tail_valid = true;
+                    tail = fix32::from_words(second[j], 0);
                 }
                 j += 1;
             }
             let mut face = at(state.faces, i * 16);
-            face[15u16] = 0;
+            face[15u16] = paired;
             i += 1;
             face = at(state.faces, i * 16);
-            face[15u16] = 1;
-            if !tail_valid {
+            face[15u16] = paired | 1;
+            touched = false;
+            if tail < fix32::zero() {
                 return n(-4);
             }
-            face[14u16] = tail;
+            face[14u16] = tail.lo_bits();
         }
         i += 1;
     }
-    let mut radius = mesh.radius;
-    radius[0u16] = 5120;
-    attitude::put(state.header, 0, n(0));
     n(0)
 }
+
 fn advance_vertices(
     mesh: &Mesh,
     tri: Array<u16>,
@@ -260,6 +351,9 @@ fn advance_vertices(
         fix32::from_words(0, rotation[4u16]),
         fix32::from_words(0, rotation[5u16]),
     );
+    // Split each pair into positive and negative magnitudes in the FPU.
+    // Shifting both before subtraction preserves truncation toward zero.
+    let zero = vec2::new(fix32::zero(), fix32::zero());
     let shift = fix32::from_words(16, 0);
     let count = if tail.addr() != 0 { 4 } else { 3 };
     let mut j = 0u16;
@@ -288,24 +382,21 @@ fn advance_vertices(
         // point and basis in registers. Each pair truncates before the next.
         let x = fdot(yaw, vec2::new(vx, -vz));
         let z = fdot(yaw, vec2::new(vz, vx));
-        let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
-        let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
-        let xz = (vec2::new(x, z).abs() * shift)
-            * vec2::new(fix32::from_words(0, sign_x), fix32::from_words(0, sign_z));
+        let pair = vec2::new(x, z);
+        let pos = pair.max(zero);
+        let xz = pos * shift - (pos - pair) * shift;
 
         let z = fdot(pitch, vec2::new(xz.y(), -vy));
         let y = fdot(pitch, vec2::new(vy, xz.y()));
-        let sign_z = (((z.hi_bits() as i16) >> 15) as u16) | 1;
-        let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
-        let zy = (vec2::new(z, y).abs() * shift)
-            * vec2::new(fix32::from_words(0, sign_z), fix32::from_words(0, sign_y));
+        let pair = vec2::new(z, y);
+        let pos = pair.max(zero);
+        let zy = pos * shift - (pos - pair) * shift;
 
         let x = fdot(roll, vec2::new(xz.x(), -zy.y()));
         let y = fdot(roll, vec2::new(zy.y(), xz.x()));
-        let sign_x = (((x.hi_bits() as i16) >> 15) as u16) | 1;
-        let sign_y = (((y.hi_bits() as i16) >> 15) as u16) | 1;
-        let xy = (vec2::new(x, y).abs() * shift)
-            * vec2::new(fix32::from_words(0, sign_x), fix32::from_words(0, sign_y));
+        let pair = vec2::new(x, y);
+        let pos = pair.max(zero);
+        let xy = pos * shift - (pos - pair) * shift;
         points[base] = (px + xy.x()).lo_bits() as i16;
         points[base + 1] = (py + xy.y()).lo_bits() as i16;
         points[base + 2] = (pz + zy.x()).lo_bits() as i16;
@@ -358,35 +449,40 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     return fix32::from_words(65535, 65535);
                 }
                 let tri = at(mesh.indices, i * 3);
-                let mut minimum = 32767i16;
                 let mut j = 0u16;
-                while j < 3 {
-                    let v = tri[j];
-                    if v >= mesh.vertex_count {
-                        return fix32::from_words(65535, 65535);
-                    }
-                    let height = mesh.vertices[v * 3 + 1];
-                    if height < minimum {
-                        minimum = height;
-                    }
-                    j += 1;
-                }
-                if fix32::load_words(frame.position, 2) + fmul_lo32(fix32::from_words(minimum as u16, (minimum >> 15) as u16), fix32::from_words(8, 0))
-                    <= fix32::load_words(state.header, 2)
-                    && fix32::load_words(face, 2) < fix32::zero()
-                {
-                    j = 0;
-                    while j < 6 {
-                        let mut pair = 1u16;
-                        if j & 1 != 0 {
-                            pair = 0;
+                // Ascending fragments cannot bounce. The live topology was
+                // validated by the loader; diagnostics still check each index.
+                let descending = fix32::load_words(face, 2) < fix32::zero();
+                if !crate::LIVE_RACE_EFFECTS || descending {
+                    let mut minimum = 32767i16;
+                    while j < 3 {
+                        let v = tri[j];
+                        if v >= mesh.vertex_count {
+                            return fix32::from_words(65535, 65535);
                         }
-                        let mut value = scaled(fix32::load_words(face, (j) * 2), config.gains, pair);
-                        if j & 1 != 0 {
-                            value = -value;
+                        let height = mesh.vertices[v * 3 + 1];
+                        if height < minimum {
+                            minimum = height;
                         }
-                        fix32::store_words(face, (j) * 2, value);
                         j += 1;
+                    }
+                    let local = fix32::from_words(minimum as u16, (minimum >> 15) as u16);
+                    let height = fix32::load_words(frame.position, 2) + fmul_lo32(local, fix32::from_words(8, 0));
+                    if descending && height <= fix32::load_words(state.header, 2)
+                    {
+                        j = 0;
+                        while j < 6 {
+                            let mut pair = 1u16;
+                            if j & 1 != 0 {
+                                pair = 0;
+                            }
+                            let mut value = scaled(fix32::load_words(face, (j) * 2), config.gains, pair);
+                            if j & 1 != 0 {
+                                value = -value;
+                            }
+                            fix32::store_words(face, (j) * 2, value);
+                            j += 1;
+                        }
                     }
                 }
                 j = 0;

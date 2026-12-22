@@ -18,7 +18,7 @@ fn at(a:Array<u16>,n:u16)->Array<u16>{unsafe{a.as_ptr().add(n as i16).as_u16_arr
 fn copy(mut a:Array<u16>,b:Array<u16>,n:u16){let mut i=0u16;while i<n{a[i]=b[i];i+=1;}}
 fn main(){
  let data=ptr(0x2000);let c=ptr(0x1000);
- let config=driving::Config{spring:c,drive:at(c,52),attitude:at(c,572),pose:at(c,577),sampling:at(c,595),environment:at(c,625),auxiliary:at(c,661),body:at(c,673),sine:unsafe{Ptr::from_addr(0).as_i16_array()},angle:unsafe{Ptr::from_addr(0).as_i16_array()}};
+ let config=driving::Config{shared_load:false,spring:c,drive:at(c,52),attitude:at(c,572),pose:at(c,577),sampling:at(c,595),environment:at(c,625),auxiliary:at(c,661),body:at(c,673),sine:unsafe{Ptr::from_addr(0).as_i16_array()},angle:unsafe{Ptr::from_addr(0).as_i16_array()}};
  let mut car=driving::bind_core(data,unsafe{Ptr::from_addr(0).as_i16_array()},ptr(0),0);
  car.entity=integer::from_i16(1);car.player=true;car.ready=true;
  let raw=unsafe{view_of(&mut car.ground).as_ptr().as_u16_array()};copy(raw,at(data,266),206);

@@ -190,7 +190,9 @@ pub fn inactive(
         throttle: g(frame, 19),
         brake: g(frame, 20),
     };
-    let mut status = vehicle_inactive::ground_step(&live, &input, &mut ground[0u16], &state.prepared[0u16], context);
+    let mut status = vehicle_inactive::ground_step(
+        &live, &input, &mut ground[0u16], &state.prepared[0u16], context, car.ground.hints,
+    );
     if status == fix32::from_words(1, 0) {
         status = finish_driver::realign_inactive(&live, car.owner, race, scenery, context);
     }

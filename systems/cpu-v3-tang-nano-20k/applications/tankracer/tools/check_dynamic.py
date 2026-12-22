@@ -23,7 +23,7 @@ import ui_font
 from gpu_texture_layout import level_offset
 from bake_sprite_pages import UNKNOWN_PAGE, adjacent_quantization, read_page_directory
 from live_assets import blast_models, build as build_live
-from live_fragment_assets import encode_faces
+from live_fragment_assets import append as append_fragments, encode_faces
 from live_sprite_assets import append_pickup_presets, bake_light_tiles, pack_light_tiles
 import pickup_light_assets
 import race_preset
@@ -590,6 +590,15 @@ class NativeAssets(unittest.TestCase):
         self.assertEqual(key, (7, 65535, 65535, 1))
         self.assertEqual(tuple(native[:2]), (6, 4))
         self.assertEqual(remap, [0, 0, 3, 0, 6, 0, 9, 1, 12, 1, 15, 1])
+        # A live upload consumes one contiguous position column. The second
+        # column maps each corner to the face that controls its retirement.
+        assets = Capture()
+        objects = [(0, 10, (18, 3, [(key, native, remap)]))]
+        append_fragments(assets, objects, {7: 0}, bytearray(), [], bytearray(128), [])
+        layout = words(dict(assets.rows)['LIVE_FRAGMENT_LAYOUT'])
+        start, count = layout[:2]
+        self.assertEqual(layout[start:start + count],
+                         [0, 18, 3, 1, 1, 6, 0, 3, 6, 9, 12, 15, 0, 0, 0, 1, 1, 1])
         # Each preserved face has both windings.
         vertex_units = native[3] & 127
         packed, = struct.unpack_from('<Q', native, 128 + vertex_units * 8)

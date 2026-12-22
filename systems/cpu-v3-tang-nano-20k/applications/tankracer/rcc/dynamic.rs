@@ -1128,17 +1128,13 @@ impl Models {
             let draw_count = records[at + phase + 3];
             let count = draw_count & !EFFECT_FLAGS;
             let half = part & 0x8000 != 0;
-            let position = if shell_color {
-                fallback
-            } else {
-                unsafe { linked.position_words(fallback) }
-            };
+            let position = unsafe { linked.position_words(fallback) };
             expand_world(position, records, at + PART_POSE);
             batch.word = word;
             batch.count = count;
             batch.half_color = half;
             if shell_color {
-                self.record_shell_draws(pass, materials, position, &batch);
+                record_shell_draws(&mut linked, materials, position, &batch);
             } else {
                 let mut word = batch.word;
                 let mut pending = batch.count;
@@ -1158,41 +1154,6 @@ impl Models {
             }
         }
         pickup_mesh::restore(saved);
-    }
-
-    fn record_shell_draws(
-        &mut self, pass: &mut Pass, materials: Array<UnlitMaterial>, position: Array<u16>,
-        batch: &UnlitAssetDraws,
-    ) {
-        let mut word = batch.word;
-        unsafe { self.transform.set_unlit_world(position) };
-        // One position per part. Keep the linked material order and adjust
-        // opacity in a local batch, without changing the immutable draw asset.
-        let data: Buf<u16, 40> = Buf::new([0; 40]);
-        let mut rows = data.as_array();
-        let mut remaining = batch.count;
-        while remaining != 0 {
-            let count = if remaining > 8 { 8 } else { remaining };
-            let words = count * 5;
-            if !gpu_window_asset_read(rows, DYN_DRAWS.first_sector, word, words) {
-                halt(0x7c15);
-            }
-            let mut at = 0u16;
-            while at < words {
-                let ba = rows[at + 4];
-                let mut blue = ba & 255;
-                if batch.half_color {
-                    rows[at + 3] = (rows[at + 3] >> 1) & 0x7f7f;
-                    blue >>= 1;
-                }
-                let alpha = (fix32::from_int((ba >> 8) as i16) * VEHICLE_OPACITY).to_int() as u16;
-                rows[at + 4] = blue | (alpha << 8);
-                at += 5;
-            }
-            unsafe { pass.draw_unlit_batch(self.transform.ptr(), self.mesh.ptr(), materials, rows, count) };
-            word += words;
-            remaining -= count;
-        }
     }
 
     // Faces are sorted individually. Only a consecutive run on the same
@@ -1227,12 +1188,12 @@ impl Models {
                 break;
             }
         }
-        expand_world(position, shield, pose);
         let material = light_texture(live_shield_texture_sector(), 6);
         unsafe {
-            self.transform.set_unlit_world(position);
-            pass.draw_unlit_batch(self.transform.ptr(), self.mesh.ptr(),
-                addr_of(&material).as_array::<UnlitMaterial>(), rows, words / 5);
+            let mut linked = pass.linked_unlit_assets(&mut self.transform, &self.mesh);
+            let world = linked.position_words(position);
+            expand_world(world, shield, pose);
+            linked.draw_rows(addr_of(&material).as_array::<UnlitMaterial>(), rows, words / 5, world);
         }
         next
     }
@@ -1728,6 +1689,40 @@ impl Models {
             item += 1;
         }
         if self.pickup.record_billboards(pass, smoke, blast) { item } else { first }
+    }
+}
+
+fn record_shell_draws(
+    linked: &mut UnlitAssetRecorder, materials: Array<UnlitMaterial>, position: Array<u16>,
+    batch: &UnlitAssetDraws,
+) {
+    let mut word = batch.word;
+    // One position per part. Keep the linked material order and adjust
+    // opacity in a local batch, without changing the immutable draw asset.
+    let data: Buf<u16, 40> = Buf::new([0; 40]);
+    let mut rows = data.as_array();
+    let mut remaining = batch.count;
+    while remaining != 0 {
+        let count = if remaining > 8 { 8 } else { remaining };
+        let words = count * 5;
+        if !gpu_window_asset_read(rows, DYN_DRAWS.first_sector, word, words) {
+            halt(0x7c15);
+        }
+        let mut at = 0u16;
+        while at < words {
+            let ba = rows[at + 4];
+            let mut blue = ba & 255;
+            if batch.half_color {
+                rows[at + 3] = (rows[at + 3] >> 1) & 0x7f7f;
+                blue >>= 1;
+            }
+            let alpha = (fix32::from_int((ba >> 8) as i16) * VEHICLE_OPACITY).to_int() as u16;
+            rows[at + 4] = blue | (alpha << 8);
+            at += 5;
+        }
+        unsafe { linked.draw_rows(materials, rows, count, position) };
+        word += words;
+        remaining -= count;
     }
 }
 

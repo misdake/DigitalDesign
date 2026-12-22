@@ -241,6 +241,10 @@ remain in their own persistent fields. The caller supplies the terrain owner, ex
 shared views, effects owner and impact context on the same pool and RNG.
 
 Boost decay, spin and temporary expiry precede the one-point terrain query.
+On certified terrain this query borrows the first wheel's cached face while
+the wheels are inactive. Both modes revalidate cell and face membership at
+the current position and fall back to the ordered terrain search. Height,
+normal and the special surface bit use the same plane calculation each tick.
 Expiry restores both prefix grip and the instance's drive configuration. The
 branch retains countdown, alternating sign, target, auxiliary caches and pose
 timer. Terrain alignment precedes the bespoke power calculation. The incoming
@@ -811,6 +815,11 @@ and two inventories. The fixed-page prefix ends at word 16367, before its final
 guard. Active flags, mesh IDs and gains remain addressable while auxiliary
 updates borrow DSEG3 for motion/geometry. Each pickup view binds these rows
 directly when selected; the scene retains one resource owner.
+
+A dormant live pickup advances its respawn timer and checks the player against
+its XZ activation box before dispatch. It still publishes the external basis.
+Expiry can activate it on that same tick. Flashing pickups and active debris
+retain the full update.
 
 The asset places the 51 tuning words immediately after the 780 binding words,
 using the spare bytes in the last binding sector. A successful authored

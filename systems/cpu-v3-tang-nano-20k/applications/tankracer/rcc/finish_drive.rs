@@ -133,11 +133,18 @@ pub fn load_target_position(r: &Routes, world: &scene_world::World, id: u16, out
     if switch { unsafe { write_dseg_page(2, saved); } }
     found
 }
-pub fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
+// Resolve directly to a word-sized index. Only the scripted interface
+// needs a signed status. Never retain a binding across entity replacement.
+#[inline]
+pub fn point_index(r: &Routes, ids: &entities::State, entity: fix32) -> u16 {
     let id = entities::obstacle_index(ids, entity);
-    if id >= r.count || r.indices[id] == 65535 {
-        return n(-4);
-    }
+    if id >= r.count || r.indices[id] == 65535 { return 65535; }
+    id
+}
+
+pub fn point(r: &Routes, ids: &entities::State, entity: fix32) -> fix32 {
+    let id = point_index(r, ids, entity);
+    if id == 65535 { return n(-4); }
     fix32::from_words(id, 0)
 }
 
@@ -168,15 +175,11 @@ pub fn next(r: &Routes, id: u16, side: u16) -> fix32 {
 }
 
 pub fn checkpoint_target(r: &Routes, ids: &entities::State, checkpoint: fix32, side: fix32) -> fix32 {
-    let id = point(r, ids, checkpoint);
-    if id < n(0) {
-        return id;
-    }
-    if side.hi_bits() != 0 || side.lo_bits() > 1 {
+    let id = point_index(r, ids, checkpoint);
+    if id == 65535 || side.hi_bits() != 0 || side.lo_bits() > 1 {
         return n(-4);
     }
-    // point has validated this collider and its compact route row.
-    next_on_row(row(r, id.lo_bits()), side.lo_bits())
+    next_on_row(row(r, id), side.lo_bits())
 }
 
 pub fn successor(r: &Routes, ids: &entities::State, s: Array<u16>, look: bool) -> fix32 {
@@ -369,11 +372,12 @@ pub fn angle(out: Array<u16>, table: Array<i16>, x: fix32, z: fix32) -> fix32 {
     n(0)
 }
 fn rule(value: fix32, distance: fix32, rules: Array<u16>, count: u16, controls: Array<u16>) {
+    let distance = distance.abs();
     let mut index = count;
     while index != 0 {
         index -= 1;
         let row = at(rules, index * 6);
-        if g(row, 0) < distance.abs() {
+        if g(row, 0) < distance {
             p(
                 controls,
                 2,
@@ -470,26 +474,22 @@ pub fn steer(
     let mut aim_x = n(0);
     let mut aim_z = n(0);
     if inner {
-        let side = branch(r, ids, entity, car.laps, frame.seed);
-        if side < n(0) {
-            return side;
+        // A single exit is deterministic. Only a fork needs the original
+        // two choices (probe, then aim), which can each consume RNG state.
+        let mut target = next_on_row(row, 0);
+        if next_on_row(row, 1) != n(-1) {
+            let side = branch(r, ids, entity, car.laps, frame.seed);
+            if side < n(0) { return side; }
+            target = next_on_row(row, side.lo_bits());
+            if target >= n(0) {
+                let again = branch(r, ids, entity, car.laps, frame.seed);
+                if again < n(0) { return again; }
+                target = next_on_row(row, again.lo_bits());
+                if target == n(-1) { return n(-4); }
+            }
         }
-        let first = next(r, id.lo_bits(), side.lo_bits());
-        if first < n(-1) {
-            return first;
-        }
-        if first != n(-1) {
-            let again = branch(r, ids, entity, car.laps, frame.seed);
-            if again < n(0) {
-                return again;
-            }
-            let target = next(r, id.lo_bits(), again.lo_bits());
-            if target == n(-1) {
-                return n(-4);
-            }
-            if target < n(-1) {
-                return target;
-            }
+        if target < n(-1) { return target; }
+        if target != n(-1) {
             let target_id = point(r, ids, target);
             if target_id < n(0) {
                 return target_id;

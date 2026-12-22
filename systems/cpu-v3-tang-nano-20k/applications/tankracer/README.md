@@ -69,8 +69,9 @@ stays visible until the next available VBlank. The next tick starts from
 that edge without catch-up ticks.
 
 The live renderer tests opponents against the camera before publishing their
-parts. Beyond 65 source units of view depth, it draws the hull and turret
-without a ground decal. The player, finish handoff and active shell effects
+parts. From 44 source units of view depth it omits only the two attachments,
+retaining the gun, tracks and ground decal. From 65 units it draws just the
+hull and turret. The player, finish handoff and active shell effects
 keep full detail. Track travel, collisions and weapon effects continue at the
 race timestep even when a vehicle is outside the view.
 

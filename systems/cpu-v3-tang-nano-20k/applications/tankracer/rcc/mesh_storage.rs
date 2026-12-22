@@ -194,6 +194,16 @@ pub fn copy(mut dst: Array<u16>, dst_page: u16, src: Array<u16>, src_page: u16, 
         }
     }
     let mut i = 0u16;
+    // A forward copy can read an entire vector unless the destination
+    // starts inside that vector. Preserve the scalar aliasing case.
+    let from = src.as_ptr().addr() & 16383;
+    let to = dst.as_ptr().addr() & 16383;
+    if to <= from || to - from >= 8 {
+        while count - i >= 8 {
+            vec4::store_words(dst, i, vec4::load_words(src, i));
+            i += 8;
+        }
+    }
     while i < count {
         dst[i] = src[i];
         i += 1;

@@ -40,7 +40,7 @@ pub struct State {
     pub feedback: fix32,
     pub clear_slot: fix32,
     // Internal hints follow the fixed 206-word snapshot.
-    hints: Array<terrain::ContactHint>,
+    pub hints: Array<terrain::ContactHint>,
 }
 pub struct World {
     pub terrain: terrain::Terrain,
@@ -430,6 +430,9 @@ fn transform_pair(track: Array<u16>, front: &Point, rear: &Point, out: Array<u16
 }
 
 pub struct SampleFrame {
+    // Produced by the primary pass for the suspension and fallback passes.
+    pub contact_mask: u16,
+    pub missing: bool,
     pub dt: fix32,
     pub number: u16,
     pub player: fix32,
@@ -443,7 +446,7 @@ pub fn sample(
     world: &mut World,
     tracks: Array<u16>,
     config: Array<u16>,
-    frame: &SampleFrame,
+    frame: &mut SampleFrame,
     deformable: &mut deformation::Surface,
 ) -> u16 {
     let status = sample_points(state, world, tracks, config, frame, deformable);
@@ -490,7 +493,7 @@ pub fn sample(
         state.material1 = state.auxiliary[1u16].surface;
     }
     let mut i = 0u16;
-    while i < 4 {
+    while i < 4 && frame.missing {
         if points[i].kind == n(3) {
             world.bind(points[i].x, points[i].z);
             let mut normal = terrain::Normal {
@@ -529,7 +532,7 @@ fn sample_points(
     world: &mut World,
     tracks: Array<u16>,
     config: Array<u16>,
-    frame: &SampleFrame,
+    frame: &mut SampleFrame,
     deformable: &mut deformation::Surface,
 ) -> u16 {
     state.clear_slot = fix32::from_words((-1i16) as u16, 65535);
@@ -549,6 +552,8 @@ fn sample_points(
     let transformed = pair.as_array();
     let scale = fix32::from_words(8192, 0);
     let mut loads = fix32::zero();
+    let mut mask = 0u16;
+    frame.missing = false;
     // Contact queries keep their cell mapped; deformation::sample restores
     // DSEG3 if it temporarily maps the deformable vertex page.
     let mut bound_cell = 65534u16; // Force a bind for the first query.
@@ -584,6 +589,7 @@ fn sample_points(
             return status;
         }
         if status == 0 {
+            frame.missing = true;
             point.gap = point.previous_gap;
             point.kind = fix32::from_words(3, 0);
             point.surface = fix32::zero();
@@ -650,6 +656,7 @@ fn sample_points(
             if point.kind == fix32::from_words(2, 0) {
                 state.airborne = state.airborne + fix32::from_words(1, 0);
             } else {
+                mask |= 1u16 << i;
                 let value = sampling::raw(config, 11) + point.travel;
                 if value > fix32::zero() {
                     loads = loads
@@ -664,6 +671,7 @@ fn sample_points(
         i += 1;
     }
     // A failed terrain query returns before the original load is committed.
+    frame.contact_mask = mask;
     state.load = loads;
     0
 }

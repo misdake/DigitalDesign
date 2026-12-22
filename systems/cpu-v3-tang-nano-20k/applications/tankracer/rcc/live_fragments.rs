@@ -100,6 +100,16 @@ pub fn publish(
     {
         halt(0x7e38);
     }
+    // Publish the pose first. A rejected model has no command referencing
+    // this recording slot, so its private vertices need no update either.
+    let previous = models.part_count();
+    let intact = pose[0u16];
+    pose[0u16] = layout[0u16];
+    models.publish_live(pose, view);
+    pose[0u16] = intact;
+    if models.part_count() == previous {
+        return;
+    }
     let mut data = unsafe {
         scratch
             .add(LIVE_FRAGMENT_LAYOUT_WORDS as i16)
@@ -108,46 +118,51 @@ pub fn publish(
     let saved = scene_meshes::select(resources, id);
     let geometry = scene_meshes::payload(resources, id);
     let mut i = 0u16;
-    while i < vertex_words + faces {
+    // The private source and render scratch do not alias. Move whole vectors
+    // while the source page is mapped, then handle the last partial vector.
+    let words = vertex_words + faces;
+    while words - i >= 8 {
+        vec4::store_words(data, i, vec4::load_words(geometry, i));
+        i += 8;
+    }
+    while i < words {
         data[i] = geometry[i];
         i += 1;
     }
     unsafe { write_dseg_page(3, saved) };
-    let remap: Buf<u16, 64> = Buf::new([0; 64]);
-    let mut ids = remap.as_array();
+    // The mesh owns one flag per triangle. Check the short flag column
+    // once instead of expanding one owner lookup per emitted vertex.
+    let mut face = 0u16;
+    while face < faces && data[vertex_words + face] & 64 == 0 {
+        face += 1;
+    }
     let mut at = 4u16;
     let mut meshlet = 0u16;
     while meshlet < layout[3u16] {
         let sector = layout[at];
         let count = layout[at + 1];
         at += 2;
-        i = 0;
-        while i < count && data[vertex_words + layout[at + i * 2 + 1]] & 64 != 0 {
-            i += 1;
-        }
-        let anchor = if i < count { layout[at + i * 2] } else { 0 };
-        i = 0;
-        while i < count {
-            let vertex = layout[at + i * 2];
-            let face = layout[at + i * 2 + 1];
-            // Keep material draw ranges stable. Retired faces collapse to
-            // a live point and contribute neither pixels nor meshlet extent.
-            ids[i] = if data[vertex_words + face] & 64 == 0 {
-                vertex
-            } else {
-                anchor
-            };
-            i += 1;
+        let mut ids = unsafe { layout.as_ptr().add(at as i16).as_u16_array() };
+        if face < faces {
+            // Retired faces collapse onto a live point. No draw ranges change.
+            i = 0;
+            while i < count && data[vertex_words + ids[count + i]] & 64 != 0 {
+                i += 1;
+            }
+            let anchor = if i < count { ids[i] } else { 0 };
+            i = 0;
+            while i < count {
+                if data[vertex_words + ids[count + i]] & 64 != 0 {
+                    ids[i] = anchor;
+                }
+                i += 1;
+            }
         }
         live_mesh::update_meshlet(data, ids, live_mesh::meshlet_sector(sector, models.second_recording_slot()), count);
         at += count * 2;
         meshlet += 1;
     }
     unsafe { write_dseg_page(3, saved) };
-    let intact = pose[0u16];
-    pose[0u16] = layout[0u16];
-    models.publish_live(pose, view);
-    pose[0u16] = intact;
 }
 
 fn private_mesh(

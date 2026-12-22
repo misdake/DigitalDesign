@@ -146,16 +146,8 @@ pub fn update(
         return status;
     }
     update_armament(state, config, input, sine);
-    let mut side = 0u16;
-    while side < 2 {
-        let attachment = at(state.attachments, side * 24);
-        copy_translated_basis(
-            attachment,
-            state.body_basis,
-            at(config, 30 + side * 6),
-            state.body_position,
-        );
-        side += 1;
+    if !crate::LIVE_RACE_EFFECTS {
+        place_attachments(state.attachments, state.body_basis, state.body_position, config);
     }
     copy_position(state.base_position, state.physical_position);
     let mut sum = n(0);
@@ -181,6 +173,24 @@ pub fn update(
     n(0)
 }
 
+// Suspension travel is normally shorter than a track. In that octant
+// the general integer angle routine reduces to a single table lookup.
+fn track_pitch(table: Array<i16>, delta: fix32, length: fix32) -> fix32 {
+    if delta == fix32::zero() && length > fix32::zero() {
+        return fix32::zero();
+    }
+    if delta > fix32::zero() && delta < length && length.hi_bits() == 0 {
+        let d = fmul_lo32(length, n(128));
+        let index = integer::bounded_quotient(
+            fmul_lo32(delta, fix32::from_words(32768, 0)),
+            d,
+            frcp(d),
+        );
+        return trig_lookup::index(table, index.lo_bits());
+    }
+    attitude::angle(table, delta, length)
+}
+
 fn update_tracks(
     state: &State,
     config: Array<u16>,
@@ -201,7 +211,7 @@ fn update_tracks(
         if delta < n(0) {
             delta = -delta;
         }
-        let mut pitch = attitude::angle(angle, delta, track_length);
+        let mut pitch = track_pitch(angle, delta, track_length);
         if pitch == n(-1) {
             return n(-2);
         }
@@ -221,6 +231,23 @@ fn update_tracks(
         side += 1;
     }
     n(0)
+}
+
+// The two rigid attachments depend only on the body and authored offsets.
+pub fn place_attachments(
+    parts: Array<u16>, body: Array<u16>, origin: Array<u16>, config: Array<u16>,
+) {
+    let mut side = 0u16;
+    while side < 2 {
+        let attachment = at(parts, side * 24);
+        copy_translated_basis(
+            attachment,
+            body,
+            at(config, 30 + side * 6),
+            origin,
+        );
+        side += 1;
+    }
 }
 
 fn update_armament(state: &State, config: Array<u16>, input: &Environment, sine: Array<i16>) {

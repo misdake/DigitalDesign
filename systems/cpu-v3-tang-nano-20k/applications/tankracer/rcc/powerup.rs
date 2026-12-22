@@ -168,6 +168,22 @@ pub fn advance_airborne(
     index + 1
 }
 
+pub fn waiting(s: Array<u16>, position: Array<u16>, player: Array<u16>, dt: fix32) -> bool {
+    if g(s, 9) != n(0) {
+        return true;
+    }
+    if g(s, 13) != n(-1) && g(s, 8) != n(0) {
+        let remaining = g(s, 8) - dt;
+        if remaining > n(0) {
+            p(s, 8, remaining);
+            return true;
+        }
+        p(s, 8, n(0));
+    }
+    magnitude(g(position, 0) - g(player, 0)) >= g(s, 12)
+        || magnitude(g(position, 2) - g(player, 2)) >= g(s, 12)
+}
+
 pub fn spin_visible(position: Array<u16>, camera: Array<u16>, visibility: u16) -> bool {
     let cap = fmul_lo32(fix32::from_words(visibility, 0), n(128));
     magnitude(integer::sar(g(position, 0), 3) - g(camera, 0)) < cap
@@ -191,19 +207,7 @@ pub fn phase(
         if frame.auxiliary_active {
             return n(2);
         }
-        if g(s, 9) != n(0) {
-            return n(0);
-        }
-        if g(s, 13) != n(-1) && g(s, 8) != n(0) {
-            p(s, 8, g(s, 8) - dt);
-            if g(s, 8) > n(0) {
-                return n(0);
-            }
-            p(s, 8, n(0));
-        }
-        if magnitude(g(pose.position, 0) - g(frame.player, 0)) < g(s, 12)
-            && magnitude(g(pose.position, 2) - g(frame.player, 2)) < g(s, 12)
-        {
+        if !waiting(s, pose.position, frame.player, dt) {
             flag(flags, 1);
             return n(1);
         }

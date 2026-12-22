@@ -553,6 +553,9 @@ pub fn run(
         view_of(&mut effects.pool),
     );
     pickups.sine = c.sine;
+    if LIVE_RACE_EFFECTS {
+        plan_level_fragments(&state, &pickups, parent_data);
+    }
     let mut complete = complete_check::load(
         asset_set,
         &mut pickups,
