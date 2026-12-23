@@ -7,6 +7,7 @@ struct Pool {
     stride: u32,
     per_page: u32,
     pages: u32,
+    first_id: Option<u16>,
     occupied: Vec<bool>,
     live: usize,
     peak: usize,
@@ -26,6 +27,14 @@ impl Pool {
             None
         }
     }
+    fn check_owner(&self, slot: usize, value: u16) -> Result<()> {
+        if let Some(first) = self.first_id {
+            if value != 0 && usize::from(value - 1) != usize::from(first) + slot {
+                return Err(format!("wrong owner {value} in shared slot {slot}").into());
+            }
+        }
+        Ok(())
+    }
     fn sample(&mut self, memory: &[u16], limit: u16) -> Result<()> {
         self.live = 0;
         for i in 0..self.occupied.len() {
@@ -36,6 +45,7 @@ impl Pool {
             if value > limit {
                 return Err(format!("uninitialized {} slot {i}: {value}", self.name).into());
             }
+            self.check_owner(i, value)?;
             self.occupied[i] = value != 0;
             self.live += usize::from(value != 0);
         }
@@ -43,13 +53,14 @@ impl Pool {
         Ok(())
     }
     fn store(&mut self, slot: usize, value: u16) -> Result<()> {
+        self.check_owner(slot, value)?;
         let used = value != 0;
         if used && !self.occupied[slot] {
             let mut first = 0;
             while first < self.occupied.len() && self.occupied[first] {
                 first += 1;
             }
-            if first != slot {
+            if self.first_id.is_none() && first != slot {
                 return Err(format!("{} allocation order at {slot}", self.name).into());
             }
             self.allocations += 1;
@@ -125,37 +136,53 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         .next()
         .ok_or("weapon owner boundary")?;
     let mut pools = Vec::new();
-    for (name, stem, kind) in [
-        ("projectiles", "projectile", 1),
-        ("mines", "mine", 2),
-        ("explosions", "explosion", 3),
-        ("ufos", "ufo", 4),
-    ] {
-        let field = format!("{stem}_page: ");
-        let expression = initializer
-            .lines()
-            .map(str::trim)
-            .find_map(|l| l.strip_prefix(&field))
-            .ok_or("pool page missing")?
-            .trim_end_matches(',');
-        let offset = if expression == "page" {
-            0
+    let direct = generated.contains("pub const DIRECT_WEAPONS:bool=true;");
+    let layouts: &[(&str, &str, u32)] = if direct {
+        &[("shared", "", 0)]
+    } else {
+        &[
+            ("projectiles", "projectile", 1),
+            ("mines", "mine", 2),
+            ("explosions", "explosion", 3),
+            ("ufos", "ufo", 4),
+        ]
+    };
+    for &(name, stem, kind) in layouts {
+        let (offset, pages, per_page, stride) = if direct {
+            (
+                0,
+                2,
+                pool_constant(&creation, "DIRECT_PER_BANK")?,
+                pool_constant(&creation, "DIRECT_STRIDE")?,
+            )
         } else {
-            expression
-                .strip_prefix("page + ")
-                .ok_or("constant pool page required")?
-                .parse::<u32>()?
+            let field = format!("{stem}_page: ");
+            let expression = initializer
+                .lines()
+                .map(str::trim)
+                .find_map(|l| l.strip_prefix(&field))
+                .ok_or("pool page missing")?
+                .trim_end_matches(',');
+            let offset = if expression == "page" {
+                0
+            } else {
+                expression
+                    .strip_prefix("page + ")
+                    .ok_or("constant pool page required")?
+                    .parse::<u32>()?
+            };
+            let field = format!("{stem}_pages: ");
+            let pages = initializer
+                .lines()
+                .map(str::trim)
+                .find_map(|l| l.strip_prefix(&field))
+                .ok_or("pool pages missing")?
+                .trim_end_matches(',')
+                .parse::<u32>()?;
+            let stride = kind_constant(&creation, "stride", kind)?;
+            let per_page = kind_constant(&creation, "slots", kind)?;
+            (offset, pages, per_page, stride)
         };
-        let field = format!("{stem}_pages: ");
-        let pages = initializer
-            .lines()
-            .map(str::trim)
-            .find_map(|l| l.strip_prefix(&field))
-            .ok_or("pool pages missing")?
-            .trim_end_matches(',')
-            .parse::<u32>()?;
-        let stride = kind_constant(&creation, "stride", kind)?;
-        let per_page = kind_constant(&creation, "slots", kind)?;
         if pages == 0
             || per_page == 0
             || per_page * stride > 16384
@@ -169,6 +196,15 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             stride,
             per_page,
             pages,
+            first_id: if direct {
+                Some(
+                    capacity
+                        .checked_sub((per_page * pages) as u16)
+                        .ok_or("invalid direct pool")?,
+                )
+            } else {
+                None
+            },
             occupied: vec![false; (per_page * pages) as usize],
             live: 0,
             peak: 0,
@@ -327,7 +363,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 return Err(format!("halt {signal:#x},frames {frames}").into());
             }
             let rows=pools.iter().map(|p|json!({"name":p.name,"capacity":p.occupied.len(),"stride_bytes":p.stride*2,"reserved_bytes":p.pages*32768,"peak":p.peak,"allocations":p.allocations,"releases":p.releases,"largest_allocated_slot":p.largest_slot,"allocation_header_probes":p.header_probes})).collect::<Vec<_>>();
-            let report = json!({"passed":true,"artifact_id":manifest["artifact_id"],"tracing_source_sha256":format!("{:x}",Sha256::digest(include_bytes!("driving_pool_profile.rs"))),"boundary_source_sha256":format!("{:x}",Sha256::digest(include_bytes!("driving_loop_profile.rs"))),"frames":frames,"steps_with_loading_and_assertions":step+1,"host_seconds":started.elapsed().as_secs_f64(),"peak_total":peak_total,"insertion_body_steps":insert_steps,"pools":rows,"scope":"Instruction stores to pool ownership words during ordered updates, including transient creation before retirement; existing occupancy sampled at each frame start. First free slot order checked. Pool layout and object limit read from the frozen RCC input; end-of-frame ownership checked against memory. CPU timing and capacity guarantees require separate workloads."});
+            let report = json!({"passed":true,"artifact_id":manifest["artifact_id"],"tracing_source_sha256":format!("{:x}",Sha256::digest(include_bytes!("driving_pool_profile.rs"))),"boundary_source_sha256":format!("{:x}",Sha256::digest(include_bytes!("driving_loop_profile.rs"))),"frames":frames,"steps_with_loading_and_assertions":step+1,"host_seconds":started.elapsed().as_secs_f64(),"peak_total":peak_total,"insertion_body_steps":insert_steps,"pools":rows,"scope":"Instruction stores to pool ownership words during ordered updates, including transient creation before retirement; existing occupancy sampled at each frame start. First-free order or direct object ID checked. Pool layout and object limit read from the frozen RCC input; end-of-frame ownership checked against memory. CPU timing and capacity guarantees require separate workloads."});
             fs::write(output, serde_json::to_vec_pretty(&report)?)?;
             println!("{report}");
             return Ok(());
@@ -359,8 +395,19 @@ fn frozen_source(app: &Path, manifest: &Value, suffix: &str) -> Result<String> {
         selected.ok_or_else(|| format!("source missing: {suffix}"))?,
     )?)?)
 }
-// These two runtime lookup functions contain only literal branches. Reject a
-// richer implementation rather than silently measuring a different layout.
+fn pool_constant(source: &str, name: &str) -> Result<u32> {
+    if let Ok(value) = name.parse() {
+        return Ok(value);
+    }
+    let prefix = format!("const {name}: u16 = ");
+    source
+        .lines()
+        .find_map(|line| line.trim_start_matches("pub ").strip_prefix(&prefix))
+        .ok_or("pool constant missing")?
+        .trim_end_matches(';')
+        .parse()
+        .map_err(Into::into)
+}
 fn kind_constant(source: &str, function: &str, kind: u32) -> Result<u32> {
     let header = format!("pub fn {function}(kind: u16) -> u16 {{");
     let body = source
@@ -372,21 +419,20 @@ fn kind_constant(source: &str, function: &str, kind: u32) -> Result<u32> {
         .ok_or("pool lookup boundary")?;
     let branch = format!("if kind == {kind} {{");
     if let Some(tail) = body.split(&branch).nth(1) {
-        return Ok(tail
-            .trim()
-            .strip_prefix("return ")
-            .ok_or("literal pool return required")?
-            .split(';')
-            .next()
-            .unwrap()
-            .parse()?);
+        return pool_constant(
+            source,
+            tail.trim()
+                .strip_prefix("return ")
+                .ok_or("literal pool return required")?
+                .split(';')
+                .next()
+                .unwrap(),
+        );
     }
-    Ok(body
-        .lines()
-        .last()
-        .ok_or("pool default missing")?
-        .trim()
-        .parse()?)
+    pool_constant(
+        source,
+        body.lines().last().ok_or("pool default missing")?.trim(),
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -399,6 +445,7 @@ mod tests {
             stride: 8,
             per_page: 2,
             pages: 2,
+            first_id: None,
             occupied: vec![false; 4],
             live: 0,
             peak: 0,
@@ -418,6 +465,23 @@ mod tests {
         assert_eq!(p.slot(24 + 16384), Some(3));
         for address in [15, 17, 32, 16383, 16 + 32768] {
             assert_eq!(p.slot(address), None);
+        }
+    }
+
+    #[test]
+    fn direct_slots_follow_object_ids_across_banks() {
+        let mut p = pool();
+        p.first_id = Some(240);
+        p.store(3, 244).unwrap();
+        assert!(p.store(0, 242).is_err());
+        p.store(3, 0).unwrap();
+        p.store(3, 244).unwrap();
+        let source = include_str!("../rcc/scene_creation.rs");
+        let stride = pool_constant(source, "DIRECT_STRIDE").unwrap();
+        let count = pool_constant(source, "DIRECT_PER_BANK").unwrap();
+        assert!(count * stride < 16384);
+        for kind in 1..=4 {
+            assert!(kind_constant(source, "stride", kind).unwrap() <= stride);
         }
     }
 

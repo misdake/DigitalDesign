@@ -58,7 +58,7 @@ pub fn world(
         count: 240,
         fixed_count: 240,
         dynamic_page,
-        dynamic_capacity: scene_world::DYNAMIC_ROWS,
+        dynamic_capacity: DRIVING_DYNAMIC_ROWS,
         grid: spatial::Grid {
             page: page + 1,
             origin,

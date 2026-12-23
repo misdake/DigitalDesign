@@ -326,7 +326,8 @@ class Recording:
                 sentinels = [(14400, 0xa55a), (16383, 0x5aa5),
                              (16384 + 8132, 0x393c), (32767, 0xc3c3)]
             if name == 'DRIVING_DYNAMIC_WORLD':
-                sentinels = [(16340, 0x6a39), (16383, 0x93a6)]
+                rows = 32 if len(words) == 4096 else 215
+                sentinels = [(rows * 76, 0x6a39), (len(words) - 1, 0x93a6)]
             for offset, canary in sentinels:
                 expected = canary if self.assets.get('validation', True) else 0
                 if words[offset] != expected:

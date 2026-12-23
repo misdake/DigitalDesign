@@ -27,10 +27,6 @@ static DRIVING_MOTION: StaticBuffer = StaticBuffer::new(32768, 32768);
 #[static_buffer]
 static DRIVING_PICKUP_EFFECTS: StaticBuffer = StaticBuffer::new(32768, 32768);
 #[static_buffer]
-static DRIVING_DYNAMIC_WORLD: StaticBuffer = StaticBuffer::new(32768, 32768);
-#[static_buffer]
-static DRIVING_WEAPONS: StaticBuffer = StaticBuffer::new(196608, 32768);
-#[static_buffer]
 static DRIVING_ACTORS: StaticBuffer = StaticBuffer::new(32768, 32768);
 const IMPACT_LINES_WORD: u16 = 3000;
 const IMPACT_LINE_WORDS: u16 = 1600;
@@ -544,8 +540,8 @@ fn install_world_guards(world: &scene_world::World) {
         write_dseg_page(3, world.dynamic_page);
     }
     let mut dynamic = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
-    dynamic[16340u16] = 0x6a39;
-    dynamic[16383u16] = 0x93a6;
+    dynamic[DRIVING_DYNAMIC_ROWS * 76] = 0x6a39;
+    dynamic[DRIVING_DYNAMIC_END] = 0x93a6;
     unsafe {
         write_dseg_page(3, saved);
     }
@@ -634,7 +630,7 @@ fn check_world_guards() {
     unsafe {
         write_dseg_page(3, DRIVING_DYNAMIC_WORLD.first_sector() >> 8);
     }
-    if words[16340u16] != 0x6a39 || words[16383u16] != 0x93a6 {
+    if words[DRIVING_DYNAMIC_ROWS * 76] != 0x6a39 || words[DRIVING_DYNAMIC_END] != 0x93a6 {
         halt(0x7f60);
     }
     unsafe {

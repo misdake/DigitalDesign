@@ -10,6 +10,7 @@ mod device_abi;
 mod time;
 mod gpu_api;
 mod gpu_board;
+mod gpu_layout;
 mod gpu_window;
 mod live_fx;
 mod live_mesh;
@@ -150,6 +151,17 @@ fn drawable_cars(scene: &live_fx::Frame) -> u16 {
     mask
 }
 
+// One half of the board's default 128 KiB slot. Prepared terrain and props
+// own their command storage separately. Keep the upper 64 KiB unreferenced.
+fn race_slot(first: u16) -> CommandMemory {
+    let command_sectors = 128u16;
+    let push_sectors = 384u16;
+    CommandMemory::new(
+        unsafe { GpuMemory::from_sectors(first, command_sectors) },
+        unsafe { GpuMemory::from_sectors(first + command_sectors, push_sectors) },
+    )
+}
+
 impl Renderer {
     pub fn new(arena_bytes: u16) -> Self {
         let first = RENDER_HEAP[1u16] == 0;
@@ -157,7 +169,10 @@ impl Renderer {
         if first {
             init_heap(map_stage::HEAP_BASE, map_stage::HEAP_WORDS);
         }
-        let mut config = board_gpu_config();
+        let mut config = GpuConfig::double(
+            race_slot(gpu_layout::GPU_COMMAND_FIRST_SECTOR),
+            race_slot(gpu_layout::GPU_SLOT1_COMMAND_FIRST_SECTOR),
+        );
         config.object_arena_bytes = arena_bytes;
         let mut gpu = Gpu::init(config);
         if LIVE_RESIDENT {

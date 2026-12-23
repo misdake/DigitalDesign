@@ -170,9 +170,18 @@ struct WeaponLocation {
     offset: u16,
 }
 
-// Decode the page and in-page word offset with one constant division.
-// The directory stores pool slots, not byte or word addresses.
+// Live races share one slot per dynamic object across all four weapon kinds.
+// 800 words cover the largest payload (706) and spread the 16 headers across
+// 16 D-cache sets. Snapshot fixtures retain their independent per-kind banks.
+pub const DIRECT_STRIDE: u16 = 800;
+pub const DIRECT_PER_BANK: u16 = 16;
 fn location(weapons: &Weapons, kind: u16, slot: u16) -> WeaponLocation {
+    if crate::DIRECT_WEAPONS {
+        return WeaponLocation {
+            page: weapons.projectile_page + (slot >> 4),
+            offset: (slot & 15) * DIRECT_STRIDE,
+        };
+    }
     if kind == 1 {
         let i = slot / PROJECTILES_PER_PAGE;
         return WeaponLocation {
@@ -260,9 +269,39 @@ pub fn clear_weapon_words(mut row: Array<u16>, words: u16) {
     }
 }
 
+fn claim(weapons: &Weapons, id: u16, kind: u16, slot: u16, mut row: Array<u16>) {
+    clear_weapon_words(row, stride(kind));
+    row[0u16] = id + 1;
+    if kind == 3 {
+        attitude::put(at(row, 30), 6, n(-1));
+        attitude::put(at(row, 30), 7, n(-1));
+    }
+    let mut directory = weapons.directory;
+    directory[id * weapons.directory_stride] = kind;
+    directory[id * weapons.directory_stride + 1] = slot;
+}
+
 pub fn insert(weapons: &Weapons, id: u16, kind: u16) -> fix32 {
     if id >= weapons.object_capacity || component_kind(weapons, id) != 0 {
         return n(-1);
+    }
+    if crate::DIRECT_WEAPONS {
+        let first = weapons.object_capacity - 2 * DIRECT_PER_BANK;
+        if id < first {
+            return n(-4);
+        }
+        let slot = id - first;
+        let saved = read_dseg_page(3);
+        let row = select_record(weapons, kind, slot, 3);
+        let available = row[0u16] == 0;
+        if available {
+            claim(weapons, id, kind, slot, row);
+        }
+        unsafe { write_dseg_page(3, saved) };
+        if !available {
+            return n(-4);
+        }
+        return n(0);
     }
     let mut pages = weapons.mine_pages;
     if kind == 1 {
@@ -285,17 +324,9 @@ pub fn insert(weapons: &Weapons, id: u16, kind: u16) -> fix32 {
         let raw = unsafe { Ptr::from_addr(0xc000).as_u16_array() };
         let mut slot = 0u16;
         while slot < count {
-            let mut row = at(raw, slot * size);
+            let row = at(raw, slot * size);
             if row[0u16] == 0 {
-                clear_weapon_words(row, size);
-                row[0u16] = id + 1;
-                if kind == 3 {
-                    attitude::put(at(row, 30), 6, n(-1));
-                    attitude::put(at(row, 30), 7, n(-1));
-                }
-                let mut directory = weapons.directory;
-                directory[id * weapons.directory_stride] = kind;
-                directory[id * weapons.directory_stride + 1] = bank * count + slot;
+                claim(weapons, id, kind, bank * count + slot, row);
                 unsafe {
                     write_dseg_page(3, saved);
                 }

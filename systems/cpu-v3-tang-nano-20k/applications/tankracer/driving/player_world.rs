@@ -511,10 +511,13 @@ pub fn load(
     result.weapons.world_class = h[4u16];
     let incoming = read_dseg_page(3);
     let mut bank = 0u16;
-    while bank < 6 {
+    while bank < DRIVING_WEAPON_BANKS {
         let mut count = 25u16;
         let mut stride = 640u16;
-        if bank == 2 {
+        if DIRECT_WEAPONS {
+            count = scene_creation::DIRECT_PER_BANK;
+            stride = scene_creation::DIRECT_STRIDE;
+        } else if bank == 2 {
             count = 341;
             stride = 48;
         } else if bank == 3 || bank == 4 {
@@ -1116,7 +1119,7 @@ pub fn check(
         halt(0x7f65);
     }
     let mut bank = 0u16;
-    while bank < 6 {
+    while bank < DRIVING_WEAPON_BANKS {
         unsafe {
             write_dseg_page(3, (DRIVING_WEAPONS.first_sector() >> 8) + bank);
         }

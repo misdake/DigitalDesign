@@ -41,7 +41,7 @@ pub fn load(
     unsafe {
         write_dseg_page(3, mesh_page);
     }
-    if DRIVING_REPLAY_MESHES.byte_len_hi != 0 || DRIVING_REPLAY_MESHES.byte_len_lo >= 32768 {
+    if DRIVING_REPLAY_MESHES.byte_len_hi != 0 || DRIVING_REPLAY_MESHES.byte_len_lo > DRIVING_MESH_BANK_BYTES {
         halt(0x7fa0);
     }
     read_mapped(

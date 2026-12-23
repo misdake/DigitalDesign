@@ -17,6 +17,31 @@ from reference_player import append_player_probe
 from scene_boot_assets import build as build_scene_boot
 
 
+def race_storage(out, object_capacity, direct):
+    # Snapshots can contain arbitrary free IDs. A fresh race owns a fixed prefix
+    # and returns only newly appended, transient objects to the free list.
+    if direct:
+        scene = (out / 'scenery.bin').read_bytes()
+        header = struct.unpack_from('<48H', scene)
+        fixed = header[2]
+        rows = struct.unpack_from(f'<{fixed * 8}H', scene, header[4] * 2)
+        free = struct.unpack_from('<H', (out / 'lifetime.bin').read_bytes(), 4)[0]
+        if (fixed != 240 or object_capacity - fixed != 32 or header[5] != fixed * 8
+                or free or any(flags & 2 for flags in rows[7::8])
+                or (out / 'recorded-weapons.bin').read_bytes() != b'\0\0'):
+            raise ValueError('direct weapon slots require 240 fixed objects and 32 empty dynamic IDs')
+    banks, dynamic_rows, dynamic_bytes = (2, 32, 8192) if direct else (6, 215, 32768)
+    return (
+        'mod static_buffer; use static_buffer::StaticBuffer;\n'
+        f'pub const DIRECT_WEAPONS:bool={str(direct).lower()};\n'
+        f'pub const DRIVING_WEAPON_BANKS:u16={banks};\n'
+        f'pub const DRIVING_DYNAMIC_ROWS:u16={dynamic_rows};\n'
+        f'pub const DRIVING_DYNAMIC_END:u16={dynamic_bytes // 2 - 1};\n'
+        f'#[static_buffer] pub static DRIVING_DYNAMIC_WORLD:StaticBuffer=StaticBuffer::new({dynamic_bytes},32768);\n'
+        f'#[static_buffer] pub static DRIVING_WEAPONS:StaticBuffer=StaticBuffer::new({banks * 32768},32768);\n'
+    )
+
+
 def driving_code_layout(modules, source_dir):
     def function(source, name):
         match = re.search(rf'^(?:pub )?fn {name}\(.*?^\}}', source, re.M | re.S)
@@ -780,9 +805,14 @@ pub fn scene_changed(object: u16) {}
     offsets = profile_lines or [0]
     declarations.append(f'pub static DRIVING_REPLAY_PROFILE_LINES:Buf<u16,{len(offsets)}>='
                         f'Buf::new({offsets});\n')
+    # The live copies use one DSEG window each, but only own the indicated prefix.
+    mesh_bytes = 0
     if race:
-        declarations.append('mod static_buffer; use static_buffer::StaticBuffer;\n'
-                            '#[static_buffer] pub static DRIVING_REPLAY_MESH_BANK:StaticBuffer=StaticBuffer::new(32768,32768);\n'
+        size = (out / 'recorded-meshes.bin').stat().st_size
+        if not 0 < size < 32768 or size % 2:
+            raise ValueError('mutable vehicle meshes must fit a single DSEG window')
+        mesh_bytes = (size + 8191) & ~8191
+        declarations.append(f'#[static_buffer] pub static DRIVING_REPLAY_MESH_BANK:StaticBuffer=StaticBuffer::new({mesh_bytes},32768);\n'
                             'pub fn driving_replay_mesh_page()->u16 {DRIVING_REPLAY_MESH_BANK.first_sector() >> 8}\n')
     else:
         declarations.append('pub fn driving_replay_mesh_page()->u16 {0}\n')
@@ -1028,6 +1058,8 @@ pub fn scene_changed(object: u16) {}
     scenery_header = struct.unpack('<48H', (out / 'scenery.bin').read_bytes()[:96])
     assert scenery_header[13] == scenery_header[15]
     object_capacity = max(272, scenery_header[2] + 8) if race else scenery_header[2] + 215
+    declarations.append(race_storage(out, object_capacity, cold_start))
+    declarations.append(f'pub const DRIVING_MESH_BANK_BYTES:u16={mesh_bytes};\n')
     entity_capacity = scenery_header[13] if race else 512
     if live_input:
         # Each placed/spawned object and each racer can own an ID. ID zero is reserved.

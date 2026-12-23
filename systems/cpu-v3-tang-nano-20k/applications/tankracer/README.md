@@ -3,6 +3,9 @@
 The [tool guide](tools/README.md) covers builds, portable playtest recording,
 replay comparisons, and CPU/GPU timing.
 
+See the [live race memory map](../../docs/tankracer-memory.md) for SDRAM ownership,
+command-buffer budgets and PCM expansion limits.
+
 ## Geometry profiles
 
 The combined renderer selects the GP image at build time. The stock image

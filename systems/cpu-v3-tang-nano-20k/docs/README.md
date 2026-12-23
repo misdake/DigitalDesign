@@ -41,6 +41,7 @@ live in [`hardware/vendor/gowin/doc`](../../../hardware/vendor/gowin/doc/README.
 - [`architecture.md`](architecture.md): current complete-system composition, clock and memory paths,
   boot chain, device ownership, display integration, and validation boundary.
 - [Wall clock](/systems/cpu-v3-tang-nano-20k/docs/wall-clock.md): SystemControl millisecond timestamps, RCC access, wrap limits and functional-model time.
+- [Tank Racer memory map](tankracer-memory.md) covers race storage, transient slots, command buffers and PCM page budgets.
 - [Tank Racer camera playback](/systems/cpu-v3-tang-nano-20k/docs/tankracer-camera-playback.md): interpolated recorded laps and frame-rate-independent timed camera loops.
 - [Tank Racer dynamic rendering](/systems/cpu-v3-tang-nano-20k/docs/tankracer-dynamic-rendering.md): replay inputs, native model and light resources, pass state, and route-ordered props.
 - [Tank Racer PVS storage](/systems/cpu-v3-tang-nano-20k/docs/tankracer-pvs-storage.md): shared heading directories, native mask blocks and incremental cache updates with bounded random entry.

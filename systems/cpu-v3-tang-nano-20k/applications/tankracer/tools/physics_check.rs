@@ -135,7 +135,7 @@ fn compile(label: &str, body: &str, output: &Path) -> Result<CpuV3Program, Box<d
         ""
     };
     let source = format!(
-        "{placement}{PREAMBLE}const LIVE_RACE_EFFECTS: bool = false;\n\
+        "{placement}{PREAMBLE}const DIRECT_WEAPONS: bool = false;\nconst LIVE_RACE_EFFECTS: bool = false;\n\
          const BAKED_PICKUP_LIGHTS: bool = false;\n\
          const DRAW_DAMAGE_SMOKE: bool = true;\n{body}"
     );
