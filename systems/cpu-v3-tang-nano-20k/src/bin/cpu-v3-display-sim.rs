@@ -385,6 +385,7 @@ struct Options {
     stop_after_present: Option<usize>,
     output: PathBuf,
     frames: usize,
+    audio_out: Option<std::path::PathBuf>,
     ppm: bool,
     window: bool,
     realtime: bool,
@@ -413,6 +414,7 @@ fn options() -> Result<Options, String> {
         stop_after_present: None,
         output: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/display-sim"),
         frames: 120,
+        audio_out: None,
         ppm: false,
         window: false,
         realtime: false,
@@ -492,6 +494,9 @@ fn options() -> Result<Options, String> {
                     .ok_or("--frames requires a value")?
                     .parse()
                     .map_err(|_| "invalid --frames")?;
+            }
+            "--audio-out" => {
+                options.audio_out = Some(args.next().ok_or("--audio-out requires a path")?.into())
             }
             "--ppm" => options.ppm = true,
             "--window" => {
@@ -624,7 +629,7 @@ fn run() -> Result<(), String> {
         .skip(1)
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
-        println!("cpu-v3-display-sim --package EXISTING-CB06 [--cpu-mode instruction|native]\n  [--gpu-mode serial|parallel] [--raster-threads N]\n  [--frames N] [--max-cpu-steps N | --max-cpu-cycles N] [--out-dir DIR] [--ppm]\n  [--window] [--keyboard] [--xinput-slot 0..3] [--paced [--wall-seconds N]]\n  [--tankracer]  Tank Racer controller bindings and vblank title");
+        println!("cpu-v3-display-sim --package EXISTING-CB06 [--cpu-mode instruction|native]\n  [--gpu-mode serial|parallel] [--raster-threads N]\n  [--frames N] [--max-cpu-steps N | --max-cpu-cycles N] [--out-dir DIR] [--ppm] [--audio-out PATH.wav|PATH.m4a|PATH.aac]\n  [--window] [--keyboard] [--xinput-slot 0..3] [--paced [--wall-seconds N]]\n  [--tankracer]  Tank Racer controller bindings and vblank title");
         println!("  [--trace-submit N]  write layout.pc for the instruction interval ending at GPU START N");
         println!("  [--record-tankracer | --replay-tankracer INPUT.pad] --artifact SNAPSHOT");
         return Ok(());
@@ -653,6 +658,7 @@ fn run() -> Result<(), String> {
             )
         })
         .transpose()?;
+    let mut audio = cpu_v3_tang_nano_20k::audio::Recorder::open(options.audio_out.as_deref())?;
     let mut system = if options.native {
         CpuBackend::Native(Box::new(
             CpuV3SystemEmu::from_single_flash(&package, 0xd00d, VBlankMode::Manual)
@@ -875,6 +881,12 @@ fn run() -> Result<(), String> {
         if options.paced && !halted && executed < budget {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
+        if audio.enabled() {
+            match &system {
+                CpuBackend::Instruction(s) => audio.write(&s.audio_refresh())?,
+                CpuBackend::Native(s) => audio.write(&s.audio_refresh())?,
+            }
+        }
         let swapped = system.vblank();
         #[cfg(feature = "display-window")]
         if let Some(recording) = &mut recording {
@@ -1024,6 +1036,7 @@ fn run() -> Result<(), String> {
     } else if let Some(target) = options.freeze_submit {
         return Err(format!("GPU START {target} not reached within {executed} CPU advances; observed {} START writes",pause.seen));
     }
+    audio.finish()?;
     if options.ppm {
         if pixels.is_empty() {
             pixels = system.render();

@@ -16,7 +16,7 @@ use std::{
     process::ExitCode,
     time::{Duration, Instant},
 };
-const HELP:&str="cpu-v3-system-emu <CB06-image> --entry preloaded-post-boot|cold-preloaded --max-logic-cycles N [--max-host-seconds N] [--presents N] [--frame-ppm PATH] [--memory-out PATH]\nRuns the production CPU/GPU/Display and one native SDRAM service at exact clock edges. cold-preloaded is a synthetic configuration-state prefix, qualified separately from real bootloader handoff. --presents waits for N applied presents and a subsequent complete scanout raster. Host deadline defaults to 600s. preloaded-post-boot completes the bounded cold preparation before starting the application cycle budget; it does not import real SPI-loader state.";
+const HELP:&str="cpu-v3-system-emu <CB06-image> --entry preloaded-post-boot|cold-preloaded --max-logic-cycles N [--max-host-seconds N] [--presents N] [--frame-ppm PATH] [--audio-out PATH.wav|PATH.m4a|PATH.aac] [--memory-out PATH]\nRuns the production CPU/GPU/Display and one native SDRAM service at exact clock edges. cold-preloaded is a synthetic configuration-state prefix, qualified separately from real bootloader handoff. --presents waits for N applied presents and a subsequent complete scanout raster. Host deadline defaults to 600s. preloaded-post-boot completes the bounded cold preparation before starting the application cycle budget; it does not import real SPI-loader state.";
 fn main() -> ExitCode {
     let result = match std::thread::Builder::new()
         .name("system-cycle-emu".into())
@@ -41,6 +41,7 @@ fn run() -> Result<bool, String> {
     let mut args = std::env::args().skip(1);
     let (mut input, mut entry, mut limit, mut presents, mut ppm, mut memory) =
         (None, None, None, None, None, None);
+    let mut audio_out = None;
     let mut host_seconds = 600u64;
     let mut fixed_input = None;
     let mut profile_out = None;
@@ -53,6 +54,7 @@ fn run() -> Result<bool, String> {
                 println!("{HELP}\n--fixed-input digital|analog|pressure selects a fixed neutral snapshot peer; the default is disconnected.\n--profile-out DIR enables bounded passive full-system capture in a new directory. --profile-frame N selects one application presentation GPU group (all CBs); warmup still runs and its raw state journal is retained. Defaults --presents to N. --profile-max-events N defaults to 2000000 (maximum 10000000); --profile-max-frames N defaults to 2 (0 disables images, maximum 1024). Event overflow marks partial coverage and leaves simulation budgets unchanged. Client64 and actual native-model32 slots have separate boundaries; neither is board pin bandwidth.");
                 return Ok(true);
             }
+            "--audio-out" => audio_out = Some(PathBuf::from(next(&mut args, &arg)?)),
             "--entry" => entry = Some(next(&mut args, &arg)?),
             "--max-logic-cycles" => limit = Some(number(&next(&mut args, &arg)?)?),
             "--max-host-seconds" => host_seconds = number(&next(&mut args, &arg)?)?,
@@ -153,6 +155,7 @@ fn run() -> Result<bool, String> {
     }
     let capture_setup_seconds = capture_started.elapsed().as_secs_f64();
     let step_started = Instant::now();
+    let mut audio = cpu_v3_tang_nano_20k::audio::Recorder::open(audio_out.as_deref())?;
     let mut raster = Scanout::default();
     let mut frame: Option<Frame> = None;
     let mut halt = None;
@@ -173,6 +176,9 @@ fn run() -> Result<bool, String> {
         })?;
         if let Some(r) = &mut recorder {
             r.after_step(&step, &system);
+        }
+        if let Some(pair) = step.audio_sample {
+            audio.write(&[pair])?;
         }
         if let Some(cpu) = step.cpu {
             if cpu.fault {
@@ -241,6 +247,7 @@ fn run() -> Result<bool, String> {
         );
     }
     let step_seconds = step_started.elapsed().as_secs_f64();
+    audio.finish()?;
     let export_started = Instant::now();
     if let Some(path) = memory {
         let mut out = writer(&path)?;

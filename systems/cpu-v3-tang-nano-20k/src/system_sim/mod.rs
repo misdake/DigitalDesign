@@ -223,6 +223,11 @@ impl CpuV3SystemSim {
         self.display().advance_frame()
     }
 
+    /// PCM16 stereo for this refresh. Sample before advancing VBlank.
+    pub fn audio_refresh(&self) -> [[i16; 2]; 800] {
+        self.display().mix_refresh(self.cpu.physical_memory_slice())
+    }
+
     pub fn display_state(&self) -> DisplayState {
         let display = self.display();
         DisplayState {

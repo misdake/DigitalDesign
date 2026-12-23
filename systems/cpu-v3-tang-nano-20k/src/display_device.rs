@@ -180,10 +180,34 @@ impl DisplayDevice {
         }
     }
 
+    /// Mix the next 1/60 s without advancing the page queue. The caller
+    /// advances VBlank exactly once after taking this snapshot.
+    pub(crate) fn mix_refresh(&self, memory: &[u16]) -> [[i16; 2]; 800] {
+        let mut pcm = self.pcm.get();
+        let mut frames = [[0; 2]; 800];
+        if !pcm.enabled {
+            return frames;
+        }
+        for block in frames.chunks_exact_mut(16) {
+            for (index, frame) in block.iter_mut().enumerate() {
+                let mut pair = [0i32; 2];
+                for (&page, &gain) in pcm.active.iter().zip(&self.gains) {
+                    let word = usize::from(page) * 4096 + usize::from(pcm.block) * 16 + index;
+                    let sample = i32::from(memory[word] as i16);
+                    pair[0] += sample * i32::from(gain & 63);
+                    pair[1] += sample * i32::from(gain >> 6);
+                }
+                *frame = pair.map(|v| (v >> 6).clamp(-32768, 32767) as i16);
+            }
+            pcm.step(true, None);
+        }
+        frames
+    }
+
     /// Advances through one vblank event and atomically applies a pending base.
     pub fn advance_frame(&self) -> bool {
         // Functional SIM advances at 60 Hz. One frame consumes 800 samples.
-        // It has no MC contention, waveform output or mailbox latency.
+        // Memory contention and mailbox latency belong to the cycle model.
         let mut pcm = self.pcm.get();
         if pcm.enabled {
             for _ in 0..50 {
@@ -368,6 +392,45 @@ mod tests {
         device.advance_frame();
         assert_eq!(device.frame_index(), 0);
         assert_eq!(device.active_base(), FRAMEBUFFER_A_BASE_WORD);
+    }
+
+    #[test]
+    fn recording_peeks_across_a_page_wrap_and_clips_both_channels() {
+        let mut device = DisplayDevice::default();
+        assert_eq!(device.mix_refresh(&[]), [[0; 2]; 800]);
+        let mut memory = vec![0; 5 * 4096];
+        for (lane, value) in [1000i16, -2000, 500, -100].into_iter().enumerate() {
+            memory[lane * 4096..(lane + 1) * 4096].fill(value as u16);
+            memory[lane * 4096 + 1] = if lane % 2 == 0 {
+                30000
+            } else {
+                (-30000i16) as u16
+            };
+            write(
+                &mut device,
+                DISPLAY_PCM_PAGE,
+                (lane as u16) << 10 | lane as u16,
+            );
+            write(
+                &mut device,
+                DISPLAY_PCM_GAIN,
+                (lane as u16) << 12 | if lane % 2 == 0 { 63 } else { 63 << 6 },
+            );
+        }
+        write(&mut device, DISPLAY_PCM_CONTROL, 1);
+        write(&mut device, DISPLAY_PCM_PAGE, 4);
+        let first = device.mix_refresh(&memory);
+        assert_eq!(first[0], [1476, -2068]);
+        assert_eq!(first[1], [32767, -32768]);
+        assert_eq!(first, device.mix_refresh(&memory));
+        for _ in 0..5 {
+            device.advance_frame();
+        }
+        let wrap = device.mix_refresh(&memory);
+        assert_eq!(wrap[95], first[0]);
+        assert_eq!(wrap[96], [492, -2068]);
+        assert_eq!(device.pcm.get().block, 250);
+        assert_eq!(device.pcm.get().pending, 1);
     }
 
     #[test]

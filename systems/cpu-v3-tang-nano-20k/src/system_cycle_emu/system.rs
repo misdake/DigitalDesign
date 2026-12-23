@@ -61,6 +61,8 @@ pub struct Observation<'a> {
     pub gpu_phase: u8,
 }
 pub struct Step {
+    /// One HDMI PCM16 stereo frame when a sample packet is issued.
+    pub audio_sample: Option<[i16; 2]>,
     pub instant: Instant,
     pub cpu: Option<cpu_v3::CpuV3CoreOutputValue>,
     pub display: ControlOutput,
@@ -457,6 +459,11 @@ impl System {
             self.inputs.clock(s.bus.index, s.bus.channel, s.bus.write);
             self.memory.commit_logic(s.memory);
         }
+        let audio_sample = if e.pixel_rise {
+            self.display.audio_sample()
+        } else {
+            None
+        };
         self.display.clock(
             Edges {
                 logic_rise: e.logic_rise,
@@ -488,6 +495,7 @@ impl System {
         }
         assert_eq!(self.clock.advance(), e);
         Ok(Step {
+            audio_sample,
             gpu_commands,
             gpu_trace,
             native,

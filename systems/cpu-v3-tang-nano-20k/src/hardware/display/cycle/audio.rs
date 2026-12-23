@@ -94,6 +94,13 @@ pub(super) struct AudioPixel {
 }
 
 impl AudioPixel {
+    // One sample pair per Audio Sample Packet, after clipping. During an
+    // underrun the packet actually carries zero, even if old samples remain.
+    pub fn sample(&self, h: u16) -> Option<[i16; 2]> {
+        (self.due && matches!(h, 97 | 129))
+            .then_some([(self.packet >> 8) as i16, (self.packet >> 32) as i16])
+    }
+
     pub fn address(self, h: u16) -> Option<u16> {
         if h < 144 && self.loaded[1] != self.released {
             Some(400 + (h & 3) * 4 + u16::from(self.pair / 2))
@@ -266,6 +273,7 @@ mod tests {
         };
         let mut beats = 0;
         let mut pages = 0;
+        let mut captured = Vec::new();
         let mut packets = [0u64; 2];
         for clock in 0..10000 {
             input.reset = clock < 4;
@@ -284,6 +292,9 @@ mod tests {
             input.memory_last = beats == 1;
             let out = display.outputs(&input);
             let h = out.pixel.h_count;
+            if let Some(pair) = display.audio_sample() {
+                captured.push(pair);
+            }
             display.clock(edges, &input);
             if beats > 0 {
                 beats -= 1;
@@ -314,6 +325,7 @@ mod tests {
                 if h == 159 && packets[0] != 0 {
                     let samples = packets.map(|pkt| ((pkt >> 8) as i16, (pkt >> 32) as i16));
                     assert_eq!(samples, [(1476, -2068), (32767, -32768)]);
+                    assert!(captured.ends_with(&samples.map(|(l, r)| [l, r])));
                     return;
                 }
             }

@@ -75,6 +75,16 @@ impl DisplayControl {
     pub fn line_word(&self, bank: usize, address: u16) -> RamWord {
         self.ram.peek(bank, address)
     }
+    /// Sample on pixel rises only, before advancing this component.
+    pub(crate) fn audio_sample(&self) -> Option<[i16; 2]> {
+        let timing = self.timing.outputs();
+        if timing.pixel_reset {
+            None
+        } else {
+            self.pcm.sample(timing.h_count)
+        }
+    }
+
     /// Passive current read ports. These never advance the RAM or pixel calendar.
     pub fn read_ports(&self) -> PixelReadOutput {
         let timing = self.timing.outputs();

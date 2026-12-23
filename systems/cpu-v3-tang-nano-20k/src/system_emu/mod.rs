@@ -377,6 +377,11 @@ impl CpuV3SystemEmu {
                 device == DISPLAY_DEVICE && self.display().watch_needs_vblank(channel, expected)
             })
     }
+    /// PCM16 stereo for this refresh. Sample before advancing VBlank.
+    pub fn audio_refresh(&self) -> [[i16; 2]; 800] {
+        self.display().mix_refresh(&self.physical_memory())
+    }
+
     pub fn display_state(&self) -> DisplayState {
         let d = self.display();
         DisplayState {
