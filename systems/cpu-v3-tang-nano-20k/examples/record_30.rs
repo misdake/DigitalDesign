@@ -1,5 +1,5 @@
-//! Record a 30 Hz application at two refreshes per presentation.
-//! Arguments: boot.bin output-prefix frame-count [input.txt]
+//! Record a 30 Hz application or sample every refresh with --60.
+//! Arguments: boot.bin output-prefix frame-count [--60] [input.txt]
 //! Each input line sets "frame buttons-hex left-x" until the next event.
 use cpu_v3_tang_nano_20k::{
     audio::Recorder,
@@ -26,6 +26,8 @@ fn record() {
     let image = fs::read(args.next().expect("boot.bin")).unwrap();
     let prefix = args.next().expect("output prefix");
     let frames = args.next().expect("frame count").parse::<usize>().unwrap();
+    let mut args = args.peekable();
+    let every_refresh = args.next_if(|s| s == "--60").is_some();
     let input = args
         .next()
         .map(|p| fs::read_to_string(p).unwrap())
@@ -62,7 +64,7 @@ fn record() {
             right: [128; 2],
             left: [lx, 128],
         }));
-        for tick in 0..2 {
+        for tick in 0..if every_refresh { 1 } else { 2 } {
             sim.run(2_000_000).unwrap();
             assert!(
                 sim.gpu().last_error().is_none(),
@@ -72,11 +74,10 @@ fn record() {
             assert!(sim.waiting_for_vblank(), "no wait {f} {tick}");
             audio.write(&sim.audio_refresh()).unwrap();
             sim.advance_host_time(Duration::from_nanos(16_666_667));
-            assert_eq!(
-                sim.advance_vblank(),
-                tick == 1,
-                "unexpected presentation at {f} {tick}"
-            );
+            let shown = sim.advance_vblank();
+            if !every_refresh {
+                assert_eq!(shown, tick == 1, "unexpected presentation at {f} {tick}");
+            }
         }
         rgb.clear();
         for p in sim.render_active_framebuffer_synced() {

@@ -163,9 +163,13 @@ cargo run --release -p cpu-v3-tang-nano-20k --features geometry-control-upload -
 ffmpeg -n -f rawvideo -pixel_format rgb24 -video_size 400x240 -framerate 30 -i target/flight.rgb -i target/flight.wav -vf scale=1600:960:flags=neighbor -c:v libx264 -crf 14 -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart target/flight.mp4
 ```
 
-The recorder runs the application, advances two simulated refreshes per
-picture and records 1,600 stereo frames with it. With geometry upload enabled,
-explicit vertex-only programs can run on the GP cycle core inside the
+By default the recorder advances two simulated refreshes per picture and
+records 1,600 stereo frames with it. For Soldier or other mixed rates, pass
+`--60` after the frame count and before the input file. This samples every
+refresh, including held pictures, with 800 stereo frames. Use 60 as the
+FFmpeg input frame rate and specify events in refresh units.
+
+With geometry upload enabled, explicit vertex-only programs can run on the GP cycle core inside the
 functional renderer. Use full cycle EMU for replaced triangle code, custom
 World programs or programs with variable output counts.
 

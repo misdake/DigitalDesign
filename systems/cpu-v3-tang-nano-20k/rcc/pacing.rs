@@ -13,6 +13,10 @@ pub fn wait_30(start: u16) {
 // Fixed 400x240 board slots. SDK swap chains can use wait_30 separately.
 pub fn pacing_present(slot: u16, start: u16) {
     wait_30(start);
+    present_next(slot);
+}
+
+pub fn present_next(slot: u16) {
     dev_send(3, 1, 0);
     dev_send(3, 2, 32 + (slot << 1));
     dev_send(3, 4, 0);
