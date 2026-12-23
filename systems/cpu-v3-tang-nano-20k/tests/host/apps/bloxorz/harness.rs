@@ -152,10 +152,10 @@ pub(super) fn application_case(
     let source = prepare_source(source, probe, case.entry, case.edit, case.observe_pose);
     std::fs::write(out.join("compiled-main.rs"), &source).unwrap();
     let mut options = rcc_backend::CompilerOptions::for_separate_code_and_data_segments(0);
-    // Match the ordinary application's working-buffer bank. Frozen fixture
-    // assets remain at their explicit high-memory addresses.
+    // The score occupies the low bank. Place prepared draws between the
+    // UI atlas and the background, as in the production image.
     options.asset_banks = vec![rcc::frontend::static_assets::AssetBank {
-        bytes: 0x100000..0x400000,
+        bytes: 0x500000..0x580000,
     }];
     if let Some(enabled) = case.automatic_inline {
         options.inline.automatic = enabled;
@@ -202,6 +202,12 @@ pub(super) fn application_case(
     }
     let frontend_static_words = ir.debug.static_data_end;
     for buffer in &ir.assets.buffers {
+        assert!(
+            resources.iter().all(|(base, data)| {
+                buffer.address + buffer.bytes <= *base || *base + data.len() <= buffer.address
+            }),
+            "working buffer overlaps an asset"
+        );
         resources.push((buffer.address, vec![0; buffer.bytes]));
     }
     let (program, inline) =

@@ -24,6 +24,8 @@ mod gamepad;
 use gamepad::*;
 mod boot_resources;
 use boot_resources::*;
+mod sound;
+use sound::Sound;
 mod session;
 use session::*;
 mod shadow;
@@ -1173,6 +1175,7 @@ fn run(limit: u16) {
     shadow_invalidate();
     RENDER_STATE.resting_block.cell = 0;
     gamepad_init();
+    let mut sound = Sound::start();
     let mut clock = FrameClock {
         previous: time_milliseconds(),
     };
@@ -1182,7 +1185,10 @@ fn run(limit: u16) {
     loop {
         shadow_batch_frame();
         signal(4, number);
+        let phase = GAME_SESSION.animation.phase;
+        let age = GAME_SESSION.motion.elapsed;
         advance_gameplay(&mut clock);
+        sound.update(&GAME_SESSION, phase, age);
         if camera_level != GAME_SESSION.motion.level {
             static_scene.valid = false;
             camera_level = GAME_SESSION.motion.level;

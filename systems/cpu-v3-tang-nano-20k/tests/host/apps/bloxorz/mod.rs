@@ -28,6 +28,7 @@ mod goal_cases;
 mod hud_cases;
 
 mod atlas;
+mod audio;
 mod batch_cost;
 mod buttons;
 mod cpu_emu;

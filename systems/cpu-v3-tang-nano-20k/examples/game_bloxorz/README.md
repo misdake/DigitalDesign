@@ -28,6 +28,27 @@ require release. Ordinary rendering always shows the current level; optional DRA
 & scripts/run-cargo.ps1 -Subcommand test -Label bloxorz-rtt -CargoArgs @('-p','cpu-v3-tang-nano-20k','--test','host','gpu_pipeline::bloxorz::')
 ```
 
+## Sound
+
+The [score](tools/soundtrack.py) uses NumPy to render a 12-bar, 93.75 BPM
+loop and seven stone cues at build time. Rolls use a single muted contact.
+Larger events add loose grit, edge resonances and short room reflections.
+Fixed seeds keep the cues reproducible. The low asset bank holds 360 pages
+of music, one silent page and 23 pages of effects (3 MiB total). No external
+music files or runtime synthesizer are needed.
+
+[Sound](rcc/sound.rs) streams music on Display voice 0 throughout play,
+fades and restarts. Voice 1 queues the next effect page without blocking.
+A roll queues its impact at the 154 ms switch edge to allow for the
+85.33 ms page boundary. Flat and upright landings sound different. A
+triggered plate adds a latch to the impact. Entry, goal, split and falling
+use separate cues. The loop resumes at sample zero without an inserted gap.
+
+Use a board image with [Display PCM](../../docs/audio.md) enabled. For
+functional playback, use the recorder's `--60` mode. The host regression
+`bloxorz::audio::` solves the first stage, holds directions across rolls
+and presses the first soft switch on the next stage.
+
 The explicit `gpu_renderer_bloxorz` selector pins column layout and RGB565 column
 layout ABI2; diagnostic command versions come from the canonical capture ABI
 definitions rather than an application-local number. It checks actual RCC library

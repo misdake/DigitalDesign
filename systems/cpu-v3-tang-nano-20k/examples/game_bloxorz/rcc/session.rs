@@ -46,6 +46,9 @@ pub enum RollOutcome {
     Split = 3,
 }
 
+// A switch takes effect 70% of the way through a 220 ms roll.
+pub const CONTACT_MS: u16 = 154;
+
 impl AnimationPhase {
     pub fn goal_aperture_open(self) -> bool {
         self == Self::GoalDrop || self == Self::GoalLand || self == Self::GoalClose
@@ -352,7 +355,7 @@ impl BloxorzSession {
     }
 
     pub fn visual_mask(&self) -> u16 {
-        if self.motion.elapsed < 154 {
+        if self.motion.elapsed < CONTACT_MS {
             self.motion.previous_mask
         } else {
             self.rules.bridge_mask
@@ -732,10 +735,10 @@ impl BloxorzSession {
         if mode == AnimationPhase::Play {
             return;
         }
-        if mode != AnimationPhase::Roll && self.motion.elapsed < 154 {
+        if mode != AnimationPhase::Roll && self.motion.elapsed < CONTACT_MS {
             self.motion.elapsed += dt;
-            if self.motion.elapsed > 154 {
-                self.motion.elapsed = 154;
+            if self.motion.elapsed > CONTACT_MS {
+                self.motion.elapsed = CONTACT_MS;
             }
         }
         self.animation.elapsed += dt;

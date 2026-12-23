@@ -43,6 +43,7 @@ import ui_font as H
 C = module("blox_goal_carrier", Path(__file__).with_name("goal_carrier.py"))
 F = module("blox_ground_batches", Path(__file__).with_name("ground_batches.py"))
 import atlas_borders as A
+import soundtrack
 
 def compact_level(words):
     assert len(words)==8+words[6]*8 and words[6]<=150 and words[5]<512
@@ -314,7 +315,10 @@ pub const BLOX_TEXTURE_DESC:TextureDesc=TextureDesc::from_memory(
 );
 pub const BLOX_UI_DESC:UiAtlasDesc=unsafe{UiAtlasDesc::from_asset(BLOX_UI_BYTES)};
 """
-    (output/'renderer_assets.rs').write_text(constants)
+    audio, audio_constants = soundtrack.bake(output)
+    R.validate_asset_range(audio['address'], audio['bytes'])
+    manifest['resources'].append(audio)
+    (output/'renderer_assets.rs').write_text(constants + audio_constants)
     for r in manifest['resources']:
         data=(output/r['file']).read_bytes();r.update(bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
         assert r['address']+len(data)<=0x600000 or 0x680000<=r['address']<r['address']+len(data)<=0x7df800
@@ -327,7 +331,7 @@ pub const BLOX_UI_DESC:UiAtlasDesc=unsafe{UiAtlasDesc::from_asset(BLOX_UI_BYTES)
         bounds=[[-16,-1,-6],[16,1,6]], cameras=[W.camera(l["width"],l["depth"]) for l in chosen], pixel_reference=dict(aspect="5:3", texture_sha256=hashlib.sha256((output/'texture.bin').read_bytes()).hexdigest(), background_srgb="#2c2620"))
     from atlas_borders import contract
     manifest['main_atlas']=contract()
-    for path in [Path(__file__).resolve(),Path(__file__).with_name("web_scene.py"),Path(__file__).with_name("atlas_borders.py"),Path(__file__).with_name("source_photos.py"),Path(__file__).with_name("markers.py"),Path(__file__).with_name("goal_carrier.py"),Path(__file__).with_name("ground_batches.py"),*H.SOURCES,background,*A.source.ROOT.glob('*.jpg'),SYSTEM/'tools/gpu_mesh_layout.py',SYSTEM/'tools/gpu_texture_layout.py',SYSTEM/'applications/bloxorz/tools/batch-scene.py',SYSTEM/'applications/bloxorz/tools/static-scene.py',SYSTEM/'applications/bloxorz/assets/reference.txt',SYSTEM/'applications/bloxorz/rcc/bloxorz_core.rs',SYSTEM/'applications/bloxorz/geometry.rs',SYSTEM/'examples/demo_box_rabbit/tools/assets.py']:
+    for path in [Path(__file__).resolve(),Path(soundtrack.__file__),Path(__file__).with_name("web_scene.py"),Path(__file__).with_name("atlas_borders.py"),Path(__file__).with_name("source_photos.py"),Path(__file__).with_name("markers.py"),Path(__file__).with_name("goal_carrier.py"),Path(__file__).with_name("ground_batches.py"),*H.SOURCES,background,*A.source.ROOT.glob('*.jpg'),SYSTEM/'tools/gpu_mesh_layout.py',SYSTEM/'tools/gpu_texture_layout.py',SYSTEM/'applications/bloxorz/tools/batch-scene.py',SYSTEM/'applications/bloxorz/tools/static-scene.py',SYSTEM/'applications/bloxorz/assets/reference.txt',SYSTEM/'applications/bloxorz/rcc/bloxorz_core.rs',SYSTEM/'applications/bloxorz/geometry.rs',SYSTEM/'examples/demo_box_rabbit/tools/assets.py']:
         manifest['sources'][path.relative_to(SYSTEM.parents[1]).as_posix()]=hashlib.sha256(path.read_bytes()).hexdigest()
     (output/'assets.json').write_text(json.dumps(manifest,indent=2)+'\n')
 

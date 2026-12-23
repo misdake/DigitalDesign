@@ -31,6 +31,7 @@ pub const APPLICATIONS: &[Definition] = &[Definition {
         manifest_sources: true,
         inputs: &[
             "tools/gpu_texture_layout.py",
+            "examples/game_bloxorz/tools/soundtrack.py",
             "applications/rendering/tools/minimal_assets.py",
             "applications/bloxorz/tools/batch-scene.py",
             "applications/bloxorz/tools/static-scene.py",
