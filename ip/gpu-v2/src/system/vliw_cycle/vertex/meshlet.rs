@@ -118,7 +118,7 @@ impl Meshlet {
             i.dma_address & 768 == 0 && (i.dma_address & 128 != 0) != self.active_slot;
         let inactive_metadata =
             (i.dma_address & 1023) >> 3 == 32 && (i.dma_address & 4 != 0) != self.active_slot;
-        let cp_region = (i.dma_address & 511) >> 6 == 7
+        let cp_region = (i.dma_address & 511) >= crate::system::scratch::SEGMENTS
             || (i.dma_address & 511) >> 6 == 4 && (i.dma_address >> 3) & 7 != 0;
         let safe = self.phase == Phase::Idle || inactive_payload || inactive_metadata || cp_region;
         (
@@ -138,7 +138,10 @@ impl Meshlet {
                 word_ready: i.word_ready,
                 meshlet_reset: self.phase == Phase::Check,
                 vertex_count: self.vertices,
-                uniform_base: self.uniform_base,
+                uniform_base: crate::system::scratch::resolve_block(
+                    self.uniform_base,
+                    self.active_slot,
+                ),
                 config_base: 129 + u16::from(self.active_slot) * 2,
                 vertex_base: u16::from(self.active_slot) * 128,
                 mesh_color: i.mesh_color,
@@ -286,7 +289,7 @@ impl Meshlet {
                     check(
                         self.vertices <= 64
                             && self.triangles <= 96
-                            && self.uniform_base >> 2 == 5
+                            && crate::system::scratch::valid_block(self.uniform_base)
                             && (self.triangles == 0
                                 || self.vertices != 0
                                     && u16::from(self.index_cursor)

@@ -389,7 +389,7 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
             shift: 8,
             normal18: false,
             billboard: false,
-            uniform: 0,
+            uniform_selector: 20,
             rgb,
             cull: false,
         };

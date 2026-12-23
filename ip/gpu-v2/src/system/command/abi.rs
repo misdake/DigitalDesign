@@ -66,9 +66,7 @@ impl Command {
         if !source.is_multiple_of(bytes)
             || end > 0x800000
             || !destination_qword.is_multiple_of(4)
-            || !((dst >= 66 && dst + bytes / 32 <= 80)
-                || ((80..=92).contains(&dst) && dst.is_multiple_of(4) && bytes == 128)
-                || (dst == 95 && bytes == 32))
+            || !crate::system::scratch::data_slots(dst, bytes / 32)
         {
             return Err("copy range");
         }
@@ -120,20 +118,35 @@ impl Command {
     pub const fn set_scene() -> Self {
         Self((5 << 28) | 128 | 95)
     }
+    /// Scene16 in any application-owned slot.
+    pub fn set_scene_at(qword: u16) -> Result<Self, &'static str> {
+        Ok(Self(Self::set(5, qword, 32)?.0 | 128))
+    }
     /// Material24 at byte8 of a 32-byte block. The leading qword is skipped.
     pub fn set_material(qword: u16) -> Result<Self, &'static str> {
-        let slot = qword / 4;
-        if !qword.is_multiple_of(4) || !((66..80).contains(&slot) || matches!(slot, 83 | 87)) {
-            return Err("material slot");
-        }
-        Ok(Self((6 << 28) | 128 | u32::from(slot)))
+        Ok(Self(Self::set(6, qword, 32)?.0 | 128))
     }
     fn set(op: u32, qword: u16, bytes: u32) -> Result<Self, &'static str> {
         let dst = qword as u32 / 4;
-        if !qword.is_multiple_of(4) || dst < 66 || dst + bytes / 32 > 80 {
+        if !qword.is_multiple_of(4) || !crate::system::scratch::data_slots(dst, bytes / 32) {
             return Err("state slot");
         }
         Ok(Self((op << 28) | dst))
+    }
+    /// Validate descriptor fields shared by functional and cycle execution.
+    /// Bit 7 selects the short scene/material form, except on ranged UI draws
+    /// where bits 26:7 hold two cell indices. Only a full Global spans two slots.
+    pub(crate) fn object_slot(self) -> Option<usize> {
+        let slot = self.0 & 127;
+        let payload = self.0 & 0x0fff_ffff;
+        let count = match self.0 >> 28 {
+            5 if payload < 128 => 2,
+            5 | 6 if payload < 256 => 1,
+            10..=12 if payload < 128 => 1,
+            11 if payload & (1 << 27) != 0 => 1,
+            _ => return None,
+        };
+        crate::system::scratch::data_slots(slot, count).then_some(slot as usize)
     }
     pub const FLUSH: Self = Self(7 << 28);
     /// Only after WAIT(all); independent of SET_RENDER and framebuffer FLUSH.
@@ -440,6 +453,29 @@ mod tests {
         assert!(CommandSlice::decode(0, 31).is_err());
     }
     #[test]
+    fn last_data_slot_accepts_short_objects_but_not_a_full_global() {
+        let last = 460;
+        for word in [
+            Command::set_scene_at(last).unwrap(),
+            Command::set_material(last).unwrap(),
+            Command::set_render(last).unwrap(),
+            Command::set_target(last).unwrap(),
+            Command::ui_grid_range(last, 1, 750).unwrap(),
+            Command::memcpy(last).unwrap(),
+        ] {
+            assert_eq!(word.object_slot(), Some(115));
+        }
+        for word in [
+            0x5000_0073,
+            0x6000_0173,
+            0xa000_00f3,
+            0xb000_00f3,
+            0xc000_0074,
+        ] {
+            assert_eq!(Command(word).object_slot(), None);
+        }
+    }
+    #[test]
     fn compact_encoding_and_ranges() {
         assert_eq!(Command::TEX_INVALIDATE.0, 9 << 28);
         assert_eq!(
@@ -464,8 +500,10 @@ mod tests {
         assert!(Command::dma_local(0x50020, 272, 64).is_err());
         assert!(Command::dma_local(0x50020, 272, 32).is_ok());
         assert!(Command::dma_local(0x50040, 272, 64).is_ok());
-        assert!(Command::dma_local(0, 448, 128).is_err());
-        assert!(Command::dma_local(0, 324, 128).is_err());
+        assert!(Command::dma_local(0, 448, 128).is_ok());
+        assert!(Command::dma_local(0, 452, 128).is_err());
+        assert!(Command::dma_local(0, 464, 32).is_err());
+        assert!(Command::dma_local(0, 324, 128).is_ok());
         assert!(Command::dma_meshlet(0x7fff80, 0, 128).is_err());
         assert_eq!(
             Command::dma_meshlet(0x240000, 1, 1024).unwrap().0,
@@ -487,7 +525,7 @@ mod tests {
     fn memcpy_contract_and_descriptor() {
         assert_eq!(Command::memcpy(272).unwrap().0, 0xc0000044);
         assert!(Command::memcpy(271).is_err());
-        assert!(Command::memcpy(320).is_err());
+        assert!(Command::memcpy(464).is_err());
         for (src, dst, bytes) in [(0, 0x7ffe00, 512), (0x200000, 0x400000, 0x100000)] {
             let data = memcpy_params(src, dst, bytes).unwrap();
             let descriptor = u64::from_le_bytes(data[..8].try_into().unwrap());

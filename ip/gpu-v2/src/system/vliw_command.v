@@ -57,7 +57,7 @@ module gpu_v2_vliw_command(
  wire work_valid,work_ready,work_mesh,work_slot,work_busy,work_done,dma_idle,dma_fault,mesh_loading;
  wire[21:0]work_source;wire[6:0]work_destination;wire[1:0]work_size;wire[2:0]work_blocks;
  wire cache_valid,cache_ready,cache_bank,cache_done,cache_done_bank;wire[21:0]cache_source;
- wire mesh_begin,mesh_done,mesh_slot,mesh_begin_slot,mesh_done_slot,uniform_done;wire[1:0]uniform_bank;
+ wire mesh_begin,mesh_done,mesh_slot,mesh_begin_slot,mesh_done_slot,local_done;wire[8:0]local_span;
 `ifdef GPU_V2_CONTROL_UPLOAD
  wire program_we;wire [6:0] draw_entry;
 `endif
@@ -103,7 +103,7 @@ module gpu_v2_vliw_command(
  .cache_valid(cache_valid),.cache_ready(cache_ready),.cache_source(cache_source),.cache_bank(cache_bank),.cache_done(cache_done),.cache_done_bank(cache_done_bank),
  .work_valid(processor_work_valid),.work_ready(work_ready),.work_mesh(processor_work_mesh),.work_source(processor_work_source),.work_destination(processor_work_destination),.work_size(processor_work_size),.work_blocks(processor_work_blocks),.work_slot(processor_work_slot),
  .work_busy(work_busy),.dma_idle(dma_idle),.dma_fault(dma_fault),.mesh_loading(mesh_loading),.mesh_begin(mesh_begin),.mesh_done(mesh_done),.mesh_slot(mesh_slot),.mesh_begin_slot(mesh_begin_slot),.mesh_done_slot(mesh_done_slot),
- .uniform_done(uniform_done),.uniform_bank(uniform_bank),.header_we(header_we),.header_slot(dma_addr[2]),.header_data(dma_data),
+ .local_done(local_done),.local_span(local_span),.header_we(header_we),.header_slot(dma_addr[2]),.header_data(dma_data),
  .cfg_far_z(cfg_far_z),.cfg_lod_bias(cfg_lod_bias),
  .texture_base(texture_base),.texture_n(texture_n),.texture_min_n(texture_min_n),.texture_mip(texture_mip),.texture_rgba4444(texture_rgba4444),.texture_clamp(texture_clamp),.texture_filter(texture_filter),.texture_fb400240(texture_fb400240),
  .color_base(color_base),.depth_base(depth_base),.mesh_color(mesh_color),.world_transform(world_transform),
@@ -127,7 +127,7 @@ module gpu_v2_vliw_command(
 `ifdef GPU_V2_CONTROL_UPLOAD
  .program_we(program_we),
 `endif
- .uniform_done(uniform_done),.uniform_bank(uniform_bank),.dma_we(dma_we),.dma_addr(dma_local_addr),.dma_data(dma_data),
+ .local_done(local_done),.local_span(local_span),.dma_we(dma_we),.dma_addr(dma_local_addr),.dma_data(dma_data),
  .request_valid(control_request_valid),.request_ready(control_request_ready),.request_address(control_request_address),.request_count(control_request_count),
  .response_valid(control_response_valid),.response_last(control_response_last),.response_error(control_response_error),.response_bad(control_response_bad),.response_data(control_data),.idle(dma_idle),.fault(dma_fault));
  wire texture_request_valid;

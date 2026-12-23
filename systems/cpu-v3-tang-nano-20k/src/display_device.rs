@@ -20,6 +20,54 @@ pub const DISPLAY_CONTROL: u8 = 3;
 /// Read active format; write staged format. Bit 0 selects linear RGB565.
 /// NEXT_SWAP snapshots this bit together with the framebuffer address.
 pub const DISPLAY_COLOR_FORMAT: u8 = 4;
+/// Voice in bits 13:12, right in 11:6, left in 5:0. Wait for status bit 0 to clear.
+pub const DISPLAY_PCM_GAIN: u8 = 5;
+/// Voice in bits 11:10 and physical 8 KiB page number in 9:0.
+pub const DISPLAY_PCM_PAGE: u8 = 6;
+/// Write to start. Read DMA block, pending mask, underrun and gain-busy.
+pub const DISPLAY_PCM_CONTROL: u8 = 7;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PcmPages {
+    pub enabled: bool,
+    pub active: [u16; 4],
+    next: [u16; 4],
+    pub pending: u8,
+    pub block: u8,
+}
+
+impl PcmPages {
+    pub fn status(&self) -> u16 {
+        (u16::from(self.block) << 8) | (u16::from(self.pending) << 2)
+    }
+
+    // The final read publishes the old pending set. A simultaneous write to
+    // an empty slot must remain pending until the next complete page.
+    pub fn step(&mut self, completed_group: bool, write: Option<u16>) {
+        let occupied = self.pending;
+        if completed_group {
+            self.block = self.block.wrapping_add(1);
+            if self.block == 0 {
+                for lane in 0..4 {
+                    if occupied & (1 << lane) != 0 {
+                        self.active[lane] = self.next[lane];
+                    }
+                }
+                self.pending = 0;
+            }
+        }
+        if let Some(data) = write {
+            let lane = usize::from((data >> 10) & 3);
+            let page = data & 1023;
+            if !self.enabled {
+                self.active[lane] = page;
+            } else if occupied & (1 << lane) == 0 {
+                self.next[lane] = page;
+                self.pending |= 1 << lane;
+            }
+        }
+    }
+}
 pub const DISPLAY_RGB565: u16 = 0;
 pub const DISPLAY_LINEAR_RGB565: u16 = 1;
 
@@ -37,6 +85,8 @@ const MAX_FRAMEBUFFER_BASE: u32 = (1 << 22) - FRAMEBUFFER_WORDS;
 /// Host-side model of the frame-index and framebuffer-swap registers.
 #[derive(Clone)]
 pub struct DisplayDevice {
+    pcm: Cell<PcmPages>,
+    gains: [u16; 4],
     frame_index: Cell<u16>,
     active_base: Cell<u32>,
     front_valid: Cell<bool>,
@@ -57,6 +107,8 @@ pub struct DisplayDevice {
 impl Default for DisplayDevice {
     fn default() -> Self {
         Self {
+            pcm: Cell::default(),
+            gains: [0; 4],
             frame_index: Cell::new(0),
             active_base: Cell::new(FRAMEBUFFER_A_BASE_WORD),
             front_valid: Cell::new(false),
@@ -77,6 +129,12 @@ impl Default for DisplayDevice {
 }
 
 impl DisplayDevice {
+    /// Active physical pages, in voice order, at the last simulated frame boundary.
+    pub fn pcm_pages(&self) -> Option<[u16; 4]> {
+        let pcm = self.pcm.get();
+        pcm.enabled.then_some(pcm.active)
+    }
+
     pub(crate) fn with_pause_on_frame_index_wait(enabled: bool) -> Self {
         Self {
             pause_on_frame_index_wait: enabled,
@@ -124,6 +182,15 @@ impl DisplayDevice {
 
     /// Advances through one vblank event and atomically applies a pending base.
     pub fn advance_frame(&self) -> bool {
+        // Functional SIM advances at 60 Hz. One frame consumes 800 samples.
+        // It has no MC contention, waveform output or mailbox latency.
+        let mut pcm = self.pcm.get();
+        if pcm.enabled {
+            for _ in 0..50 {
+                pcm.step(true, None);
+            }
+            self.pcm.set(pcm);
+        }
         self.frame_index.set(self.frame_index.get().wrapping_add(1));
         self.frame_index_observed.set(false);
         self.waiting_for_vblank.set(false);
@@ -186,6 +253,7 @@ impl Device for DisplayDevice {
             DISPLAY_FRAMEBUFFER_LOW => self.active_base.get() as u16,
             DISPLAY_FRAMEBUFFER_HIGH => (self.active_base.get() >> 16) as u16,
             DISPLAY_CONTROL => self.status(),
+            DISPLAY_PCM_CONTROL => self.pcm.get().status(),
             DISPLAY_COLOR_FORMAT => u16::from(self.active_linear.get()),
             _ => 0,
         }
@@ -207,6 +275,11 @@ impl Device for DisplayDevice {
             }
             DISPLAY_CONTROL if value == DISPLAY_NEXT_SWAP => self.submit_swap(),
             DISPLAY_COLOR_FORMAT => self.shadow_linear.set(value & 1 != 0),
+            DISPLAY_PCM_PAGE => self.pcm.get_mut().step(false, Some(value)),
+            DISPLAY_PCM_CONTROL => self.pcm.get_mut().enabled = true,
+            DISPLAY_PCM_GAIN if value >> 12 < 4 => {
+                self.gains[usize::from(value >> 12)] = value & 4095
+            }
             _ => (),
         }
     }
@@ -295,5 +368,24 @@ mod tests {
         device.advance_frame();
         assert_eq!(device.frame_index(), 0);
         assert_eq!(device.active_base(), FRAMEBUFFER_A_BASE_WORD);
+    }
+
+    #[test]
+    fn pcm_page_boundary_uses_the_previous_queue() {
+        let mut p = PcmPages::default();
+        p.step(false, Some(23));
+        p.enabled = true;
+        p.step(false, Some(1023));
+        p.step(false, Some(0));
+        p.block = 255;
+        assert_eq!(p.status(), 0xff04);
+        p.step(true, Some(1 << 10 | 621));
+        assert_eq!(p.active, [1023, 0, 0, 0]);
+        assert_eq!(p.status(), 8);
+        for _ in 0..256 {
+            p.step(true, None);
+        }
+        assert_eq!(p.active, [1023, 621, 0, 0]);
+        assert_eq!(p.status(), 0);
     }
 }

@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/frontend/vliw/vertex"))
 import resident_program
+import control64
 
 TB = r"""
 `timescale 1ns/1ps
@@ -16,6 +17,7 @@ reg clk=0,reset=1,ce=1,start=0,clear=0,world=0,bb=0,vertical=0;
 reg program_we=0,dma_we=0,ready=1;
 reg[6:0] count=1;
 reg[6:0] entry=0;
+reg[8:0] cfg_base=128;
 reg[9:0] addr;
 reg[63:0] data;
 wire busy,done,emit;
@@ -23,11 +25,11 @@ wire[35:0] value;
 wire[6:0] published;
 wire[2:0] error;
 reg[63:0] rom[0:511];
-integer i,j,ticks,edges,light,stores;
+integer i,j,ticks,edges,light,stores,paired_writes;
 GSR GSR(.GSRI(1'b1));
 shared_frontend #(.SP_COMPACT(1),.RESULT_COMPACT(1),.BOUNDS_CULL(1),.WORLD_PREPARE(1)) dut(
 .clk(clk),.reset(reset),.ce(ce),.mesh_color(32'hffffffff),.start_v(start),.start_t(1'b0),
-.meshlet_reset(clear),.vertex_count(count),.vertex_base(10'd0),.config_base(9'd128),
+.meshlet_reset(clear),.vertex_count(count),.vertex_base(10'd0),.config_base(cfg_base),
 .world_transform(world),.billboard_vertical(vertical),.vertex_billboard(bb),.uniform_base(6'd20),
 .triangle_descriptor(32'd0),.cull_negative(1'b0),.program_we(program_we),.draw_entry(entry),
 .dma_addr(addr),.dma_data(data),.dma_we(dma_we),.output_ready(ready),.packet_ready(1'b1),
@@ -41,19 +43,23 @@ end endtask
 task run(input integer id,input integer n,input integer e,input integer flags);begin
  count=n;entry=e;world=flags[0];bb=flags[1];vertical=flags[2];
  clear=1;tick;clear=0;start=1;tick;start=0;ticks=0;edges=0;stores=0;light=0;
+ // Stress the opposite page's DMA write port during indexed reads.
+ dma_we=flags[3];paired_writes=0;
  while(!done && ticks<5000)begin
   ticks=ticks+1;ce=ticks%7!=2;ready=ticks%5!=3;#1;
   if(dut.step)begin
    edges=edges+1;
+   if(dut.sp.re && dut.sp.work_we)paired_writes=paired_writes+1;
    if(emit)$display("E %0d %h",id,value);
    if(dut.matrix_write)stores=stores+1;
    if(dut.prepared_light_we)light=light+1;
   end
   tick;
  end
+ if(flags[3] && paired_writes!=1)$fatal(1,"missing paired right read/work write");
  if(done!==1||error!==0)$fatal(1,"vertex timeout/error");
  $display("D %0d %0d %0d %0d %0d",id,edges,published,stores,light);
- ce=1;ready=1;tick;
+ dma_we=0;ce=1;ready=1;tick;
 end endtask
 initial begin
  tick;tick;reset=0;
@@ -63,6 +69,32 @@ initial begin
 end
 endmodule
 """
+
+
+def check_indexed_encoding():
+    flag = control64.INDEXED_READ
+
+    def reject(fn, *args):
+        try:
+            fn(*args)
+        except ValueError:
+            return
+        raise AssertionError(f'accepted conflicting instruction: {args}')
+
+    for pc in (128, 191, 192, 255, 448, 511):
+        reject(resident_program.vertex, pc, resident_program.INDEXED)
+        if pc < 192:  # The triangle overlay is independent.
+            assert control64.pack(pc, flag | 15) == flag | 15
+        else:
+            assert control64.pack(pc, flag) == flag
+            reject(control64.pack, pc, flag | 3)
+            reject(control64.pack, pc, flag | 12)
+    for pc in (0, 127, 256, 447):
+        reject(control64.pack, pc, flag)
+        reject(control64.pack, pc, flag | 12 | control64.WORK_READ)
+        for op in (3 | control64.WORK_READ, 3 | control64.WORK_WRITE,
+                   12 | control64.WORK_WRITE, 15 | control64.WORK_WRITE):
+            assert control64.pack(pc, flag | op) == flag | op
 
 
 def cases(reuse, short_unlit=False):
@@ -159,6 +191,36 @@ def cases(reuse, short_unlit=False):
                     values += [(-x*scale+cw*a+sh*b)>>16,(-y*scale-ch*b+sw*a)>>16,z,0,t]
             load(0,inputs+[0]*10)
             run(n,54,0,20+24*n,values)
+    # Patch only the test program. Load 1 and a Q16.16 address, then
+    # double ACC on the same edge that samples its previous index.
+    v, idx = resident_program.vertex, resident_program.INDEXED
+    program = [
+        v(0, 'u0', 'u1'), v(1, unpack=3), v(2, write='U0'), v(3, mac=0),
+        v(4, mac=0, acc=1), v(5, idx, idx, acc=2), v(6, unpack=3),
+        v(7, swap=1, unpack=3, write='U1'), v(8, write='U2'),
+        v(9, pack=1), v(10, pack=2, emit=1), v(11, pack=0, emit=1),
+        (12, (1 << 38) | (2 << 35)),  # Emit Z and pack a zero normal.
+        v(13, pack=1, emit=2), v(14, emit=1, flow=4),
+    ]
+    # The independent work write must not steal the indexed right operand.
+    pc, word = program[5]
+    program[5] = (pc, word | control64.WORK_WRITE)
+    lines.append("program_we=1;")
+    for pc, word in program:
+        lines.append(f"addr={pc};data=64'h{control64.pack(pc, word):016x};tick;")
+    lines.append("program_we=0;")
+    for slot in (0, 1):
+        lines.append(f"cfg_base={129+2*slot};")
+        # Exercise both mesh pages and the entire private-data boundary.
+        # Row 384 used to select work RAM on R. Neither bank may alias it.
+        for row in (0, 127, 128, 135, 255, 264, 319, 383, 384, 447, 448, 463):
+            physical = slot*128 + (row & 127) if row < 256 else row
+            lo = 0x12340000 + physical
+            hi = lo ^ 0xffffffff
+            load(320, [1, (row << 16) | 0x1234])
+            load(physical, [lo, hi])
+            lines.append(f"addr={(1-slot)*128+(row & 127)};data=64'hbad;")
+            run(1, 32, 8, len(program), [lo, hi, 1, 0, lo])
     return "\n".join(lines),results
 
 
@@ -170,6 +232,7 @@ def main():
     parser.add_argument("--tail", action="store_true")
     parser.add_argument("--shared", action="store_true")
     args = parser.parse_args()
+    check_indexed_encoding()
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
     lines, expected = cases(args.reuse, args.shared and args.tail)

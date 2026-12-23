@@ -99,6 +99,9 @@ impl PixelRead {
         let base = u16::from(input.slot) * 200 + u16::from(input.second) * 100;
         let source = q[usize::from(self.pair_bank)];
         let mut address = [base + u16::from(self.fetch_pair >> 1); 2];
+        if (159..191).contains(&input.h_count) {
+            address = [480 + (input.h_count & 31); 2];
+        }
         let mut address_known = [true; 2];
         let mut address_tainted = [false; 2];
         let index_word = if self.phase == 1 {
@@ -169,7 +172,7 @@ impl PixelRead {
     /// Commit one pixel rise. RAM must commit separately from the same old Q.
     pub fn clock(&mut self, input: &PixelReadInput, q: [RamWord; 2]) {
         if input.pixel_reset || input.h_count == 0 {
-            // Production reset retains bank/raw/R/G/completed-pair registers.
+            self.pair_bank = false;
             self.phase = 0;
             self.fetch_pair = 0;
             return;
@@ -187,8 +190,16 @@ impl PixelRead {
                 1 => self.raw_pair = q[usize::from(self.pair_bank)],
                 2 => self.red = q.map(|word| Precode::from_word(word, 0)),
                 3 => {
-                    self.green = q
-                        .map(|word| Precode::from_word(word, if input.scan_linear { 0 } else { 9 }))
+                    self.green = q.map(|word| {
+                        Precode::from_word(
+                            word,
+                            if input.scan_linear {
+                                0
+                            } else {
+                                super::super::line_buffer::TMDS_PRECODE_BITS
+                            },
+                        )
+                    })
                 }
                 _ => {}
             }

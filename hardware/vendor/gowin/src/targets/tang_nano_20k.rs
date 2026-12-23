@@ -713,7 +713,11 @@ impl TangNano20K {
         if shared_bank_prepare {
             extension = extension
                 .add_cst_constraint(
-                    "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[10:12]C[44:48];",
+                    if writable_geometry {
+                        "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[6:10]C[40:45];"
+                    } else {
+                        "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[10:12]C[44:48];"
+                    },
                 )
                 // The state-to-address path limits the two-bit grid GPU fit.
                 // Keep the existing address-register I/O packing and clocks.
@@ -783,6 +787,10 @@ impl TangNano20K {
             if writable_geometry {
                 extension = extension.add_cst_constraint(
                     "INS_LOC \"u_sdram_bridge/u_controller/state_1_s0\" R[7:12]C[42:46];",
+                );
+                // Keep the SDRAM address-select cone close to the pad registers.
+                extension = extension.add_cst_constraint(
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_4_s0\" R[6:10]C[40:45];",
                 );
             }
             for report in [

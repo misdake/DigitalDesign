@@ -288,9 +288,9 @@ pub fn gpu_encode_memcpy(
     gpu_memcpy_native(out, source, destination, sectors)
 }
 
-/// Write one command naming a 32-byte local staging slot (66 through 79).
+/// Write one command naming a 32-byte local data slot (66 through 115).
 pub fn gpu_encode_memcpy_command(s: Array<GpuStorage>, word: u16, local_slot: u16) -> bool {
-    if !gpu_storage_room(s, word, 2, 2) || local_slot < 66 || local_slot >= 80 {
+    if !gpu_storage_room(s, word, 2, 2) || local_slot < GPU_LOCAL_FIRST || local_slot >= GPU_LOCAL_END {
         return false;
     }
     gpu_store32(s[0u16].cpu.add(word as i16), local_slot, 0xc000);
@@ -337,9 +337,7 @@ pub fn gpu_command_dma(
         return false;
     }
     let block = qword >> 2;
-    if !((block >= 66 && block + (bytes >> 5) <= 80)
-        || (block >= 80 && block <= 92 && block & 3 == 0 && bytes == 128))
-    {
+    if block < GPU_LOCAL_FIRST || block + (bytes >> 5) > GPU_LOCAL_END {
         return false;
     }
     // Alignment guarantees the final burst cannot cross the 8 MiB endpoint.
@@ -388,8 +386,8 @@ pub fn gpu_command_set(out: Ptr, opcode: u16, qword: u16) -> bool {
     if out.addr() == 65535
         || (opcode != 5 && opcode != 6 && opcode != 10)
         || qword & 3 != 0
-        || block < 66
-        || block + blocks > 80
+        || block < GPU_LOCAL_FIRST
+        || block + blocks > GPU_LOCAL_END
     {
         return false;
     }

@@ -32,7 +32,7 @@ struct Edge {
     phase: u8,
     pc: u8,
     pages: u8,
-    installed: (bool, bool, bool, u8, u8, u8, u8),
+    installed: (bool, bool, bool, u8, u64, u16, u8),
 }
 struct Run {
     rows: Vec<Edge>,
@@ -70,6 +70,7 @@ struct TextureCase {
     filter: u8,
 }
 fn input_image(
+    block: u8,
     lit: bool,
     texture: Option<TextureCase>,
 ) -> (
@@ -188,46 +189,47 @@ fn input_image(
             record[at] = (record[at] & !(0xffff_ffffu64 << shift)) | (u64::from(uv) << shift);
         }
     }
-    store(
-        &mut backing,
-        0x22000,
-        &record
-            .into_iter()
-            .flat_map(u64::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
+    let inline = (8..16).contains(&block);
+    // Selector 9 addresses the second sector of either input page.
+    // The two draws have different tints so a stale base is observable.
+    record[0] = (record[0] & !(63 << 16)) | (u64::from(block) << 16);
     let submissions = std::array::from_fn(|job| {
-        let mut cb = CommandBuffer::new();
-        for c in [
-            Command::dma_local(0x20000, 264, 128).unwrap(),
-            Command::dma_local(
-                if job == 1 && texture.is_some() {
-                    0x20180
-                } else {
-                    0x20080
-                },
-                280,
-                32,
-            )
-            .unwrap(),
-            Command::dma_local(0x21000 + job as u32 * 256, 320, 128).unwrap(),
-            Command::wait(true, true),
-            Command::FLUSH,
-            Command::set_target(264).unwrap(),
-            Command::set_global(272).unwrap(),
-            Command::set_render(280).unwrap(),
-            Command::TEX_INVALIDATE,
-            Command::dma_meshlet(0x22000, job as u8, 128).unwrap(),
-            Command::wait(true, false),
-            Command::draw_meshlet(job as u8).unwrap(),
-            Command::wait(true, true),
-            Command::FLUSH,
-            Command::END,
-        ] {
-            if !(job == 1 && texture.is_some() && c == Command::TEX_INVALIDATE) {
-                cb.push(c);
-            }
+        let mesh = 0x22000 + job * 512;
+        store(
+            &mut backing,
+            mesh,
+            &record
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let constants = 0x21000 + job * 256;
+        if inline {
+            backing.copy_within(constants / 2..constants / 2 + 64, (mesh + 256) / 2);
         }
+        let mut cb = CommandBuffer::new();
+        let reuse_texture = job == 1 && texture.is_some();
+        let render = if reuse_texture { 0x20180 } else { 0x20080 };
+        cb.push(Command::dma_local(0x20000, 264, 128).unwrap());
+        cb.push(Command::dma_local(render, 280, 32).unwrap());
+        if !inline {
+            cb.push(Command::dma_local(constants as u32, 16 * u16::from(block), 128).unwrap());
+        }
+        cb.push(Command::wait(true, true));
+        cb.push(Command::FLUSH);
+        cb.push(Command::set_target(264).unwrap());
+        cb.push(Command::set_global(272).unwrap());
+        cb.push(Command::set_render(280).unwrap());
+        if !reuse_texture {
+            cb.push(Command::TEX_INVALIDATE);
+        }
+        let bytes = if inline { 256 } else { 128 };
+        cb.push(Command::dma_meshlet(mesh as u32, job as u8, bytes).unwrap());
+        cb.push(Command::wait(true, false));
+        cb.push(Command::draw_meshlet(job as u8).unwrap());
+        cb.push(Command::wait(true, true));
+        cb.push(Command::FLUSH);
+        cb.push(Command::END);
         let image = cb.image().unwrap();
         let base = 0x40000 + job as u32 * 256;
         store(&mut backing, base as usize, &image.storage);
@@ -242,8 +244,11 @@ fn run_mode(lit: bool) -> Run {
     run_scene(lit, None)
 }
 fn run_scene(lit: bool, texture: Option<TextureCase>) -> Run {
+    run_binding(lit, texture, 20)
+}
+fn run_binding(lit: bool, texture: Option<TextureCase>, block: u8) -> Run {
     let setup_start = std::time::Instant::now();
-    let (backing, submissions, coverage) = input_image(lit, texture);
+    let (backing, submissions, coverage) = input_image(block, lit, texture);
     let preimage = backing.clone();
     let mut image_oracles = Vec::new();
     let mut expected = backing.clone();
@@ -432,6 +437,65 @@ fn run_scene(lit: bool, texture: Option<TextureCase>) -> Run {
     }
     panic!("native CP RGB DRAW exceeded200000 walls CB{job}/phase{phase}/completed{completed}");
 }
+#[cfg(feature = "geometry-control-upload")]
+#[test]
+fn functional_constants_resolve_both_pages_and_reject_a_short_payload() {
+    use gpu_v2::system::functional::Executor;
+    let texture = Some(TextureCase {
+        rgba4444: false,
+        clamp: true,
+        mip: false,
+        filter: 1,
+    });
+    let execute = |block: u8| {
+        let (mut ram, jobs, _) = input_image(block, false, texture);
+        let mut executor = Executor::new(1_000_000);
+        let mut images = Vec::new();
+        for job in jobs {
+            executor.execute(&mut ram, job).unwrap();
+            images.push(ram[0x80000..0xc0000].to_vec());
+        }
+        images
+    };
+    let expected = execute(20);
+    assert!(expected[0] != expected[1]);
+    for block in [9, 28] {
+        assert!(execute(block) == expected, "functional block {block}");
+    }
+    // The fixture includes two payload sectors. Selector 10 needs three.
+    let (mut ram, jobs, _) = input_image(10, false, texture);
+    let err = Executor::new(1_000_000)
+        .execute(&mut ram, jobs[0])
+        .unwrap_err();
+    assert!(err.reason.contains("meshlet metadata"), "{err:?}");
+}
+
+#[cfg(feature = "geometry-control-upload")]
+#[test]
+#[should_panic(expected = "embedded constants exceed mesh payload")]
+fn cycle_rejects_embedded_constants_past_the_dma_payload() {
+    run_binding(false, None, 10);
+}
+
+#[cfg(feature = "geometry-control-upload")]
+#[test]
+fn constants_follow_either_mesh_page_or_use_the_last_absolute_block() {
+    let reference = run();
+    for block in [9, 28] {
+        let candidate = run_binding(false, None, block);
+        assert_eq!(candidate.image_oracles.len(), reference.image_oracles.len());
+        for ((_, color, depth), (_, expected_color, expected_depth)) in
+            candidate.image_oracles.iter().zip(&reference.image_oracles)
+        {
+            // Combining two DMA jobs changes the retirement edge.
+            assert!(
+                color == expected_color && depth == expected_depth,
+                "block {block}"
+            );
+        }
+    }
+}
+
 #[test]
 fn device4_cp_dma_draw_and_flush_use_one_native_pin_backing() {
     run();
@@ -650,6 +714,21 @@ fn entire_command_gpu_matches_native_feedback() {
                 .as_nanos()
         ));
     std::fs::create_dir_all(&root).unwrap();
+    #[cfg(feature = "geometry-control-upload")]
+    for block in [9, 28] {
+        let test = run_binding(false, None, block);
+        let pins = fixture::fields(&test.rows[0]);
+        let source = fixture::production(&pins);
+        let vectors = test.rows.iter().map(fixture::fields).collect();
+        vertex_support::rtl::replay_whole(
+            &root,
+            &format!("constants_{block}"),
+            vectors,
+            source,
+            false,
+            None,
+        );
+    }
     let first = run();
     let second = run();
     assert_eq!(first.rows.len(), second.rows.len());
@@ -659,7 +738,7 @@ fn entire_command_gpu_matches_native_feedback() {
     let vectors = first.rows.iter().map(fixture::fields).collect();
     let export_us = export.elapsed().as_micros();
     std::fs::write(root.join("host.json"),format!("{{\"scope\":\"native RGB/CP fixture, includes settling, pin observers and whole-backing assertions\",\"host_contention\":\"uncontrolled\",\"rss\":null,\"samples\":[{{\"setup_us\":{},\"step_us\":{}}},{{\"setup_us\":{},\"step_us\":{}}}],\"export_us\":{export_us},\"wall_edges\":{}}}\n",first.setup_us,first.step_us,second.setup_us,second.step_us,first.rows.len())).unwrap();
-    vertex_support::rtl::replay(&root, "two_rgb_CBs", vectors, source, false, None);
+    vertex_support::rtl::replay_whole(&root, "two_rgb_CBs", vectors, source, false, None);
     println!("NATIVE_RGB_ROOT_CHECKPOINT {}", root.display());
 }
 

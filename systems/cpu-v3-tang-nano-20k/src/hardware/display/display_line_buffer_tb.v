@@ -43,14 +43,14 @@ initial begin
     expected=precode(expected_linear[7:0]) | (precode((i<<2)|(i>>4))<<PRECODE_BITS);
     @(negedge read_clock); read_address_a=448+i; read_address_b=448+i;
     @(negedge read_clock);
-    if(read_data_a!==expected || read_data_b!==expected)
+    if(read_data_a[25:0]!==expected[25:0] || read_data_b[25:0]!==expected[25:0])
       $fatal(1,"sRGB ROM mismatch at %0d",i);
   end
   for(i=0;i<32;i=i+1) begin
     expected=precode((i<<3)|(i>>2));
     @(negedge read_clock); read_address_a=416+i; read_address_b=416+i;
     @(negedge read_clock);
-    if(read_data_a!==expected || read_data_b!==expected)
+    if(read_data_a[25:0]!==expected[25:0] || read_data_b[25:0]!==expected[25:0])
       $fatal(1,"encoded R/B ROM mismatch at %0d",i);
   end
   $display("DIGITAL_DESIGN_PASS"); $finish;

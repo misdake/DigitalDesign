@@ -194,6 +194,18 @@ unsafe { pass.draw_with_entry(model.ptr(), mesh.ptr(), material.ptr(), &view, FX
 pass.draw(model.ptr(), mesh.ptr(), material.ptr(), &view); // automatic entry
 ```
 
+A separate `unsafe { commands.upload_scratch(384, TABLE); }` uploads an
+ordinary immutable `AssetBytes` table between passes. Addresses are 64-bit
+rows. The first row must be a multiple of four and the entire transfer,
+rounded up to 128 bytes, must fit in rows 264..463. The default driver
+leaves 384..463 together for tables (five sectors). This is a driver
+convention. A custom layout can reuse any of the 50 data slots when their
+previous contents are dead. Overwriting a stock World or View binding makes
+the next stock draw reload it. Custom tables have no automatic restore.
+The packed command API also supports individual 32 B and 64 B transfers.
+See [scratch addressing](../../../ip/gpu-v2/docs/commands.md#indexed-vertex-reads)
+for an alternative with constants embedded in each meshlet.
+
 The uploader checks that the PC is a multiple of 16, the asset holds 1 to 512
 complete instructions, and the entire rounded range fits. One call emits
 `WAIT(3)`, one DMA per 128-byte sector, then `WAIT(1)`. A 33-instruction

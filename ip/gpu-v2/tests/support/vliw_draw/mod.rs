@@ -24,7 +24,7 @@ pub struct Edge {
     pub phase: Phase,
     pub pc: u8,
     pub cache_pages: u8,
-    pub status: (bool, bool, bool, u8, u8, u8, u8),
+    pub status: (bool, bool, bool, u8, u64, u16, u8),
 }
 pub struct Run {
     pub trace: Vec<Edge>,
@@ -90,7 +90,7 @@ pub fn run(case: Case) -> Run {
         _ => {}
     }
     for (n, pair) in code.chunks(2).enumerate() {
-        cells[448 + n] = Some(u64::from(pair[0]) | (u64::from(*pair.get(1).unwrap_or(&0)) << 32));
+        cells[480 + n] = Some(u64::from(pair[0]) | (u64::from(*pair.get(1).unwrap_or(&0)) << 32));
     }
     let mut q = 0;
     let mut pending_cache = None;
@@ -120,7 +120,7 @@ pub fn run(case: Case) -> Run {
             meshlet_done: draw_end == Some(wall),
             ..Default::default()
         };
-        if let Some(&(until, mesh, bank)) = work.front() {
+        if let Some(&(until, mesh, span)) = work.front() {
             d.mesh_loading = mesh;
             d.mesh_slot = mesh;
             if until == wall {
@@ -129,8 +129,8 @@ pub fn run(case: Case) -> Run {
                     d.mesh_done = true;
                     d.mesh_done_slot = true;
                 } else {
-                    d.uniform_done = true;
-                    d.uniform_bank = bank;
+                    d.local_done = true;
+                    d.local_span = span;
                 }
             }
         }
@@ -140,14 +140,14 @@ pub fn run(case: Case) -> Run {
             ram_ready: wall % 11 > 3,
             ram_q: q,
             render_idle: wall >= render_end,
-            work_busy: !work.is_empty() || d.uniform_done || d.mesh_done,
+            work_busy: !work.is_empty() || d.local_done || d.mesh_done,
             dma_idle: work.is_empty() && pending_cache.is_none(),
             flush_complete: flush_age >= 13,
             draw: d,
             ..Default::default()
         };
         // This wall-owned completion must not depend on compute CE.
-        if d.uniform_done {
+        if d.local_done {
             i.ce = false;
         }
         if case.extended && phase == Phase::DrawWait && i.ce && response < 2 {
@@ -172,13 +172,17 @@ pub fn run(case: Case) -> Run {
         let before = cp.outputs(i);
         if before.work.valid && i.ce && d.work_ready {
             let w = before.work;
-            work.push_back((wall + 29, w.mesh, ((w.destination >> 2) & 3)));
+            work.push_back((
+                wall + 29,
+                w.mesh,
+                u16::from(w.destination) << 2 | u16::from(w.size),
+            ));
             if w.mesh {
                 i.draw.mesh_begin = true;
                 i.draw.mesh_begin_slot = w.slot;
                 i.draw.header_write = true;
                 i.draw.header_slot = w.slot;
-                i.draw.header_data = if case.extended { 0 } else { 2 << 16 };
+                i.draw.header_data = if case.extended { 20 << 16 } else { 22 << 16 };
             }
         }
         let o = cp.outputs(i);
@@ -307,8 +311,8 @@ pub fn fields(e: &Edge) -> Vec<Pin> {
     pin!("mesh_begin_slot", 1, d.mesh_begin_slot, false);
     pin!("mesh_done", 1, d.mesh_done, false);
     pin!("mesh_done_slot", 1, d.mesh_done_slot, false);
-    pin!("uniform_done", 1, d.uniform_done, false);
-    pin!("uniform_bank", 2, d.uniform_bank, false);
+    pin!("local_done", 1, d.local_done, false);
+    pin!("local_span", 9, d.local_span, false);
     pin!("header_we", 1, d.header_write, false);
     pin!("header_slot", 1, d.header_slot, false);
     pin!("header_data", 64, d.header_data, false);
@@ -369,8 +373,8 @@ pub fn fields(e: &Edge) -> Vec<Pin> {
     pin!("obs_render_valid", 1, e.status.1, true);
     pin!("obs_target_valid", 1, e.status.2, true);
     pin!("obs_page_valid", 2, e.status.3, true);
-    pin!("obs_uniform_valid", 4, e.status.4, true);
-    pin!("obs_page_uniform", 4, e.status.5, true);
+    pin!("obs_local_valid", 50, e.status.4, true);
+    pin!("obs_page_uniform", 10, e.status.5, true);
     pin!("obs_object_index", 2, e.status.6, true);
     p
 }

@@ -1,7 +1,7 @@
 //! Installed command fields and the production CP's DRAW-side registers.
 //! This is control state only; it never renders or clocks a memory service.
 use super::{Error, Phase, Processor, ProcessorInput, ProcessorOutput};
-use crate::system::vliw_cycle::require;
+use crate::system::{scratch, vliw_cycle::require};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bindings {
@@ -87,8 +87,8 @@ pub struct Input {
     pub mesh_begin_slot: bool,
     pub mesh_done: bool,
     pub mesh_done_slot: bool,
-    pub uniform_done: bool,
-    pub uniform_bank: u8,
+    pub local_done: bool,
+    pub local_span: u16,
     pub header_write: bool,
     pub header_slot: bool,
     pub header_data: u64,
@@ -101,8 +101,10 @@ pub(super) struct Draw {
     pub render_valid: bool,
     pub target_valid: bool,
     pub pages: u8,
-    pub uniforms: u8,
-    pub page_uniform: u8,
+    pub local_valid: u64,
+    pub page_uniform: u16,
+    // Diagnostic only. DMA encodes the final sector, not a byte count.
+    pub last_sector: [u8; 2],
     pub object_index: u8,
 }
 impl Draw {
@@ -111,7 +113,7 @@ impl Draw {
         self.render_valid = false;
         self.target_valid = false;
         self.pages = 0;
-        self.uniforms = 0;
+        self.local_valid = 0;
     }
     pub fn wall(&mut self, i: Input) {
         if i.mesh_begin {
@@ -120,13 +122,17 @@ impl Draw {
         if i.mesh_done {
             self.pages |= 1 << u8::from(i.mesh_done_slot);
         }
-        if i.uniform_done {
-            self.uniforms |= 1 << (i.uniform_bank & 3);
+        if i.local_done {
+            let slot = i.local_span >> 2;
+            let len = 1 << (i.local_span & 3);
+            if scratch::data_slots(u32::from(slot), len) {
+                self.local_valid |= ((1u64 << len) - 1) << (slot - scratch::FIRST_SLOT);
+            }
         }
         if i.header_write {
-            let shift = 2 * u8::from(i.header_slot);
-            self.page_uniform =
-                (self.page_uniform & !(3 << shift)) | (((i.header_data >> 16) as u8 & 3) << shift);
+            let shift = 5 * u8::from(i.header_slot);
+            let block = scratch::resolve_block((i.header_data >> 16) as u8 & 31, i.header_slot);
+            self.page_uniform = (self.page_uniform & !(31 << shift)) | (u16::from(block) << shift);
         }
     }
     pub fn inputs(&self, p: &Processor, i: ProcessorInput) -> bool {
@@ -134,8 +140,23 @@ impl Draw {
         self.pages & (1 << u8::from(slot)) != 0
             && (!i.work_busy || i.draw.mesh_loading && i.draw.mesh_slot != slot)
     }
+    fn block_mask(block: usize) -> u64 {
+        15 << (scratch::block_slots(block).start - usize::from(scratch::FIRST_SLOT))
+    }
+    fn block_loaded(&self, block: usize) -> bool {
+        if !scratch::data_slots(block as u32 * 4, 4) {
+            return false;
+        }
+        let mask = Self::block_mask(block);
+        self.local_valid & mask == mask
+    }
+    pub fn start_draw(&mut self) {
+        if self.config.world_transform {
+            self.local_valid &= !Self::block_mask(scratch::WORLD_RESULT);
+        }
+    }
     fn uniform(&self, command: u32) -> u8 {
-        (self.page_uniform >> (2 * (command & 1))) & 3
+        ((self.page_uniform >> (5 * (command & 1))) & 31) as u8
     }
     pub fn outputs(&self, p: &Processor, i: ProcessorInput, o: &mut ProcessorOutput) {
         let op = p.command >> 28;
@@ -166,8 +187,7 @@ impl Draw {
         if matches!(p.phase, Phase::ApplyRead | Phase::ColorRead) {
             o.ram_read = !o.stop;
             o.ram_address = if p.phase == Phase::ColorRead {
-                320 + 16 * u16::from(self.uniform(p.command))
-                    + if p.command & 2 != 0 { 15 } else { 11 }
+                16 * u16::from(self.uniform(p.command)) + if p.command & 2 != 0 { 15 } else { 11 }
             } else {
                 ((p.command & 127) << 2) as u16 | u16::from(self.object_index)
             };
@@ -183,14 +203,9 @@ impl Draw {
             let payload = p.command & 0x0fff_ffff;
             let d = (p.command >> 3) & 127;
             let size = (p.command >> 1) & 3;
-            let state_d = p.command & 127;
-            let object_legal = if payload & 128 != 0 {
-                payload >> 8 == 0
-                    && ((op == 5 && state_d == 95)
-                        || (op == 6 && ((66..80).contains(&state_d) || matches!(state_d, 83 | 87))))
-            } else {
-                payload >> 7 == 0 && (66..=79).contains(&state_d) && !(op == 5 && state_d == 79)
-            };
+            let object_legal = crate::system::command::Command(p.command)
+                .object_slot()
+                .is_some();
             match op {
                 #[cfg(feature = "geometry-control-upload")]
                 1 if size == 3 => check(
@@ -200,15 +215,12 @@ impl Draw {
                 1 => {
                     let source = ((p.command >> 10) & 0x3ffff) << 5;
                     let bytes = 32u32 << size;
-                    let staging = (66..80).contains(&d) && d * 32 + bytes <= 80 * 32;
-                    let uniform = ((80..=92).contains(&d) && d.is_multiple_of(4) && size == 2)
-                        || (d == 95 && size == 0);
                     check(
                         payload & 1 == 0
                             && size != 3
                             && source & (bytes - 1) == 0
                             && source + bytes <= 0x800000
-                            && (staging || uniform),
+                            && scratch::data_slots(d, bytes / 32),
                         "CP local DMA contract",
                     )?;
                 }
@@ -226,7 +238,6 @@ impl Draw {
                         && (payload & 4 == 0 || payload & 2 != 0)
                         && self.global_valid
                         && self.render_valid
-                        && self.uniforms & (1 << self.uniform(p.command)) != 0
                         && self.target_valid,
                     "CP DRAW contract",
                 )?,
@@ -251,6 +262,18 @@ impl Draw {
                 "CP state data contract",
             )?;
         }
+        if p.phase == Phase::ColorRead {
+            let block = usize::from(self.uniform(p.command));
+            if block < 2 * scratch::PAGE_BLOCKS {
+                let last = self.last_sector[(p.command & 1) as usize];
+                check(
+                    block % scratch::PAGE_BLOCKS <= usize::from(last),
+                    "embedded constants exceed mesh payload",
+                )?;
+            } else {
+                check(self.block_loaded(block), "missing draw constants")?;
+            }
+        }
         if p.phase == Phase::ColorWrite {
             check(
                 p.command & 2 != 0 || i.ram_q >> 32 == 0,
@@ -259,7 +282,11 @@ impl Draw {
         }
         if p.phase == Phase::DrawStart && self.config.world_transform {
             check(
-                self.uniforms & 8 != 0 && self.uniform(p.command) <= 1,
+                self.block_loaded(scratch::VIEW)
+                    && !matches!(
+                        usize::from(self.uniform(p.command)),
+                        scratch::WORLD_RESULT | scratch::VIEW
+                    ),
                 "CP world/view bindings",
             )?;
         }

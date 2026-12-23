@@ -14,7 +14,7 @@ fn two_jobs_return_owners_ce_pause_and_payload_terminal_are_independent() {
     assert_eq!(run.stats.cache_done, 3);
     assert_eq!(run.stats.texture_done, 4);
     assert_eq!(run.stats.fb_done, 8);
-    assert!(run.stats.uniform_done > 0 && run.stats.mesh_done == 2);
+    assert!(run.stats.local_done > 0 && run.stats.mesh_done == 2);
     assert!(run.reset_while_active);
 }
 

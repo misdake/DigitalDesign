@@ -122,7 +122,7 @@ fn run(bad: Option<&str>, abort_kind: Option<u8>, long_copy: bool) -> Run {
         _ => {}
     }
     for (n, pair) in code.chunks(2).enumerate() {
-        cells[448 + n] = u64::from(pair[0]) | (u64::from(*pair.get(1).unwrap_or(&0)) << 32);
+        cells[480 + n] = u64::from(pair[0]) | (u64::from(*pair.get(1).unwrap_or(&0)) << 32);
     }
     let mut rows = Vec::new();
     let mut q = 0;
@@ -327,7 +327,7 @@ fn source(p: &[Pin]) -> String {
         ("render_valid", "render_valid"),
         ("target_valid", "target_valid"),
         ("page_valid", "page_valid"),
-        ("uniform_valid", "uniform_valid"),
+        ("local_valid", "local_valid"),
         ("page_uniform", "page_uniform"),
         ("object_index", "object_index"),
     ] {

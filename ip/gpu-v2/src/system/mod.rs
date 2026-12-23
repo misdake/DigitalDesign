@@ -3,6 +3,7 @@
 pub mod command;
 pub mod functional;
 pub mod pixel;
+pub mod scratch;
 mod source;
 pub mod vliw;
 pub mod vliw_command;

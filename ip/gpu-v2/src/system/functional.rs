@@ -3,6 +3,7 @@
 //! Uses physical halfwords directly; successful completion means every write is
 //! done. Geometry and shading follow the selected native integer contracts.
 use super::command::{self as abi, Command, CommandSlice, DeviceSubmission};
+use super::scratch::{self, BLOCK_WORDS, PAGE_BLOCKS, VIEW, WORLD_RESULT};
 use std::{fmt, ops::Range};
 #[path = "functional/write_set.rs"]
 mod write_set;
@@ -521,7 +522,7 @@ fn bounds(
 
 #[derive(Clone, Copy)]
 struct PreparedWorld {
-    slot: usize,
+    source_block: usize,
     billboard: bool,
     vertical: bool,
     position_only: bool,
@@ -541,7 +542,6 @@ struct State {
     render: Option<shading::RenderState>,
     pages: [Option<geometry::Meshlet>; 2],
     page_sources: [u32; 2],
-    uniforms: [bool; 4],
     all_fence: bool,
     stored: bool,
     report: Report,
@@ -562,7 +562,6 @@ impl Default for State {
             render: None,
             pages: [None, None],
             page_sources: [0; 2],
-            uniforms: [false; 4],
             all_fence: false,
             stored: false,
             report: Report::default(),
@@ -572,6 +571,17 @@ impl Default for State {
     }
 }
 impl State {
+    fn block_loaded(&self, block: usize) -> bool {
+        self.loaded[scratch::block_slots(block)].iter().all(|v| *v)
+    }
+
+    fn read_uniform(&self, block: usize) -> [u32; 32] {
+        let start = block * BLOCK_WORDS;
+        std::array::from_fn(|i| {
+            u32::from(self.local[start + 2 * i]) | (u32::from(self.local[start + 2 * i + 1]) << 16)
+        })
+    }
+
     fn charge(&mut self, work: usize, maximum: usize) -> Result<(), String> {
         self.report.charge(work, maximum)
     }
@@ -583,22 +593,10 @@ impl State {
         Ok(())
     }
 
-    fn object<const N: usize>(&self, word: u32, ranged_ui: bool) -> Result<[u8; N], String> {
-        let slot = (word & 127) as usize;
-        let extended = !ranged_ui && word & 128 != 0;
-        let extended_valid = match word >> 28 {
-            5 => word == Command::set_scene().0,
-            6 => Command::set_material((slot * 4) as u16).is_ok_and(|c| c.0 == word),
-            _ => false,
-        };
-        if (extended && !extended_valid)
-            || (!extended
-                && (!(66..80).contains(&slot)
-                    || slot + N.div_ceil(32) > 80
-                    || (!ranged_ui && word & 0x0fff_ff80 != 0)))
-        {
-            return Err("object instruction encoding/range".into());
-        }
+    fn object<const N: usize>(&self, word: u32) -> Result<[u8; N], String> {
+        let slot = Command(word)
+            .object_slot()
+            .ok_or("object instruction encoding/range")?;
         if !self.loaded[slot..slot + N.div_ceil(32)]
             .iter()
             .all(|&loaded| loaded)
@@ -632,21 +630,21 @@ impl State {
                 let range = bounds(memory, source as usize / 2, count)?;
                 self.charge(count, maximum)?;
                 let data = memory.read(range)?;
-                if slot < 96 && slot * 16 + count > 80 * 16 {
-                    // U22 contains the derived transform, never the draw tint.
-                    // A full refresh of the same World may change just its
-                    // raster suffix (words 26..31), including color at 30.
-                    self.prepared = self.prepared.filter(|prepared| {
-                        slot == 80 + 4 * prepared.slot
-                            && count == 64
-                            && data[..52] == self.local[slot * 16..slot * 16 + 52]
-                    });
-                }
+                // Only aliases of this prepared draw's source, result or View
+                // affect reuse. A material-only replacement keeps the transform.
+                self.prepared = self.prepared.filter(|prepared| {
+                    let first = slot * 16;
+                    let last = first + count;
+                    let world = prepared.source_block * BLOCK_WORDS;
+                    let overlaps = |lo, hi| first < hi && lo < last;
+                    !overlaps(WORLD_RESULT * BLOCK_WORDS, (VIEW + 1) * BLOCK_WORDS)
+                        && (!overlaps(world, world + 52)
+                            || first == world
+                                && count == 64
+                                && data[..52] == self.local[world..world + 52])
+                });
                 self.local[slot * 16..slot * 16 + count].copy_from_slice(data);
                 self.loaded[slot..slot + size as usize / 32].fill(true);
-                if slot >= 80 && slot.is_multiple_of(4) && size == 128 {
-                    self.uniforms[(slot - 80) / 4] = true;
-                }
             }
             2 => {
                 let source = (word >> 12) & 65535;
@@ -658,12 +656,24 @@ impl State {
                 let header = bounds(memory, source as usize * 64, 16)?;
                 let payload = bounds(memory, source as usize * 64 + 64, bytes as usize / 2)?;
                 self.charge(16 + bytes as usize / 2, maximum)?;
-                self.pages[slot] = Some(geometry::Meshlet::decode_profile(
+                let payload = memory.read(payload)?;
+                let mesh = geometry::Meshlet::decode_profile(
                     self.resident,
                     self.raw_vertex,
                     memory.read(header)?,
-                    memory.read(payload)?,
-                )?);
+                    payload,
+                )?;
+                // Only an embedded block is needed by the functional model.
+                if let Some(sector) = scratch::embedded_sector(mesh.uniform_selector) {
+                    let src = sector * BLOCK_WORDS;
+                    let dst = (slot * PAGE_BLOCKS + sector) * BLOCK_WORDS;
+                    self.local[dst..dst + BLOCK_WORDS]
+                        .copy_from_slice(&payload[src..src + BLOCK_WORDS]);
+                }
+                self.prepared = self
+                    .prepared
+                    .filter(|p| p.source_block / PAGE_BLOCKS != slot);
+                self.pages[slot] = Some(mesh);
                 self.page_sources[slot] = source * 128;
             }
             3 => {
@@ -692,14 +702,11 @@ impl State {
                     .as_ref()
                     .ok_or("DRAW_MESHLET needs a loaded input page")?
                     .clone();
-                if !self.uniforms[mesh.uniform] {
+                let block = usize::from(scratch::resolve_block(mesh.uniform_selector, slot != 0));
+                if block >= 2 * PAGE_BLOCKS && !self.block_loaded(block) {
                     return Err("DRAW_MESHLET needs a loaded Instance128".into());
                 }
-                let start = (80 + mesh.uniform * 4) * 16;
-                let mut uniform: [u32; 32] = std::array::from_fn(|i| {
-                    u32::from(self.local[start + 2 * i])
-                        | (u32::from(self.local[start + 2 * i + 1]) << 16)
-                });
+                let mut uniform = self.read_uniform(block);
                 if (entry == 0x1a8) != mesh.raw.is_some()
                     || (entry == 0x1a8 && !self.raw_vertex)
                     || (entry == 0x1b0) != mesh.particles.is_some()
@@ -710,7 +717,7 @@ impl State {
                 let position_only = self.short_unlit && matches!(entry, 0x198 | 0x1a8);
                 if reuse {
                     let cached = self.prepared.ok_or("no prepared World")?;
-                    if cached.slot != mesh.uniform
+                    if cached.source_block != block
                         || cached.billboard != mesh.is_billboard()
                         || cached.vertical != (word & 4 != 0)
                         || (cached.position_only && !position_only)
@@ -721,14 +728,10 @@ impl State {
                     uniform = cached.uniform;
                     uniform[22] = tint;
                 } else if world {
-                    if mesh.uniform > 1 || !self.uniforms[3] {
-                        return Err("World draw needs World20/21 and a loaded View23".into());
+                    if matches!(block, WORLD_RESULT | VIEW) || !self.block_loaded(VIEW) {
+                        return Err("World draw needs a distinct source and a loaded View23".into());
                     }
-                    let view_start = 368 * 4;
-                    let view = std::array::from_fn(|i| {
-                        u32::from(self.local[view_start + 2 * i])
-                            | (u32::from(self.local[view_start + 2 * i + 1]) << 16)
-                    });
+                    let view = self.read_uniform(VIEW);
                     uniform = geometry::compose_view_world(&view, &uniform)?;
                     if mesh.is_billboard() {
                         uniform[24..30].copy_from_slice(&if word & 4 != 0 {
@@ -742,14 +745,14 @@ impl State {
                             .ok_or("World needs Scene")?
                             .set_response((uniform[24] >> 8) as u16, (uniform[25] >> 8) as u16);
                     }
-                    self.uniforms[2] = false;
+                    self.loaded[scratch::block_slots(WORLD_RESULT)].fill(false);
                     if mesh.vertex_count() != 0 {
                         self.charge(70, maximum)?;
                         for (i, value) in uniform[..22].iter().copied().enumerate() {
                             if position_only && (12..21).contains(&i) {
                                 continue;
                             }
-                            let address = 352 * 4 + 2 * i;
+                            let address = WORLD_RESULT * BLOCK_WORDS + 2 * i;
                             self.local[address] = value as u16;
                             self.local[address + 1] = (value >> 16) as u16;
                         }
@@ -763,7 +766,7 @@ impl State {
                 }
                 if world && !reuse && mesh.vertex_count() != 0 {
                     self.prepared = Some(PreparedWorld {
-                        slot: mesh.uniform,
+                        source_block: block,
                         billboard: mesh.is_billboard(),
                         vertical: word & 4 != 0,
                         position_only,
@@ -807,14 +810,14 @@ impl State {
                 self.fenced(false)?;
                 self.prepared = None;
                 self.global = Some(if word & 128 != 0 {
-                    shading::Global::decode_scene(self.object::<16>(word, false)?, self.global)?
+                    shading::Global::decode_scene(self.object::<16>(word)?, self.global)?
                 } else {
-                    shading::Global::decode(self.object::<64>(word, false)?)?
+                    shading::Global::decode(self.object::<64>(word)?)?
                 });
             }
             6 => {
                 self.fenced(false)?;
-                let object = self.object::<32>(word, false)?;
+                let object = self.object::<32>(word)?;
                 if word & 128 != 0 {
                     let mut legacy = [0u8; 32];
                     legacy[..8].copy_from_slice(&object[8..16]);
@@ -856,7 +859,7 @@ impl State {
             }
             10 => {
                 self.fenced(true)?;
-                let object = self.object::<32>(word, false)?;
+                let object = self.object::<32>(word)?;
                 let [color, depth] = decode_target(object)?;
                 bounds(memory, color as usize / 2, PLANE_WORDS)?;
                 bounds(memory, depth as usize / 2, PLANE_WORDS)?;
@@ -871,8 +874,7 @@ impl State {
                 self.fenced(true)?;
                 let target = self.target.ok_or("UI_GRID requires SET_TARGET")?;
                 let ranged = word & (1 << 27) != 0;
-                let object = self.object::<32>(word, ranged)?;
-                let slot = (word & 127) as u16 * 4;
+                let object = self.object::<32>(word)?;
                 let first = if ranged {
                     ((word >> 7) & 1023) as u16
                 } else {
@@ -883,13 +885,8 @@ impl State {
                 } else {
                     750
                 };
-                let canonical = if ranged {
-                    Command::ui_grid_range(slot, first, end)?
-                } else {
-                    Command::ui_grid(slot)?
-                };
-                if canonical.0 != word {
-                    return Err("UI_GRID instruction encoding".into());
+                if first >= end || end > 750 {
+                    return Err("UI cell range".into());
                 }
                 let descriptor = u64::from_le_bytes(object[..8].try_into().unwrap());
                 let grid = (descriptor & 65535) as u32 * 128;
@@ -939,7 +936,7 @@ impl State {
                     probe.clear(None);
                 }
                 self.fenced(true)?;
-                let object = self.object::<32>(word, false)?;
+                let object = self.object::<32>(word)?;
                 let (source, destination, bytes) = decode_memcpy(object)?;
                 let from = bounds(memory, source as usize / 2, bytes as usize / 2)?;
                 let to = bounds(memory, destination as usize / 2, bytes as usize / 2)?;
@@ -1015,7 +1012,7 @@ mod reuse_tests {
         ] {
             let mut state = State {
                 prepared: Some(PreparedWorld {
-                    slot: 0,
+                    source_block: 20,
                     billboard: false,
                     vertical: false,
                     position_only: true,

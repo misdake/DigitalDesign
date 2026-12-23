@@ -6,7 +6,8 @@ module DisplayLineBuffer(
 );
 // Four lines occupy qword addresses 0..399. Each 512x32 bank has an
 // independent pixel-clock read port. 416..447 hold encoded R/B precodes;
-// 448..511 pack linear and encoded-G precodes. 400..415 remain unused.
+// 448..511 pack linear and encoded-G precodes. The upper bits at
+// 480..511 carry HDMI packet templates. PCM occupies addresses 400..415.
 (* syn_ramstyle = "block_ram" *) reg [31:0] memory_a [0:511];
 (* syn_ramstyle = "block_ram" *) reg [31:0] memory_b [0:511];
 initial begin

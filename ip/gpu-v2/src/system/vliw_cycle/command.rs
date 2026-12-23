@@ -194,16 +194,16 @@ impl Processor {
             ..Self::with_draws()
         }
     }
-    /// Register observations: global/render/target validity, page/uniform masks,
+    /// Register observations: global/render/target validity, page/local masks,
     /// metadata uniform selectors, and the current object row.
-    pub fn draw_status(&self) -> Option<(bool, bool, bool, u8, u8, u8, u8)> {
+    pub fn draw_status(&self) -> Option<(bool, bool, bool, u8, u64, u16, u8)> {
         self.draw.as_ref().map(|d| {
             (
                 d.global_valid,
                 d.render_valid,
                 d.target_valid,
                 d.pages,
-                d.uniforms,
+                d.local_valid,
                 d.page_uniform,
                 d.object_index,
             )
@@ -228,9 +228,11 @@ impl Processor {
                 && (self.phase == Phase::TableRead
                     || self.phase == Phase::Fetch && self.cache_pages & (1 << (self.pc >> 5)) != 0),
             ram_address: if self.phase == Phase::TableRead {
-                480 | u16::from((self.segment_cursor & 31) >> 1)
+                super::super::scratch::SEGMENTS | u16::from((self.segment_cursor & 31) >> 1)
             } else {
-                448 | (u16::from(self.pc >> 5) << 4) | u16::from((self.pc & 31) >> 1)
+                super::super::scratch::COMMANDS
+                    | (u16::from(self.pc >> 5) << 4)
+                    | u16::from((self.pc & 31) >> 1)
             },
             cache: Cache {
                 valid: self.busy
@@ -468,6 +470,10 @@ impl Processor {
                     0 => n.advance(self),
                     1 | 2 => {
                         if i.draw.work_ready {
+                            if o.work.mesh {
+                                n.draw.as_mut().unwrap().last_sector[usize::from(o.work.slot)] =
+                                    o.work.blocks;
+                            }
                             n.advance(self);
                         }
                     }
@@ -553,9 +559,7 @@ impl Processor {
                     n.phase = Phase::DrawStart;
                 }
                 Phase::DrawStart if o.start && i.draw.meshlet_ready => {
-                    if n.draw.as_ref().unwrap().config.world_transform {
-                        n.draw.as_mut().unwrap().uniforms &= !(1 << 2);
-                    }
+                    n.draw.as_mut().unwrap().start_draw();
                     n.all_fence = false;
                     n.stored = false;
                     n.phase = Phase::DrawWait;
@@ -717,8 +721,8 @@ impl Control {
         p.draw.mesh_begin_slot = q.dma.mesh_begin_slot;
         p.draw.mesh_done = q.dma.mesh_done;
         p.draw.mesh_done_slot = q.dma.mesh_done_slot;
-        p.draw.uniform_done = q.dma.uniform_done;
-        p.draw.uniform_bank = q.dma.uniform_bank;
+        p.draw.local_done = q.dma.local_done;
+        p.draw.local_span = q.dma.local_span;
         p.draw.header_write =
             q.dma.ram_write && q.dma.ram_address >> 3 == 32 && q.dma.ram_address & 3 == 0;
         p.draw.header_slot = q.dma.ram_address & 4 != 0;

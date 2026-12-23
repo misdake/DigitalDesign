@@ -226,11 +226,11 @@ fn check_geometry_cb(ram: &[u16], signal: u16, full: usize, patch: usize) {
         .map(|w| u32::from(w[0]) | (u32::from(w[1]) << 16))
         .collect();
     let mut prefix = Vec::new();
-    for (source, pc, count) in [(full, 0, 32), (patch, 336, 3)] {
+    for (source, row, count, size) in [(full, 0, 32, 3), (patch, 336, 3, 3), (patch, 416, 3, 2)] {
         prefix.push(0x4000_0003);
         for i in 0..count {
             let src = ((source + i * 128) >> 5) as u32;
-            prefix.push(0x1000_0006 | (src << 10) | ((pc + i as u32 * 16) << 1));
+            prefix.push(0x1000_0000 | (src << 10) | ((row + i as u32 * 16) << 1) | (size << 1));
         }
         prefix.push(0x4000_0001);
     }
@@ -240,8 +240,26 @@ fn check_geometry_cb(ram: &[u16], signal: u16, full: usize, patch: usize) {
             .copied()
             .filter(|w| w >> 28 == 3)
             .collect::<Vec<_>>(),
-        [0x3000_01aa, 0x3000_0002, 0x3000_0102, 0x3000_01aa]
+        [
+            0x3000_01aa,
+            0x3000_0002,
+            0x3000_0102,
+            0x3000_01aa,
+            0x3000_0002
+        ]
     );
+    // The last raw sector overwrites rows 400..415. Only fresh bindings
+    // after that transfer can satisfy the final draw.
+    let last_upload = 0x1000_0000 | ((((patch + 256) >> 5) as u32) << 10) | (400 << 1) | 4;
+    let begin = cb.iter().rposition(|&w| w == last_upload).unwrap() + 1;
+    let end = cb.iter().rposition(|w| w >> 28 == 3).unwrap();
+    for row in [320, 368] {
+        let dma = 0x1000_0000 | (row << 1) | 4;
+        assert!(
+            cb[begin..end].iter().any(|&w| w & 0xf000_03ff == dma),
+            "missing reload at row {row}"
+        );
+    }
     assert_eq!(&ram[patch / 2 + 132..patch / 2 + 192], &[0; 60]);
 }
 

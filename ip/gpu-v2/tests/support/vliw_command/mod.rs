@@ -323,9 +323,9 @@ fn native_inner(long: bool, bad: Option<&str>, segmented: Option<SegmentFixture>
                 assert_eq!(
                     o.transport.dma.ram_address,
                     if j.0 & 1 != 0 {
-                        480
+                        464
                     } else {
-                        448 + u16::from(j.1) * 16
+                        480 + u16::from(j.1) * 16
                     } + j.2 as u16
                 );
                 assert_eq!(
@@ -396,7 +396,7 @@ fn native_inner(long: bool, bad: Option<&str>, segmented: Option<SegmentFixture>
             assert_eq!(run.stats.cache_fetches, fetches);
             for row in 0..16 {
                 assert_eq!(
-                    ram.cells[448 + row],
+                    ram.cells[480 + row],
                     Some(backing[&(0x1800 + row as u32 * 4)])
                 );
             }
@@ -495,7 +495,7 @@ fn wrapper(schema: &[Pin]) -> String {
     s.push_str(");\n");
     s.push_str(&binding());
     s.push_str("wire cp_ready=ram_available&&!reset;wire[35:0]lq,rq;assign cp_q={rq[31:0],lq[31:0]};wire[35:0]dl={{4{dma_data[31]}},dma_data[31:0]},dr={{4{dma_data[63]}},dma_data[63:32]};\niz_ram36 left_ram(clk,reset,1'b1,dma_we,dma_addr,dl,ce&&cp_ready&&cp_re,cp_addr,lq);\niz_ram36 right_ram(clk,reset,1'b1,dma_we,dma_addr,dr,ce&&cp_ready&&cp_re,cp_addr,rq);\n");
-    s.push_str("gpu_command_processor processor(.clk(clk),.reset(reset),.ce(ce),.abort(abort),.load_count(load_count),.submit(submit),.control_data(device_write_data),.submit_ready(submit_ready),.busy(busy),.stop(stop),.render_idle(render_idle),.render_fault(render_fault),.memory_busy(router_busy),.meshlet_ready(1'b0),.meshlet_done(1'b0),.cp_re(cp_re),.cp_addr(cp_addr),.cp_q(cp_q),.cp_ready(cp_ready),.cache_valid(cache_valid),.cache_ready(cache_ready),.cache_source(cache_source),.cache_bank(cache_bank),.cache_done(cache_done),.cache_done_bank(cache_done_bank),.work_ready(work_ready),.work_busy(work_busy),.dma_idle(dma_idle),.dma_fault(dma_fault),.mesh_loading(mesh_loading),.mesh_begin(mesh_begin),.mesh_done(mesh_done),.mesh_slot(mesh_slot),.mesh_begin_slot(mesh_begin_slot),.mesh_done_slot(mesh_done_slot),.uniform_done(uniform_done),.uniform_bank(uniform_bank),.header_we(1'b0),.header_slot(1'b0),.header_data(64'd0),.flush_request(flush_request),.flush_complete(flush_complete),.clear_ready(1'b0),.clear_complete(1'b0),.clear_ok(1'b1),.ui_done(1'b0),.copy_ready(1'b0),.copy_complete(1'b0));\nassign phase=processor.state;assign pc=processor.pc;assign cache_pages=processor.cache_pages;\np1a transport(.clk(clk)");
+    s.push_str("gpu_command_processor processor(.clk(clk),.reset(reset),.ce(ce),.abort(abort),.load_count(load_count),.submit(submit),.control_data(device_write_data),.submit_ready(submit_ready),.busy(busy),.stop(stop),.render_idle(render_idle),.render_fault(render_fault),.memory_busy(router_busy),.meshlet_ready(1'b0),.meshlet_done(1'b0),.cp_re(cp_re),.cp_addr(cp_addr),.cp_q(cp_q),.cp_ready(cp_ready),.cache_valid(cache_valid),.cache_ready(cache_ready),.cache_source(cache_source),.cache_bank(cache_bank),.cache_done(cache_done),.cache_done_bank(cache_done_bank),.work_ready(work_ready),.work_busy(work_busy),.dma_idle(dma_idle),.dma_fault(dma_fault),.mesh_loading(mesh_loading),.mesh_begin(mesh_begin),.mesh_done(mesh_done),.mesh_slot(mesh_slot),.mesh_begin_slot(mesh_begin_slot),.mesh_done_slot(mesh_done_slot),.local_done(local_done),.local_span(local_span),.header_we(1'b0),.header_slot(1'b0),.header_data(64'd0),.flush_request(flush_request),.flush_complete(flush_complete),.clear_ready(1'b0),.clear_complete(1'b0),.clear_ok(1'b1),.ui_done(1'b0),.copy_ready(1'b0),.copy_complete(1'b0));\nassign phase=processor.state;assign pc=processor.pc;assign cache_pages=processor.cache_pages;\np1a transport(.clk(clk)");
     for f in transport::pins::fields(transport::Edge {
         input: Default::default(),
         output: Default::default(),

@@ -1,5 +1,5 @@
 //! Selected V96/F16 -> N27 -> h30 arithmetic. No clipping or floating vertices.
-use super::{shading, Report};
+use super::{scratch, shading, Report};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
@@ -108,7 +108,7 @@ pub(super) struct Meshlet {
     shift: u32,
     normal18: bool,
     billboard: bool,
-    pub uniform: usize,
+    pub uniform_selector: u8,
     pub(super) rgb: bool,
     cull: bool,
 }
@@ -139,7 +139,7 @@ impl Meshlet {
         let h: [u32; 8] = std::array::from_fn(|i| word(header, i));
         let vertices = (h[0] & 127) as usize;
         let triangles = ((h[0] >> 8) & 127) as usize;
-        let uniform = ((h[0] >> 16) & 63) as usize;
+        let uniform_selector = ((h[0] >> 16) & 63) as u8;
         let offset = ((h[0] >> 24) & 127) as usize;
         if h[0] & !0xff3f7f7f != 0
             || h[1] != 0
@@ -148,7 +148,9 @@ impl Meshlet {
             || h[7] & !0x11f != 0
             || vertices > 64
             || triangles > 96
-            || !(20..24).contains(&uniform)
+            || !scratch::valid_block(uniform_selector)
+            || scratch::embedded_sector(uniform_selector)
+                .is_some_and(|sector| sector >= payload.len() / scratch::BLOCK_WORDS)
             || (triangles != 0 && vertices == 0)
             || offset < (vertices * 3).div_ceil(2)
             || offset + triangles.div_ceil(3) > payload.len() / 4
@@ -234,7 +236,7 @@ impl Meshlet {
             shift: h[7] & 31,
             normal18: h[7] & 256 != 0,
             billboard,
-            uniform: uniform - 20,
+            uniform_selector,
             rgb,
             cull: h[0] >> 31 != 0,
         })

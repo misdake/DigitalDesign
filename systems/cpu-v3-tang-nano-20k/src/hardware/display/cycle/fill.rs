@@ -48,6 +48,7 @@ const LAST_GROUP: u8 = (crate::FRAMEBUFFER_HEIGHT / 2 - 1) as u8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fill {
+    pub(super) pcm: super::audio::AudioDma,
     published: u8,
     release_meta: u8,
     release_sync: u8,
@@ -88,6 +89,7 @@ pub struct Fill {
 impl Default for Fill {
     fn default() -> Self {
         Self {
+            pcm: Default::default(),
             published: 0,
             release_meta: 0,
             release_sync: 0,
@@ -157,30 +159,43 @@ impl Fill {
                 2 => (active >> 16) as u16,
                 3 => status,
                 4 => u16::from(self.active_linear),
+                crate::DISPLAY_PCM_CONTROL => self.pcm.status(),
                 _ => 0,
             }
         } else {
             0
         };
+        let refill =
+            self.pcm.refill() && input.boot_enable && !input.boot_failed && !self.memory_error;
+        let audio = self.pcm.frozen.unwrap_or(refill);
         FillOutput {
-            memory_request_valid: self.front_valid && self.allowed(input),
+            memory_request_valid: (self.front_valid && self.allowed(input))
+                || (refill && !self.burst_active),
             memory_urgent: true,
-            memory_address: ((self.tile_base
-                + (u32::from(self.burst) << 8)
-                + (u32::from(self.group & 7) << 1)
-                + u32::from(self.second))
-                & UNIT_MASK)
-                << 4,
+            memory_address: if audio {
+                self.pcm.address()
+            } else {
+                ((self.tile_base
+                    + (u32::from(self.burst) << 8)
+                    + (u32::from(self.group & 7) << 1)
+                    + u32::from(self.second))
+                    & UNIT_MASK)
+                    << 4
+            },
             line_write: self.burst_active
                 && input.memory_data_valid
                 && !input.memory_error
                 && !self.memory_error
                 && !input.boot_failed
                 && !input.reset,
-            line_write_address: u16::from(self.slot) * 200
-                + u16::from(self.second) * 100
-                + u16::from(self.burst) * 4
-                + u16::from(self.beat),
+            line_write_address: if self.pcm.burst {
+                400 + u16::from(self.pcm.voice) * 4 + u16::from(self.beat)
+            } else {
+                u16::from(self.slot) * 200
+                    + u16::from(self.second) * 100
+                    + u16::from(self.burst) * 4
+                    + u16::from(self.beat)
+            },
             line_write_data: input.memory_read_data,
             published: self.published,
             group_valid: self.group_valid,
@@ -214,6 +229,11 @@ impl Fill {
             (self.started_meta, self.started_sync) = started;
             return;
         }
+        self.pcm.clock(
+            input,
+            &output,
+            old.burst_active && old.beat == 3 && !old.memory_error,
+        );
         if input.memory_error {
             self.memory_error = true;
             self.burst_active = false;
@@ -279,6 +299,9 @@ impl Fill {
             } else if old.beat == 3 {
                 self.burst_active = false;
                 self.beat = 0;
+                if old.pcm.burst {
+                    return;
+                }
                 if !old.second {
                     self.second = true;
                 } else {
@@ -294,7 +317,8 @@ impl Fill {
             }
         }
         let black = !old.front_valid && old.allowed(input);
-        let real = old.burst_active
+        let real = !old.pcm.burst
+            && old.burst_active
             && input.memory_data_valid
             && !old.memory_error
             && !input.memory_error

@@ -13,10 +13,11 @@ import world_program
 from t32_program import read_image
 
 UNLIT, RAW_VERTEX, PARTICLES = 304, 336, 352
-# Physical PC, scratch L/R (vertex stream or uniform word), swap,
+# Physical PC, scratch L/R (vertex stream, indexed row or uniform word), swap,
 # unpack, RF write (unpacked/acc), MAC RF, accumulator, pack RF,
 # emit (position or attribute), flow, target. None holds the unit.
 V, XYZ, RAW = 2, 1, 3
+INDEXED = 'indexed'
 CLEAR, ADD = 1, 2
 POS, ATTR = 1, 2
 JUMP, LAST, LOOP, STOP, EPOCH = 1, 2, 3, 4, 7
@@ -26,9 +27,13 @@ def vertex(pc, left=None, right=None, swap=0, unpack=0, write=None, mac=None,
            acc=0, pack=None, emit=0, flow=0, target=0):
     fields = dict(swap=swap, up=unpack, acc=acc, emit=emit, flow=flow,
                   targetlo=target & 127, targethi=target >> 7)
+    word = 0
     for port, src in [('l', left), ('r', right)]:
         if src == V:
             fields[port] = 2
+        elif src == INDEXED:
+            fields[port] = 3
+            word |= control64.indexed_read(pc)
         elif src is not None:
             fields[port] = 1
             fields['u'] = int(src[1:])
@@ -42,7 +47,6 @@ def vertex(pc, left=None, right=None, swap=0, unpack=0, write=None, mac=None,
     if flow == EPOCH:
         # No clipping predicate. Advance the epoch even for a tiny first quad.
         fields.update(minimum=1, cfg=3)
-    word = 0
     for name, value in fields.items():
         low, width = bounds_program.FIELDS[name]
         assert 0 <= value < (1 << width), (pc, name, value)

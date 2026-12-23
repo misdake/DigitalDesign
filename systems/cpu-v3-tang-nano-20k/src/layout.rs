@@ -110,6 +110,9 @@ impl SystemDeviceLayout for TangNano20kDeviceLayout {
                 crate::DISPLAY_FRAMEBUFFER_HIGH,
                 crate::DISPLAY_CONTROL,
                 crate::DISPLAY_COLOR_FORMAT,
+                crate::DISPLAY_PCM_GAIN,
+                crate::DISPLAY_PCM_PAGE,
+                crate::DISPLAY_PCM_CONTROL,
             ],
         },
         DeviceAllocation {

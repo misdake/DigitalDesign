@@ -109,6 +109,11 @@ fn active(old: TmdsLaneOutput, code: Precode) -> TmdsLaneOutput {
     }
 }
 impl Tmds {
+    pub(super) fn blank_symbols(&mut self, symbols: [u16; 3]) {
+        for (lane, symbol) in self.output.lanes.iter_mut().zip(symbols) {
+            lane.symbol = symbol;
+        }
+    }
     pub fn outputs(&self) -> TmdsOutput {
         self.output
     }

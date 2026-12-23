@@ -5,6 +5,19 @@ use gpu_packet::*;
 mod gpu_scene_math;
 use gpu_scene_math::*;
 
+// Target and UI are reset at pass start. World and View can survive it.
+// Invalidate only cached bindings that alias an explicit scratch DMA.
+fn gpu_bind_scratch_written(slot: u16, first: u16, slots: u16) {
+    let mut c = gpu_record_data(slot);
+    if gpu_record_overlap(first, slots, GPU_PACKET_WORLD_LOCAL, 4) {
+        c[GPU_RECORD_VALID] &= 65535 ^ 4;
+        c[GPU_RECORD_INSTANCE_WORD] = 0;
+    }
+    if gpu_record_overlap(first, slots, GPU_PACKET_VIEW_LOCAL, 4) {
+        c[GPU_CB_VIEW_WORD] = 0;
+    }
+}
+
 // Private CPU-owned canonical spans. Forward stores retain overlap order.
 fn gpu_bind_copy(c: Array<u16>, dst: u16, data: Array<u16>, src: u16, words: u16) {
     let mut to = c.as_ptr().add(dst as i16);
@@ -351,10 +364,10 @@ fn gpu_bind_code(slot: u16, plan: Array<u16>, mut code: Array<u16>) -> u16 {
         at += 2;
     }
     if changes & (GPU_BIND_PLAN_VIEW | 1) != 0 {
-        let mut local: u16 = 95;
+        let mut local: u16 = GPU_PACKET_SCENE_LOCAL;
         let mut size: u16 = 0;
         if changes & GPU_BIND_PLAN_VIEW != 0 {
-            local = 92;
+            local = GPU_PACKET_VIEW_LOCAL;
             size = 2;
         }
         gpu_packet_dma(code, at, c, plan[GPU_BIND_PLAN_VIEW_OFFSET], local, size);
@@ -367,7 +380,7 @@ fn gpu_bind_code(slot: u16, plan: Array<u16>, mut code: Array<u16>) -> u16 {
             c,
             plan[GPU_BIND_PLAN_WORLD_OFFSET],
             GPU_PACKET_WORLD_LOCAL,
-            GPU_PACKET_MATRIX_SIZE,
+            GPU_PACKET_SECTOR_SIZE,
         );
         at += 2;
     }
@@ -377,12 +390,12 @@ fn gpu_bind_code(slot: u16, plan: Array<u16>, mut code: Array<u16>) -> u16 {
         at += 2;
     }
     if changes & 1 != 0 {
-        code[at] = 128 | 95;
+        code[at] = 128 | GPU_PACKET_SCENE_LOCAL;
         code[at + 1] = 0x5000;
         at += 2;
     }
     if changes & 2 != 0 {
-        code[at] = 128 | 83;
+        code[at] = 128 | GPU_PACKET_MATERIAL_LOCAL;
         code[at + 1] = 0x6000;
         at += 2;
     }

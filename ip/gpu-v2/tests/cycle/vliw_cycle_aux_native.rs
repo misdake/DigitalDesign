@@ -28,7 +28,7 @@ struct Edge {
     phase: u8,
     pc: u8,
     pages: u8,
-    installed: (bool, bool, bool, u8, u8, u8, u8),
+    installed: (bool, bool, bool, u8, u64, u16, u8),
 }
 fn store(b: &mut [u16], address: usize, data: &[u8]) {
     for (n, p) in data.as_chunks::<2>().0.iter().enumerate() {

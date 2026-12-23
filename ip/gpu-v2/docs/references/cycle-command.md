@@ -56,7 +56,7 @@ service once at the same wall edge; neither control participant advances them.
 
 ## Cache, RAM and completion
 
-Two 128-byte cache pages occupy RAM rows 448..463 and 464..479, with 32
+Two 128-byte cache pages occupy RAM rows 480..495 and 496..511, with 32
 32-bit commands in each page. One command-cache fetch may be in flight.
 The DMA's actual final return publishes its bank; a request acceptance alone
 does not make a page readable. The page remains owned until its 32nd command

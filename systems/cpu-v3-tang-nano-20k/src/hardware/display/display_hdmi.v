@@ -63,9 +63,61 @@ wire fill_slot_free = published[fill_slot] == release_sync[fill_slot];
 assign memory_urgent = 1'b1;
 wire fill_allowed = boot_enable && !boot_failed && fill_slot_free && !burst_active &&
                     !frame_complete && !memory_error_sticky;
-assign memory_request_valid = front_valid && fill_allowed;
+// Display owns the 32-byte port; hold the selected source to last beat.
+localparam integer VOICES=4;
+reg slot_due=0;
+reg [1:0] voice=0;
+reg [7:0] block_no=0;
+reg loaded=0,release_bank=0;
+reg primed=0,aburst=0,enabled=0;
+reg [1:0] arsync=0,apsync=0;
+reg [9:0] sample_phase=0;
+wire due=sample_phase>=221;
+wire ready_pcm=apsync[1]!=release_bank;
+wire refill=enabled && arsync[1]==loaded && boot_enable && !boot_failed && !memory_error_sticky;
+wire video_req=front_valid && fill_allowed;
+reg frozen=0,selected=0;
+wire pick = frozen ? selected : refill;
+wire new_burst=memory_request_valid&&memory_request_ready;
+wire gain_we=device_write_enable && device_index==DISPLAY_DEVICE && device_channel==5;
+wire base_we=device_write_enable && device_index==DISPLAY_DEVICE && device_channel==6;
+reg [15:0] cmd=0;
+reg push=0,ack=0;
+reg[1:0] psync=0,async_ack=0;
+(* syn_ramstyle="distributed_ram" *) reg[11:0] volume[0:15];
+
+reg missed=0;reg [1:0] missed_sync=0;
+// Display.6 before enable sets initial page. After enable queues replacement: {reserved[3:0], voice[1:0], physical_page[9:0]}.
+// Only inactive entries are writable. Four independent queues share one LUT RAM.
+(* syn_ramstyle="distributed_ram" *) reg [9:0] pages[0:15];
+reg [3:0] active_page=0, queued=0;
+wire [1:0] writer=device_write_data[11:10];
+wire enqueue=base_we && enabled && !queued[writer];
+wire [3:0] new_entries=enqueue ? (4'b0001 << writer) : 4'b0000;
+wire [9:0] pcm_page=pages[{1'b0,active_page[voice],voice}];
+wire [21:0] pcm_addr={pcm_page,block_no,4'b0};
+wire pcm_end=aburst&&memory_data_valid&&memory_last&&beat_index==3&&!memory_error;
+
+// Publish queued entries only after the entire final quartet has returned.
+// A simultaneous new write stays pending for the following wrap.
+wire page_end=pcm_end && voice==3 && (&block_no);
+always @(posedge clk) begin
+  if(base_we && !queued[writer]) pages[{1'b0,enabled ^ active_page[writer],writer}]<=device_write_data[9:0];
+  if(reset) begin
+    queued<=0;
+    active_page<=0;
+
+  end else begin
+    queued<=(page_end ? 4'd0 : queued) | new_entries;
+    if(page_end)begin
+      active_page<=active_page ^ queued;
+
+    end
+  end
+end
+assign memory_request_valid = (video_req || refill) && !burst_active;
 wire black_group = !front_valid && fill_allowed;
-wire publish_group = black_group || (burst_active && memory_data_valid &&
+wire publish_group = black_group || (!aburst && burst_active && memory_data_valid &&
     !memory_error_sticky && !memory_error && memory_last && beat_index==3 &&
     fill_second && burst_index==LAST_BURST);
 // Adjacent rows of each tile are fetched consecutively. The arbiter retains
@@ -74,7 +126,7 @@ wire publish_group = black_group || (burst_active && memory_data_valid &&
 // Column, even-row pair and second-row bits are disjoint.
 wire [17:0] request_units=tile_row_base_units +
     {5'b0,burst_index,4'b0,local_y[3:1],fill_second};
-assign memory_address={request_units,4'b0};
+assign memory_address=pick?pcm_addr:{request_units,4'b0};
 // Each shared address holds four RGB565 pixels across the two banks. One row
 // uses 100 addresses, one group 200; 416..511 hold packed color/TMDS tables.
 // SDRAM beats bypass staging and never touch those read-only addresses.
@@ -86,7 +138,7 @@ wire line_write = burst_active && memory_data_valid && !memory_error &&
 reg [8:0] line_read_address_a, line_read_address_b;
 wire [31:0] line_read_data_a, line_read_data_b;
 __LINE_BUFFER__ u_line_buffer(
-    .write_clock(clk), .write_enable(line_write), .write_address(line_write_address),
+    .write_clock(clk), .write_enable(line_write), .write_address(aburst ? ({5'b11001,voice[1:0],beat_index}) : line_write_address),
     .write_data(memory_read_data), .read_clock(pixel_clock),
     .read_address_a(line_read_address_a), .read_address_b(line_read_address_b),
     .read_data_a(line_read_data_a), .read_data_b(line_read_data_b)
@@ -164,12 +216,12 @@ always @(posedge clk) begin
                 memory_error_sticky<=1; burst_active<=0;
             end else if (beat_index==3) begin
                 burst_active<=0; beat_index<=0;
-                if (!fill_second) fill_second<=1;
-                else begin
-                    fill_second<=0;
-                    if (burst_index==LAST_BURST) begin
-                        burst_index<=0;
-                    end else burst_index<=burst_index+1'b1;
+                if (!aburst) begin
+                    fill_second<=!fill_second;
+                    if (fill_second) begin
+                        if (burst_index==LAST_BURST) burst_index<=0;
+                        else burst_index<=burst_index+1'b1;
+                    end
                 end
             end else beat_index<=beat_index+1'b1;
         end
@@ -269,6 +321,158 @@ reg [7:0] fetch_pair=0;
 reg pair_bank=0;
 reg [31:0] raw_pair=0;
 reg [PRECODE_BITS-1:0] r0=0,r1=0,g0=0,g1=0;
+
+always @(posedge clk) begin
+ arsync<={arsync[0],release_bank};
+ async_ack<={async_ack[0],ack};missed_sync<={missed_sync[0],missed};
+ if(reset) begin
+  enabled<=0; loaded<=0;voice<=0;block_no<=0;frozen<=0;aburst<=0;push<=0;arsync<=0;async_ack<=0;
+ end else begin
+  if(gain_we && push==async_ack[1]) begin cmd<=device_write_data; push<=~push;end
+
+  if(device_write_enable&&device_index==DISPLAY_DEVICE&&device_channel==7) enabled<=1;
+  frozen<=memory_request_valid&&!memory_request_ready;
+  selected<=pick;
+  if(new_burst) aburst<=pick;
+  if(pcm_end) begin
+    aburst<=0;
+    if(voice==VOICES-1)begin voice<=0;loaded<=~loaded;block_no<=block_no+1'b1;end
+    else voice<=voice+1'b1;
+  end
+ end
+end
+// Pixel domain. Two stereo frames per due line, eight lines of PCM per bank.
+// 704/925 pairs per 1056 pixels = 24 kHz. First 64 clocks are shared with H blank.
+reg [2:0] pair_idx=0;
+reg mixing=0;
+
+// 4 voices x 6 bit planes, L0 R0 L1 R1 begin at H=20/52/84/116.
+wire [3:0] lane={2'b0,h_count[1:0]};
+wire [8:0] sound_read={5'b11001,lane[1:0],pair_idx[2:1]};
+wire reading=h_count<144;
+wire [31:0] samples=pair_bank?line_read_data_b:line_read_data_a;
+reg [11:0] vol;
+reg [2:0] digit;
+reg [1:0] part;
+wire [15:0] samp=part[1]?samples[31:16]:samples[15:0];
+wire [5:0] gain=part[0]?vol[11:6]:vol[5:0];
+wire signed [18:0] prod=gain[digit]?{{3{samp[15]}},samp}:19'd0;
+reg signed [18:0] sum;
+wire signed [18:0] next_sum=(h_count[4:0]==21 ? 19'sd0 : h_count[1:0]==1 ? $signed({sum[18],sum[18:1]}) : sum)+prod;
+wire overflow=!( (&next_sum[18:16]) || !(|next_sum[18:16]) );
+reg [17:0] left_pcm,right_pcm;
+wire [17:0] packet=h_count[4]?right_pcm:left_pcm;
+wire limit=packet[17],negative=packet[16];
+reg send_silence=0;
+
+// Two PCM packets at H=96 and 128, followed by an InfoFrame or ACR at 160.
+wire [4:0] p=h_count[4:0];
+wire [4:0] tpl_addr=p;
+wire [10:0] fixed_bits={line_read_data_b[30:26],line_read_data_a[31:26]};
+reg [6:0] pair_ctr=0;
+wire data_slot=h_count>=96&&h_count<160;
+wire pkt_head=h_count[10:5]==5;
+wire tag_start=pair_ctr==0&&h_count[5];
+wire shift_sample=data_slot&&((p>=4&&p<12)||(p>=16&&p<24));
+wire pcm_on=data_slot&&slot_due;
+wire [1:0] word2=send_silence ? 2'b0 : limit ? {((p==11)||(p==23))^~negative,~negative} : packet[1:0];
+wire cs_common=pair_ctr==12||pair_ctr==16;
+wire c_left=!h_count[5]?cs_common:(pair_ctr==10);
+wire c_right=!h_count[5]&&(cs_common||pair_ctr==10);
+reg pl=0,pr=0;
+wire [1:0] ld=shift_sample?word2:p==25?{pl^c_left,c_left}:p==27?{pr^c_right,c_right}:2'b0;
+function [7:0] bch;
+ input [7:0] c;input v;
+ begin bch=(c>>1)^({8{c[0]^v}}&8'h83);end
+endfunction
+reg[7:0] crc=0;
+wire[1:0] ad=p>=28?crc[1:0]:ld;
+always @(posedge pixel_clock)begin
+ if(pixel_reset)pair_ctr<=0;
+ else if(h_count==159 && slot_due)pair_ctr<=pair_ctr==95?0:pair_ctr+1'b1;
+ if(!data_slot||p==31)begin crc<=0;pl<=0;pr<=0;end
+ else begin
+   crc<=p<28?bch(bch(crc,ld[0]),ld[1]):(crc>>2);
+   if(shift_sample)begin if(!p[4])pl<=pl^(^word2);else pr<=pr^(^word2);end
+ end
+end
+wire avi=pkt_head&&v_count==0;
+wire aif=pkt_head&&v_count==1;
+wire acr=pkt_head&&v_count[3:0]==2;
+// IEC channel status starts with the first stereo frame in each 192-frame block.
+wire [31:0] normal_head=32'h65000102;
+wire [31:0] first_head=32'hd6100102;
+wire headbit=(pcm_on&&(tag_start?first_head[p]:normal_head[p]))||
+   (avi&&fixed_bits[2])||(aif&&fixed_bits[3])||(acr&&fixed_bits[4]);
+wire [1:0] subbits=({2{pcm_on}}&ad)|({2{avi}}&fixed_bits[6:5])|({2{aif}}&fixed_bits[8:7])|({2{acr}}&fixed_bits[10:9]);
+wire di_pre=h_count>=86&&h_count<94;
+wire video_y = v_count >= V_ACTIVE_START && v_count < V_ACTIVE_END;
+wire vi_pre=video_y&&h_count>=207&&h_count<215;
+wire vi_guard=video_y&&(h_count==215||h_count==216);
+wire di_guard=(h_count>=94&&h_count<=95)||(h_count>=192&&h_count<=193);
+wire di=pkt_head||data_slot;
+wire [3:0] ch0={h_count!=96,di_guard||headbit,vsync_pipe3,hsync_pipe3};
+function [9:0] terc;
+ input [3:0] t;begin case(t)
+ 4'b0000:terc=10'b1010011100;
+ 4'b0001:terc=10'b1001100011;
+ 4'b0010:terc=10'b1011100100;
+ 4'b0011:terc=10'b1011100010;
+ 4'b0100:terc=10'b0101110001;
+ 4'b0101:terc=10'b0100011110;
+ 4'b0110:terc=10'b0110001110;
+ 4'b0111:terc=10'b0100111100;
+ 4'b1000:terc=10'b1011001100;
+ 4'b1001:terc=10'b0100111001;
+ 4'b1010:terc=10'b0110011100;
+ 4'b1011:terc=10'b1011000110;
+ 4'b1100:terc=10'b1010001110;
+ 4'b1101:terc=10'b1001110001;
+ 4'b1110:terc=10'b0101100011;
+ 4'b1111:terc=10'b1011000011;
+ endcase end
+endfunction
+wire [9:0] db=vi_guard?10'b1011001100:terc(ch0);
+wire [9:0] dg=di?(subbits[0]?(acr?10'h2c3:10'h263):10'h29c):10'h133;
+wire [9:0] dr=di?(subbits[1]?(acr?10'h2c3:10'h263):10'h29c):vi_guard?10'h2cc:10'h133;
+wire special=di||di_guard||vi_guard;
+
+always @(posedge pixel_clock) begin
+ apsync<={apsync[0],loaded};psync<={psync[0],push};
+ if(pixel_reset)begin
+    primed<=0;sample_phase<=0;mixing<=0;pair_idx<=0;release_bank<=0;missed<=0;ack<=0;send_silence<=1;
+    apsync<=0;psync<=0;
+ end else begin
+    if(psync[1]!=ack && h_count>=160)begin volume[cmd[15:12]]<=cmd[11:0];ack<=psync[1];end
+
+    if(h_count==0) begin
+       if(ready_pcm)primed<=1;
+       sample_phase<=due ? sample_phase-10'd221 : sample_phase+10'd704;
+       mixing<=due&&ready_pcm;
+       send_silence<=!ready_pcm;
+       if(primed&&due&&!ready_pcm) missed<=1;
+       slot_due<=due;
+    end
+    vol<=volume[lane];
+    digit<=h_count[4:2]-3'd5;
+    part<=h_count[6:5]-(!h_count[4]);
+    sum<=next_sum;
+    if(h_count[4:0]==12 && h_count>=44 && h_count<=140)begin
+      if(h_count[5])left_pcm<={overflow,next_sum[18],next_sum[16:1]};
+      else right_pcm<={overflow,next_sum[18],next_sum[16:1]};
+    end else if(shift_sample)begin
+      if(!p[4])left_pcm[15:0]<={2'b00,left_pcm[15:2]};
+      else right_pcm[15:0]<={2'b00,right_pcm[15:2]};
+    end
+    if(h_count==150 && mixing) begin
+      mixing<=0;
+      pair_idx<=pair_idx+1'b1;
+      if(pair_idx==7)release_bank<=~release_bank;
+    end
+ end
+end
+
+// Pixel source and palette lookup.
 wire [31:0] source_pair = pair_bank ? line_read_data_b : line_read_data_a;
 wire [5:0] source_r0 = {source_pair[15:11],source_pair[15]};
 wire [5:0] source_r1 = {source_pair[31:27],source_pair[31]};
@@ -277,7 +481,7 @@ wire [5:0] raw_b0 = {raw_pair[4:0],raw_pair[4]};
 wire [5:0] raw_b1 = {raw_pair[20:16],raw_pair[20]};
 // One completed pair is the only output holding state. Its first pixel
 // is consumed directly at completion; subsequent repeats use this register.
-reg [6*PRECODE_BITS-1:0] output_pair=0;
+reg [3*PRECODE_BITS-1:0] second_rgb=0;
 wire conversion_active = scan_enabled && scan_line_ready && scan_valid &&
     v_count>=V_ACTIVE_START && v_count<V_ACTIVE_END &&
     h_count>=H_ACTIVE_START-11'd4 && h_count<H_ACTIVE_END;
@@ -288,12 +492,17 @@ wire emit_pair = conversion_active && h_count>=H_ACTIVE_START &&
 wire output_second = read_phase[1];
 wire [6*PRECODE_BITS-1:0] converted_pair =
     {r1,g1,line_read_data_b[PRECODE_BITS-1:0],r0,g0,line_read_data_a[PRECODE_BITS-1:0]};
-wire [6*PRECODE_BITS-1:0] current_pair = emit_pair ? converted_pair : output_pair;
-wire [3*PRECODE_BITS-1:0] current_precode = output_second ?
-    current_pair[6*PRECODE_BITS-1:3*PRECODE_BITS] : current_pair[3*PRECODE_BITS-1:0];
+wire [3*PRECODE_BITS-1:0] current_precode =
+    output_second ? second_rgb : converted_pair[3*PRECODE_BITS-1:0];
 always @* begin
     line_read_address_a=display_slot_base+{2'b0,fetch_pair[7:1]};
     line_read_address_b=line_read_address_a;
+    // Pre-fetch the packed auxiliary packet bits one pixel ahead.
+    if (h_count >= 159 && h_count < 191) begin
+        line_read_address_a = {4'b1111,tpl_addr};
+        line_read_address_b = line_read_address_a;
+    end
+    if(reading && ready_pcm)begin line_read_address_a=sound_read;line_read_address_b=sound_read;end
     case (read_phase)
         1: begin
             if(scan_linear) begin line_read_address_a={3'b111,source_r0}; line_read_address_b={3'b111,source_r1}; end
@@ -306,6 +515,7 @@ always @* begin
         end
         default: begin end
     endcase
+
 end
 always @(posedge pixel_clock) begin
     publish_meta<=published; publish_sync<=publish_meta;
@@ -313,7 +523,7 @@ always @(posedge pixel_clock) begin
         h_count<=0; v_count<=0; released<=0; display_slot<=0; display_second<=0; frame_toggle<=0;
         vertical_repeat<=0; started<=0; underflow_sticky<=0;
         visible_pipe3<=0; framebuffer_pipe3<=0; hsync_pipe3<=0; vsync_pipe3<=0; precode_pipe<=BLACK_PRECODE;
-        scan_line_ready<=0; scan_linear<=0; scan_valid<=0; read_phase<=0; fetch_pair<=0;
+        scan_line_ready<=0; scan_linear<=0; scan_valid<=0; read_phase<=0; fetch_pair<=0; pair_bank<=pair_idx[0];
 
     end else begin
         if (h_count==H_TOTAL-1) begin
@@ -334,13 +544,13 @@ always @(posedge pixel_clock) begin
         visible_pipe3<=active;
         framebuffer_pipe3<=scan_enabled && scan_valid && framebuffer_x;
         hsync_pipe3<=hsync; vsync_pipe3<=vsync;
-        precode_pipe<=BLACK_PRECODE;
-        if (scan_enabled && active && scan_line_ready && scan_valid) precode_pipe<=current_precode;
+        if (!(scan_enabled && active && scan_line_ready && scan_valid)) precode_pipe<=BLACK_PRECODE;
+        else if (!read_phase[0]) precode_pipe<=current_precode;
         if (h_count==0) begin
             // Readiness is sampled for the whole output row. A late publish
             // cannot reveal a partial row or consume data from a failed fill.
             scan_line_ready<=scan_enabled && line_ready; scan_linear<=group_linear[display_slot];
-            read_phase<=0; fetch_pair<=0;
+            read_phase<=0; fetch_pair<=0; pair_bank<=pair_idx[0];
 
         end else if (conversion_active) begin
             read_phase<=read_phase+1'b1;
@@ -361,7 +571,7 @@ always @(posedge pixel_clock) begin
                     default: begin end
                 endcase
             end
-            if (emit_pair) output_pair<=converted_pair;
+            if (emit_pair) second_rgb<=converted_pair[6*PRECODE_BITS-1:3*PRECODE_BITS];
         end
         if (scan_enabled && (scan_valid || !group_valid[display_slot]) &&
             h_count==H_ACTIVE_END-1 && v_count>=V_ACTIVE_START && v_count<V_ACTIVE_END) begin
@@ -387,6 +597,7 @@ always @* begin
             3: device_read_data={11'b0,memory_error_sticky,underflow_sync,
                 invalid_address,(next_low_written ^ next_high_written),next_pending};
             4: device_read_data={15'b0,active_linear};
+            7: device_read_data={block_no,2'd0,queued,missed_sync[1],push!=async_ack[1]};
             default: device_read_data=0;
         endcase
     end
@@ -397,12 +608,12 @@ wire [PRECODE_BITS-1:0] green=precode_pipe[2*PRECODE_BITS-1:PRECODE_BITS];
 wire [PRECODE_BITS-1:0] blue=precode_pipe[PRECODE_BITS-1:0];
 
 wire [9:0] blue_symbol,green_symbol,red_symbol;
-HdmiTmdsEncoder #(.PRECODE_BITS(PRECODE_BITS)) u_blue(.clk(pixel_clock),.reset(pixel_reset),.de(visible_pipe3),
+HdmiTmdsEncoder #(.PRECODE_BITS(PRECODE_BITS)) u_blue(.special(special),.aux(db),.clk(pixel_clock),.reset(pixel_reset),.de(visible_pipe3),
  .control({vsync_pipe3,hsync_pipe3}),.precode(blue),.symbol(blue_symbol));
-HdmiTmdsEncoder #(.PRECODE_BITS(PRECODE_BITS)) u_green(.clk(pixel_clock),.reset(pixel_reset),.de(visible_pipe3),
- .control(2'b00),.precode(green),.symbol(green_symbol));
-HdmiTmdsEncoder #(.PRECODE_BITS(PRECODE_BITS)) u_red(.clk(pixel_clock),.reset(pixel_reset),.de(visible_pipe3),
- .control(2'b00),.precode(red),.symbol(red_symbol));
+HdmiTmdsEncoder #(.PRECODE_BITS(PRECODE_BITS)) u_green(.special(special),.aux(dg),.clk(pixel_clock),.reset(pixel_reset),.de(visible_pipe3),
+ .control({1'b0,di_pre||vi_pre}),.precode(green),.symbol(green_symbol));
+HdmiTmdsEncoder #(.PRECODE_BITS(PRECODE_BITS)) u_red(.special(special),.aux(dr),.clk(pixel_clock),.reset(pixel_reset),.de(visible_pipe3),
+ .control({1'b0,di_pre}),.precode(red),.symbol(red_symbol));
 wire [3:0] serialized;
 `ifdef __ICARUS__
 assign serialized={pixel_clock,red_symbol[0],green_symbol[0],blue_symbol[0]};
@@ -421,7 +632,7 @@ ELVDS_OBUF ob3(.I(serialized[2]),.O(tmds_data_p[2]),.OB(tmds_data_n[2]));
 endmodule
 
 module HdmiTmdsEncoder #(parameter PRECODE_BITS=9)(input wire clk,input wire reset,input wire de,
- input wire [1:0] control,input wire [PRECODE_BITS-1:0] precode,output reg [9:0] symbol);
+ input wire special,input wire [9:0] aux,input wire [1:0] control,input wire [PRECODE_BITS-1:0] precode,output reg [9:0] symbol);
 wire [8:0] qm=precode[8:0];
 wire [3:0] qm_ones;
 generate if(PRECODE_BITS==13) begin
@@ -429,21 +640,20 @@ generate if(PRECODE_BITS==13) begin
 end else begin
  assign qm_ones=qm[0]+qm[1]+qm[2]+qm[3]+qm[4]+qm[5]+qm[6]+qm[7];
 end endgenerate
-reg signed [5:0] disparity=0;
-wire signed [5:0] qm_delta=$signed({1'b0,qm_ones,1'b0})-6'sd8;
-always @(posedge clk) begin
- if(reset) begin disparity<=0; symbol<=10'b1101010100; end
- else if(!de) begin disparity<=0; case(control)
-  0:symbol<=10'b1101010100; 1:symbol<=10'b0010101011;
-  2:symbol<=10'b0101010100; default:symbol<=10'b1010101011; endcase end
- else if(disparity==0 || qm_ones==4) begin
-  symbol[9]<=~qm[8]; symbol[8]<=qm[8]; symbol[7:0]<=qm[8]?qm[7:0]:~qm[7:0];
-  if(qm[8]) disparity<=disparity+qm_delta; else disparity<=disparity-qm_delta;
- // Both alternatives are explicitly signed six-bit values, matching the
- // disparity datapath without implicit expression truncation.
- end else if((disparity>0&&qm_ones>4)||(disparity<0&&qm_ones<4)) begin
-  symbol<={1'b1,qm[8],~qm[7:0]}; disparity<=disparity-qm_delta+(qm[8]?6'sd2:6'sd0);
- end else begin symbol<={1'b0,qm[8],qm[7:0]}; disparity<=disparity+qm_delta-(qm[8]?6'sd0:6'sd2); end
+// Running disparity is always even. Store half and use the sign for inversion.
+reg [3:0] balance=0;
+`ifdef __ICARUS__
+wire signed [5:0] disparity = {balance[3],balance,1'b0};
+`endif
+wire flip=(balance==0||qm_ones==4)?!qm[8]:(balance[3]^(qm_ones>4));
+wire [3:0] increment=(qm_ones-4'd5)^{4{flip}};
+always @(posedge clk)begin
+ if(reset||special||!de)balance<=0;
+ else balance<=balance+increment+qm[8];
+ if(reset)symbol<=10'b1101010100;
+ else if(special)symbol<=aux;
+ else if(!de) symbol<=({!control[1],9'b101010100}^{10{control[0]}});
+ else symbol<={flip,qm[8],qm[7:0]^{8{flip}}};
 end endmodule
 `ifndef __ICARUS__
 module HdmiSerializer10(input wire pixel_clk,input wire serial_clk,input wire [9:0] data,output wire serial);

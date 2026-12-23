@@ -81,8 +81,9 @@ impl Auxiliary {
         let op = p.command >> 28;
         let check = |ok, rule| require(ok, "command_processor", rule);
         if i.ce && !o.stop && p.phase == Phase::Exec {
-            let slot = p.command & 127;
-            let object = p.command & 0x0fff_ff80 == 0 && (66..=79).contains(&slot);
+            let object = crate::system::command::Command(p.command)
+                .object_slot()
+                .is_some();
             let d = p.draw.as_ref().unwrap();
             match op {
                 8 => check(
@@ -94,10 +95,9 @@ impl Auxiliary {
                     "CP plane CLEAR contract",
                 )?,
                 11 => check(
-                    (66..=79).contains(&slot)
+                    object
                         && a.ui_first <= a.ui_last
                         && a.ui_last < 750
-                        && (p.command & (1 << 27) != 0 || p.command & 0x07ff_ff80 == 0)
                         && p.all_fence
                         && p.stored
                         && i.render_idle

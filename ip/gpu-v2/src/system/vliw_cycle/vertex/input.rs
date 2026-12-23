@@ -63,6 +63,8 @@ pub struct RamPorts {
     pub right_read: bool,
     pub left_address: u16,
     pub right_address: u16,
+    pub work_read: bool,
+    pub work_ra: u16,
     pub work_write: bool,
     pub work_address: u16,
     pub work_data: Bits,
@@ -72,7 +74,7 @@ pub struct InputRam {
     left: [Bits; 512],
     right: [Bits; 512],
     work: [Bits; 16],
-    owner: [Option<u8>; 16],
+    known: [bool; 16],
     lq: Bits,
     source_rq: Bits,
     read_work: bool,
@@ -84,7 +86,7 @@ impl Default for InputRam {
             left: [Bits::default(); 512],
             right: [Bits::default(); 512],
             work: [Bits::default(); 16],
-            owner: [None; 16],
+            known: [false; 16],
             lq: Bits::default(),
             source_rq: Bits::default(),
             read_work: false,
@@ -121,11 +123,12 @@ impl InputRam {
             self.source_rq = Bits::new(0, 36);
             self.read_work = false;
             self.work_address = 0;
-            self.owner = [None; 16];
+            self.known = [false; 16];
             return Ok(());
         }
-        let work_read = p.right_read && (p.right_address & 1023) >> 6 == 6;
-        let source_read = p.right_read && !work_read;
+        let work_read = p.work_read;
+        check(!work_read || !p.right_read, "multiple right operands")?;
+        let source_read = p.right_read;
         let wa = (p.dma_address & 511) as usize;
         let la = (p.left_address & 511) as usize;
         let ra = (p.right_address & 511) as usize;
@@ -153,16 +156,16 @@ impl InputRam {
         )?;
         if work_read {
             check(
-                self.owner[(p.right_address & 15) as usize] == Some((p.right_address & 63) as u8),
-                "T work read before logical owner publication",
+                p.work_ra < 16 && self.known[usize::from(p.work_ra)],
+                "uninitialized work slot",
             )?;
         }
         check(
-            !(work_read && p.work_write && p.right_address & 15 == p.work_address & 15),
+            !(work_read && p.work_write && p.work_ra == p.work_address),
             "T work same-slot collision",
         )?;
         check(
-            !p.work_write || (p.work_address & 1023) >> 6 == 6,
+            !p.work_write || p.work_address < 16,
             "T write outside private work page",
         )?;
         if p.left_read {
@@ -171,11 +174,11 @@ impl InputRam {
         if source_read {
             self.source_rq = self.right[ra];
         }
-        if p.right_read {
+        if p.right_read || work_read {
             self.read_work = work_read;
         }
         if work_read {
-            self.work_address = (p.right_address & 15) as u8;
+            self.work_address = p.work_ra as u8;
         }
         if p.dma_write {
             self.left[wa] = Bits::new(p.dma_data as u32 as u64, 32).extend(32, 36);
@@ -190,8 +193,8 @@ impl InputRam {
             }
         }
         if p.work_write {
-            self.work[(p.work_address & 15) as usize] = p.work_data.slice(0, 36);
-            self.owner[(p.work_address & 15) as usize] = Some((p.work_address & 63) as u8);
+            self.work[usize::from(p.work_address)] = p.work_data.slice(0, 36);
+            self.known[usize::from(p.work_address)] = true;
         }
         Ok(())
     }
