@@ -51,7 +51,7 @@ pub fn bank_words(address: usize, linear_table: &[u8; 64]) -> [u32; 2] {
         aux |= ((packet(header, 24) >> p) & 1) << index;
     }
     for (index, (header, payload)) in [
-        (0x0d0282, 0x6f),           // AVI
+        (0x0d0282, 0x0800_0067),    // AVI: RGB full range (DB3 Q=10), checksum 0x67
         (0x0a0184, 0x0170),         // Audio InfoFrame, two channels
         (0x000001, 0x180014820000), // ACR, N=6144, CTS=33300
     ]
