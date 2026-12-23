@@ -94,8 +94,8 @@ pub struct Executor {
     #[cfg(feature = "functional-batch")]
     rebin_mode: RebinMode,
 }
-/// Uploads survive CB boundaries. Only interpret a complete known schedule.
-/// Other programs require cycle execution, including incomplete replacements.
+/// Uploaded control pages survive CB boundaries. Resident images use the
+/// direct transform. Explicit vertex-only schedules use the real GP core.
 #[cfg(feature = "geometry-control-upload")]
 #[derive(Clone)]
 struct ProgramUpload {
@@ -105,6 +105,20 @@ struct ProgramUpload {
 
 #[cfg(feature = "geometry-control-upload")]
 impl ProgramUpload {
+    fn vertex_kernel(&self) -> Option<Box<geometry::VertexKernel>> {
+        // Triangle setup must still match the functional rasterizer.
+        if self.pages & 0xf00 != 0 {
+            return None;
+        }
+        let mut kernel = Box::<geometry::VertexKernel>::default();
+        for (pc, row) in self.words.as_chunks::<4>().0.iter().enumerate() {
+            if self.pages & (1 << (pc / 16)) != 0 {
+                kernel.write_control(pc as u16, geometry::row_value(row));
+            }
+        }
+        Some(kernel)
+    }
+
     fn signature(&self) -> u64 {
         if self.pages != u32::MAX {
             return 0;
@@ -335,18 +349,27 @@ impl Executor {
                 let word = u32::from(instruction[0]) | (u32::from(instruction[1]) << 16);
                 #[cfg(feature = "geometry-control-upload")]
                 if word >> 28 == 1 && word & 6 == 6 {
+                    state.kernel = None;
                     self.upload_page(&mut state, memory, word)
                         .map_err(|reason| error(byte_pc, word, reason))?;
                     pc += 1;
                     continue;
                 }
                 #[cfg(feature = "geometry-control-upload")]
-                if self.program.is_some() && !self.resident && word >> 28 == 3 {
-                    return Err(error(
-                        byte_pc,
-                        word,
-                        "custom GP program needs cycle emulation".into(),
-                    ));
+                if !self.resident && matches!(word >> 28, 2 | 3) && state.kernel.is_none() {
+                    if let Some(program) = &self.program {
+                        state.kernel = Some(program.vertex_kernel().ok_or_else(|| {
+                            error(
+                                byte_pc,
+                                word,
+                                "custom triangle program needs cycle emulation".into(),
+                            )
+                        })?);
+                        #[cfg(feature = "functional-batch")]
+                        {
+                            batch_allowed = false;
+                        }
+                    }
                 }
                 #[cfg(feature = "functional-batch")]
                 if batch_allowed && word >> 28 == 3 {
@@ -534,6 +557,8 @@ struct State {
     resident: bool,
     short_unlit: bool,
     raw_vertex: bool,
+    #[cfg(feature = "geometry-control-upload")]
+    kernel: Option<Box<geometry::VertexKernel>>,
     prepared: Option<PreparedWorld>,
     local: [u16; 2048],
     loaded: [bool; 128],
@@ -554,6 +579,8 @@ impl Default for State {
             resident: false,
             short_unlit: false,
             raw_vertex: false,
+            #[cfg(feature = "geometry-control-upload")]
+            kernel: None,
             prepared: None,
             local: [0; 2048],
             loaded: [false; 128],
@@ -571,6 +598,17 @@ impl Default for State {
     }
 }
 impl State {
+    fn programmable(&self) -> bool {
+        #[cfg(feature = "geometry-control-upload")]
+        {
+            self.kernel.is_some()
+        }
+        #[cfg(not(feature = "geometry-control-upload"))]
+        {
+            false
+        }
+    }
+
     fn block_loaded(&self, block: usize) -> bool {
         self.loaded[scratch::block_slots(block)].iter().all(|v| *v)
     }
@@ -657,19 +695,19 @@ impl State {
                 let payload = bounds(memory, source as usize * 64 + 64, bytes as usize / 2)?;
                 self.charge(16 + bytes as usize / 2, maximum)?;
                 let payload = memory.read(payload)?;
-                let mesh = geometry::Meshlet::decode_profile(
+                let mesh = geometry::Meshlet::decode_stream(
+                    self.programmable(),
                     self.resident,
                     self.raw_vertex,
-                    memory.read(header)?,
+                    memory.read(header.clone())?,
                     payload,
                 )?;
-                // Only an embedded block is needed by the functional model.
-                if let Some(sector) = scratch::embedded_sector(mesh.uniform_selector) {
-                    let src = sector * BLOCK_WORDS;
-                    let dst = (slot * PAGE_BLOCKS + sector) * BLOCK_WORDS;
-                    self.local[dst..dst + BLOCK_WORDS]
-                        .copy_from_slice(&payload[src..src + BLOCK_WORDS]);
-                }
+                let dst = slot * PAGE_BLOCKS * BLOCK_WORDS;
+                self.local[dst..dst + payload.len()].copy_from_slice(payload);
+                self.loaded[dst / 16..(dst + payload.len()) / 16].fill(true);
+                let cfg = 1024 + slot * 16;
+                self.local[cfg..cfg + 16].copy_from_slice(memory.read(header)?);
+                self.loaded[cfg / 16] = true;
                 self.prepared = self
                     .prepared
                     .filter(|p| p.source_block / PAGE_BLOCKS != slot);
@@ -684,17 +722,28 @@ impl State {
                 let world = word & 2 != 0;
                 let entry = word & 0x1f8;
                 let reuse = word & 0x200 != 0;
+                let custom = self.programmable();
+                if custom && (world || entry & 0x100 == 0) {
+                    return Err(
+                        "custom GP program requires an explicit non-World vertex entry".into(),
+                    );
+                }
                 if (reuse && !world)
-                    || !matches!(
-                        (entry, world),
-                        (0, _) | (0x198 | 0x1a8, true) | (0x1b0, false)
-                    )
+                    || (!custom
+                        && !matches!(
+                            (entry, world),
+                            (0, _) | (0x198 | 0x1a8, true) | (0x1b0, false)
+                        ))
                     || (if world {
                         Command::draw_world_billboard(slot as u8, word & 4 != 0)?
                     } else {
                         Command::draw_meshlet(slot as u8)?
                     })
-                    .0 != (if self.resident { word & !0x3f8 } else { word })
+                    .0 != (if self.resident || custom {
+                        word & !0x3f8
+                    } else {
+                        word
+                    })
                 {
                     return Err("DRAW_MESHLET reserved bits".into());
                 }
@@ -707,10 +756,26 @@ impl State {
                     return Err("DRAW_MESHLET needs a loaded Instance128".into());
                 }
                 let mut uniform = self.read_uniform(block);
-                if (entry == 0x1a8) != mesh.raw.is_some()
-                    || (entry == 0x1a8 && !self.raw_vertex)
-                    || (entry == 0x1b0) != mesh.particles.is_some()
-                    || (entry == 0x198 && mesh.is_billboard())
+                #[cfg(feature = "geometry-control-upload")]
+                let mesh = if let Some(kernel) = &mut self.kernel {
+                    let mut mesh = mesh;
+                    mesh.execute_vertex(
+                        kernel,
+                        &self.local,
+                        &self.loaded,
+                        slot,
+                        block,
+                        (entry as u16 & 0xf8) * 2,
+                    )?;
+                    mesh
+                } else {
+                    mesh
+                };
+                if !custom
+                    && ((entry == 0x1a8) != mesh.raw.is_some()
+                        || (entry == 0x1a8 && !self.raw_vertex)
+                        || (entry == 0x1b0) != mesh.particles.is_some()
+                        || (entry == 0x198 && mesh.is_billboard()))
                 {
                     return Err("vertex entry does not match input layout".into());
                 }
@@ -773,7 +838,7 @@ impl State {
                         uniform,
                     });
                 }
-                if matches!(entry, 0x198 | 0x1a8) {
+                if !custom && matches!(entry, 0x198 | 0x1a8) {
                     uniform[12..21].fill(0);
                 }
                 let global = self.global.ok_or("DRAW_MESHLET needs SET_GLOBAL")?;

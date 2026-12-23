@@ -369,6 +369,7 @@ fn parallel_retirement_preserves_memory_errors_and_partial_effects() {
     ] {
         let rgb = scenario == "rgb";
         let mesh = Meshlet {
+            projected: None,
             particles: None,
             raw: None,
             vertices: [(0, 0, 255), (512, 0, 255 << 8), (256, 256, 255 << 16)]

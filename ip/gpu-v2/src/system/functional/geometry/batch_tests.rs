@@ -153,6 +153,7 @@ fn assert_batch_preserves_state_and_writes(visible: bool) {
     // A negative z still binds DRAW state with no pixel writes.
     let z = if visible { 4 * 65536 } else { -4 * 65536 };
     state.pages[0] = Some(Meshlet {
+        projected: None,
         raw: None,
         particles: None,
         vertices: vec![

@@ -100,6 +100,7 @@ fn qword(data: &[u16], index: usize) -> u64 {
 
 #[derive(Clone)]
 pub(super) struct Meshlet {
+    projected: Option<Vec<Vertex>>,
     pub(super) raw: Option<Vec<[u32; 4]>>,
     pub(super) particles: Option<Vec<[i32; 10]>>,
     vertices: Vec<[u32; 3]>,
@@ -130,7 +131,18 @@ impl Meshlet {
     pub fn decode(header: &[u16], payload: &[u16]) -> Result<Self, String> {
         Self::decode_profile(false, false, header, payload)
     }
+    #[cfg(test)]
     pub(super) fn decode_profile(
+        resident: bool,
+        raw_vertex: bool,
+        header: &[u16],
+        payload: &[u16],
+    ) -> Result<Self, String> {
+        Self::decode_stream(false, resident, raw_vertex, header, payload)
+    }
+
+    pub(super) fn decode_stream(
+        custom: bool,
         resident: bool,
         raw_vertex: bool,
         header: &[u16],
@@ -201,6 +213,10 @@ impl Meshlet {
             vertices
         };
         for i in 0..standard_vertices {
+            if custom {
+                source.push([0; 3]);
+                continue;
+            }
             let v = std::array::from_fn(|j| word(payload, i * 3 + j));
             if v[0] >> 30 != 0
                 || v[1] >> 30 != 0
@@ -228,6 +244,7 @@ impl Meshlet {
             }
         }
         Ok(Self {
+            projected: None,
             raw,
             particles,
             vertices: source,
@@ -243,7 +260,7 @@ impl Meshlet {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Vertex {
     position: [i128; 3],
     normal: [i128; 3],
@@ -251,6 +268,9 @@ struct Vertex {
 }
 impl Meshlet {
     fn transform(&self, uniform: &[u32; 32]) -> Result<Vec<Vertex>, String> {
+        if let Some(out) = &self.projected {
+            return Ok(out.clone());
+        }
         if let Some(batch) = &self.particles {
             let mut out = Vec::with_capacity(4 * batch.len());
             let mul = |a: i32, b: i32| ((i64::from(a) * i64::from(b)) >> 16) as i32;
@@ -781,3 +801,89 @@ pub(super) fn draw(
 #[cfg(test)]
 #[path = "geometry_tests.rs"]
 mod tests;
+
+#[cfg(feature = "geometry-control-upload")]
+pub(super) use crate::system::vliw_cycle::vertex::Core as VertexKernel;
+
+#[cfg(feature = "geometry-control-upload")]
+pub(super) fn row_value(row: &[u16; 4]) -> u64 {
+    row.iter().rev().fold(0, |a, &b| (a << 16) | u64::from(b))
+}
+
+#[cfg(feature = "geometry-control-upload")]
+impl Meshlet {
+    // Hybrid replay keeps triangle setup and rasterization functional. Vertex
+    // instructions execute on the cycle core against a snapshot of DMA rows.
+    pub(super) fn execute_vertex(
+        &mut self,
+        core: &mut VertexKernel,
+        local: &[u16; 2048],
+        loaded: &[bool; 128],
+        slot: usize,
+        block: usize,
+        entry: u16,
+    ) -> Result<(), String> {
+        use crate::system::vliw_cycle::vertex::{CoreInput, RamPorts};
+        let count = self.vertex_count();
+        if count == 0 {
+            return Ok(());
+        }
+        for (row, data) in local.as_chunks::<4>().0.iter().enumerate() {
+            if loaded[row / 4] {
+                core.input
+                    .clock(RamPorts {
+                        dma_write: true,
+                        dma_address: row as u16,
+                        dma_data: row_value(data),
+                        ..Default::default()
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let mut i = CoreInput {
+            ce: true,
+            meshlet_reset: true,
+            vertex_count: count as u8,
+            vertex_entry: Some(entry),
+            vertex_base: (slot * 128) as u16,
+            config_base: (129 + 2 * slot) as u16,
+            uniform_base: block as u8,
+            output_ready: true,
+            ..Default::default()
+        };
+        core.clock(i).map_err(|e| e.to_string())?;
+        i.meshlet_reset = false;
+        i.start_v = true;
+        core.clock(i).map_err(|e| e.to_string())?;
+        i.start_v = false;
+        let mut out = Vec::with_capacity(count);
+        let mut values = [0u64; 5];
+        let mut field = 0;
+        for _ in 0..65536 {
+            let o = core.outputs(i);
+            if o.emit_valid {
+                values[field] = o.emit_data.value;
+                field += 1;
+                if field == 5 {
+                    field = 0;
+                    out.push(Vertex {
+                        position: std::array::from_fn(|n| signed(values[n] as i128, 26)),
+                        normal: std::array::from_fn(|n| {
+                            signed((values[3] >> (n * 12)) as i128, 12)
+                        }),
+                        attribute: values[4] as u32,
+                    });
+                }
+            }
+            core.clock(i).map_err(|e| e.to_string())?;
+            if o.done_v {
+                if field != 0 || out.len() != count {
+                    return Err("custom Vertex must emit one five-word result per input".into());
+                }
+                self.projected = Some(out);
+                return Ok(());
+            }
+        }
+        Err("custom Vertex exceeded meshlet cycle budget".into())
+    }
+}

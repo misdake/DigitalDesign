@@ -284,7 +284,7 @@ mod tests {
         assert!(fork.finish_worker(&mut memory));
         assert_eq!(
             fork.last_error().unwrap().reason,
-            "custom GP program needs cycle emulation"
+            "custom GP program requires an explicit non-World vertex entry"
         );
     }
 
