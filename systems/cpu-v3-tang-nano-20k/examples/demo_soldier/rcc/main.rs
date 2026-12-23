@@ -1,9 +1,14 @@
 mod boot_resources;
+mod gpu_api;
+mod pacing;
+mod pcm;
 use crate::boot_resources::{
-    DYNAMIC_LAST, DYNAMIC_SECTOR, END_RUN, POSE_STRIDE, RUN, STATIC_LAST, STATIC_SECTOR,
-    STATIC_STRIDE, WALK,
+    CUE_OFF, CUE_ON, DYNAMIC_LAST, DYNAMIC_SECTOR, END_RUN, INTRO_PAGE, INTRO_PAGES, POSE_STRIDE,
+    RUN, SCORE_PAGE, SCORE_PAGES, SILENT_PAGE, STATIC_LAST, STATIC_SECTOR, STATIC_STRIDE, WALK,
 };
 use crate::dsl_rt::*;
+use crate::pacing::{pacing_present, pacing_start};
+use crate::pcm::{pcm_play_cue, pcm_start, pcm_stream, Score};
 
 // The latest DS2 packet stays latched until replaced. Discard a torn sample.
 fn controls() -> u16 {
@@ -65,7 +70,7 @@ fn digit(address: u16, value: u16) {
 
 fn overlay(slot: u16, elapsed: u16) {
     let base = 0xc880 + (slot << 6);
-    if elapsed == 65535 {
+    if elapsed == 65535 || elapsed == 0 {
         digit(base, 10);
         digit(base + 16, 22);
         digit(base + 32, 10);
@@ -88,19 +93,6 @@ fn submit(sector: u16, last: u16) {
     }
 }
 
-fn present(slot: u16, start: u16) {
-    // Hold each 30 Hz pose for at least two 60 Hz refreshes.
-    while dev_recv(3, 0) == start {}
-    dev_send(3, 1, 0);
-    dev_send(3, 2, 32 + (slot << 1));
-    dev_send(3, 4, 0);
-    dev_send(3, 3, 1);
-    while dev_recv(3, 3) & 3 != 0 {}
-    if dev_recv(3, 3) & 28 != 0 {
-        halt(0xbad2);
-    }
-}
-
 fn first(action: u16) -> u16 {
     if action == 2 {
         return RUN;
@@ -112,6 +104,7 @@ fn first(action: u16) -> u16 {
 }
 
 fn main() {
+    let mut sound = pcm_start(INTRO_PAGE, SILENT_PAGE);
     let mut action: u16 = 2;
     let mut pose: u16 = RUN;
     let mut slot: u16 = 1;
@@ -120,7 +113,7 @@ fn main() {
     let mut elapsed: u16 = 65535;
     loop {
         dev_send(0, 11, 1);
-        let start = dev_recv(3, 0);
+        let start = pacing_start();
         let mut input = controls();
         if input == 65535 {
             input = previous;
@@ -157,6 +150,17 @@ fn main() {
             }
             pose = first(action);
         }
+        pcm_play_cue(
+            &mut sound,
+            if edge == 1 {
+                CUE_OFF
+            } else if edge == 2 {
+                CUE_ON
+            } else {
+                0
+            },
+        );
+        pcm_stream(&mut sound, INTRO_PAGE, INTRO_PAGES, SCORE_PAGE, SCORE_PAGES);
         let saved = read_dseg_page(3);
         dcache_wait();
         unsafe {
@@ -177,7 +181,7 @@ fn main() {
             DYNAMIC_LAST,
         );
         elapsed = dev_recv(0, 11);
-        present(slot, start);
+        pacing_present(slot, start);
         slot ^= 1;
         pose += 1;
         if pose == WALK || pose == RUN || pose == END_RUN {

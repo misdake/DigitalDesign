@@ -4,7 +4,13 @@ The GPU skins a character at 400 x 240 with two indexed vertex programs.
 The left stick orbits at a fixed distance. Triangle restores the starting view.
 L1/R1 or D-pad left/right cycle through Idle, Walk and Run. Playback starts on
 Run and targets 30 Hz. The HUD measures the previous frame from input through
-both GPU completions, excluding the subsequent display wait.
+both GPU completions, excluding the subsequent display wait. A missing
+timer sample in instruction SIM is shown as dashes.
+
+[The score](tools/music.py) renders a 36-second sequence of bass, percussion,
+pads and keys into mono PCM during the build. Voice 0 loops this sequence.
+Changing clips uses a separate cue voice. See the [audio and recording
+guide](../../docs/audio.md) for the shared scheduler and a movie command.
 
 ## Build
 
@@ -34,7 +40,7 @@ is lost on a power cycle.
 
 The controller check injects completions and VBlank to verify action changes,
 wraparound, yaw, fixed distance, HUD digits and the two command addresses.
-The functional GPU does not execute custom microcode. Use the cycle renderer
+With geometry uploads enabled, SIM executes the custom vertex stage. Use the cycle renderer
 to check each emitted position, normal slot and UV against an independent
 fixed-point calculation. The generated test snapshots use a fixed HUD value.
 The console reports the actual cycle count, including the static pass.

@@ -4,14 +4,18 @@ mod device_abi;
 mod gamepad;
 mod gpu_api;
 mod gpu_board;
+mod pacing;
+mod pcm;
 mod time;
 mod ui_text;
 use crate::boot_resources::{
     AIRMAPS, ARM1, ARM2, ARM3, ARM4, ARM5, ARM6, ARM7, ARM8, AXES, CALENDAR, CASE, CHASEUP, CLOUDS,
-    CUES, DOME, EARTHHI, EARTHLO, FACE, FELT, GEAR, GIANTS, HEIGHTS, HUD_ATLAS, HUD_ROWS, ICE,
-    JUPITERHI, JUPITERLO, LIVE, MARSLO, MERCURYLO, MOONARM, MOONLO, NEPTUNEHI, NEPTUNELO, ONBOARD,
-    OPTICS, PROBE, RINGS, ROCK, SATURNHI, SATURNLO, SCANNER, SKY, SMALL_SET, START_PHASE, SUNHI,
-    SUNLO, TABLE, TERRAINS, URANUSHI, URANUSLO, USE_VISIBILITY, VENUSLO, VISIBLE_SET, WHEEL,
+    CUES, CUE_ON, CUE_PAUSE, CUE_RESET, CUE_RESUME, DOME, EARTHHI, EARTHLO, FACE, FELT, GEAR,
+    GIANTS, HEIGHTS, HUD_ATLAS, HUD_ROWS, ICE, JUPITERHI, JUPITERLO, LIVE, MARSLO, MERCURYLO,
+    MOONARM, MOONLO, MUSIC_BANK, MUSIC_LENGTH, MUSIC_LUT, NEPTUNEHI, NEPTUNELO, ONBOARD, OPTICS,
+    PLAYBACK_PAGE, PROBE, RINGS, ROCK, SATURNHI, SATURNLO, SCANNER, SILENT_PAGE, SKY, SMALL_SET,
+    START_PHASE, SUNHI, SUNLO, TABLE, TERRAINS, URANUSHI, URANUSLO, USE_VISIBILITY, VENUSLO,
+    VISIBLE_SET, WHEEL,
 };
 use crate::device_abi::{SYSCTL_BUTTONS, SYSTEM_CONTROL_DEVICE};
 use crate::dsl_rt::*;
@@ -26,6 +30,8 @@ use crate::gpu_api::{
 use crate::gpu_board::{
     board_color_a, board_color_b, board_depth, board_gpu_config, board_ui_memory,
 };
+use crate::pacing::{pacing_start, wait_30};
+use crate::pcm::{pcm_enqueue, pcm_play_cue, pcm_ready, pcm_start};
 use crate::time::{time_clear_microseconds, time_elapsed_ms, time_microseconds, time_milliseconds};
 use crate::ui_text::text_u16;
 
@@ -73,6 +79,54 @@ fn span(mesh: MeshPtr, range: u16) -> MeshPtr {
         mesh
     }
 }
+// Arithmetic mean without overflowing the 16-bit integer unit.
+fn mean(a: u16, b: u16) -> u16 {
+    (a & b) + ((((a ^ b) as i16) >> 1) as u16)
+}
+
+// Two input codes produce eight successive samples. Maintain continuity
+// across page boundaries and never touch the currently playing page.
+fn decode_music(block: u16, page: u16, mut last: u16) -> u16 {
+    let lut = MUSIC_LUT.as_array();
+    let source = read_dseg_page(1);
+    let target = read_dseg_page(3);
+    dcache_wait();
+    unsafe {
+        write_dseg_page(1, MUSIC_BANK + (block >> 5));
+        write_dseg_page(3, page >> 2);
+    }
+    let src = 0x4000 + ((block & 31) << 9);
+    let base = 0xc000 + ((page & 3) << 12);
+    let mut i: u16 = 0;
+    while i < 512 {
+        let pair = unsafe { Ptr::from_addr(src + i).read(0) };
+        let a = lut[pair & 255];
+        let b = lut[pair >> 8];
+        let m = mean(last, a);
+        let n = mean(a, b);
+        let out = Ptr::from_addr(base + (i << 3));
+        unsafe {
+            out.write(0, mean(last, m));
+            out.write(1, m);
+            out.write(2, mean(m, a));
+            out.write(3, a);
+            out.write(4, mean(a, n));
+            out.write(5, n);
+            out.write(6, mean(n, b));
+            out.write(7, b);
+            dcache_clean_line(out);
+        }
+        last = b;
+        i += 1;
+    }
+    dcache_wait();
+    unsafe {
+        write_dseg_page(3, target);
+        write_dseg_page(1, source);
+    }
+    last
+}
+
 fn main() {
     let mut gpu = Gpu::init(board_gpu_config());
     let mut cb = gpu.command_buffer();
@@ -252,8 +306,7 @@ fn main() {
     let selection = unsafe { GpuMemory::from_asset(VISIBLE_SET) };
     let plan: Buf<u16, 15> = Buf::new([65535; 15]);
     let mut f = START_PHASE;
-    // Display ownership is independent of the animation index. The clock
-    // may hold or skip an index when drawing at a different refresh rate.
+    // Display ownership is independent of the animation index during pause.
     let mut swap: u16 = 0;
     let hud_data = unsafe { GpuMemory::from_asset(HUD_ROWS) };
     let hud_row: Buf<u16, 25> = Buf::new([0; 25]);
@@ -268,10 +321,10 @@ fn main() {
     let mut show_hud = LIVE != 0;
     let mut onboard = ONBOARD;
     let mut paused = false;
-    // Round elapsed time to the nearest sample so 33 ms and 34 ms
-    // refresh pairs both advance the first frame. Retain sub-frame time.
-    let mut fractional: u16 = 500;
-    let mut previous: u16 = 0;
+    let mut last_sample = decode_music(0, PLAYBACK_PAGE, 0);
+    let mut block: u16 = 1;
+    let mut page = PLAYBACK_PAGE + 1;
+    let mut music = pcm_start(PLAYBACK_PAGE, SILENT_PAGE);
     let mut candidate: u16 = 0;
     let mut stable: u16 = 0;
     let mut changed: u16 = 0;
@@ -279,15 +332,14 @@ fn main() {
         gamepad_init();
         candidate = dev_recv(SYSTEM_CONTROL_DEVICE, SYSCTL_BUTTONS) & 3;
         stable = candidate;
-        previous = time_milliseconds();
-        changed = previous;
+        changed = time_milliseconds();
     }
     loop {
+        let frame_start = pacing_start();
         if LIVE != 0 {
             time_clear_microseconds();
             let now = time_milliseconds();
-            let elapsed = time_elapsed_ms(previous, now);
-            previous = now;
+            let mut effect: u16 = 0;
             let buttons = dev_recv(SYSTEM_CONTROL_DEVICE, SYSCTL_BUTTONS) & 3;
             let mut edges: u16 = 0;
             if buttons != candidate {
@@ -321,28 +373,19 @@ fn main() {
             }
             if edges & 1 != 0 || pad.pressed & DS2_CROSS != 0 {
                 onboard ^= 1;
+                effect = CUE_ON;
                 let next_lens = if onboard != 0 { fix!(288) } else { fix!(320) };
                 camera.set_projection(Projection::from_focal_pixels(next_lens, fix!(100)));
             }
             if edges & 2 != 0 || pad.pressed & DS2_START != 0 {
                 paused = !paused;
-            } else if !paused {
-                // Millisecond deltas wrap modulo 65536. Bound catch-up after
-                // an unusually long interruption and keep the fractional part.
-                let dt = if elapsed > 250 { 250 } else { elapsed };
-                fractional += dt * 30;
-                while fractional >= 1000 {
-                    fractional -= 1000;
-                    f += 1;
-                    if f == 1600 {
-                        f = 0;
-                    }
-                }
+                effect = if paused { CUE_PAUSE } else { CUE_RESUME };
             }
             if pad.pressed & DS2_SELECT != 0 {
                 f = 0;
-                fractional = 500;
+                effect = CUE_RESET;
             }
+            pcm_play_cue(&mut music, effect);
         }
         let back: ColorBufferPtr = if swap == 0 { b.ptr() } else { a.ptr() };
         let cue = buf.as_array();
@@ -422,6 +465,17 @@ fn main() {
             }
         }
         gpu.submit(scb);
+        // Share the static pass's wall time. Rotate the two pages independently
+        // of the loop index because the score has an odd number of blocks.
+        if pcm_ready() {
+            last_sample = decode_music(block, page, last_sample);
+            pcm_enqueue(page);
+            page ^= 1;
+            block += 1;
+            if block == MUSIC_LENGTH {
+                block = 0;
+            }
+        }
         let detail = local.as_array();
         if USE_VISIBILITY != 0 {
             unsafe {
@@ -802,8 +856,7 @@ fn main() {
         scb = gpu.wait();
         gpu.submit(cb);
         cb = gpu.wait();
-        display.set_next_swap(back);
-        // Stop at the swap request. Display scanning/waiting is not render time.
+        // Exclude any intentional wait from the render timer.
         if LIVE != 0 && !paused {
             let us = time_microseconds();
             if us > 33330 {
@@ -825,9 +878,11 @@ fn main() {
                 }
             }
         }
+        wait_30(frame_start);
+        display.set_next_swap(back);
         display.wait_vblank();
         swap ^= 1;
-        if LIVE == 0 {
+        if !paused {
             f = f + 1;
             if f == 1600 {
                 f = 0;

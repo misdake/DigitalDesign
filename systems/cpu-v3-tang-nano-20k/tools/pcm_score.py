@@ -2,14 +2,13 @@
 
 import numpy as np
 
-from music import SAMPLES, soundtrack
+from hashlib import sha256
 
 PAGE = 8192
 INTRO = 0x020000
 INTRO_PAGES = 48
 SCORE = 0x4E0000
 SILENCE = 0x3F0000
-PAGES = (2 * SAMPLES + PAGE - 1) // PAGE
 
 
 # One very short, softly struck note or chord per page. The maximum of
@@ -35,25 +34,36 @@ def cue(notes):
     return np.rint(sound * (3400 / abs(sound).max())).astype("<i2").tobytes()
 
 
-def layout():
+def layout(samples):
     constants = dict(
         INTRO_PAGE=INTRO // PAGE,
         INTRO_PAGES=INTRO_PAGES,
         SCORE_PAGE=SCORE // PAGE,
-        SCORE_PAGES=PAGES,
-        SILENT_PAGE=SILENCE // PAGE,
+        SCORE_PAGES=(samples * 2 + PAGE - 1) // PAGE,
     )
+    return declarations(constants) + feedback_layout()
+
+
+def feedback_layout():
+    constants = dict(SILENT_PAGE=SILENCE // PAGE)
     constants.update({f"CUE_{key}": SILENCE // PAGE + i for i, key in enumerate(CUES, 1)})
+    return declarations(constants)
+
+
+def declarations(constants):
     return "".join(f"pub const {key}: u16 = {value};\n" for key, value in constants.items())
 
 
-def bake(out):
-    mono = soundtrack()
-    assert mono.size == SAMPLES
-    pcm = mono.tobytes().ljust(PAGES * PAGE, b"\0")
+def feedback():
+    return bytes(PAGE) + b"".join(cue(notes) for notes in CUES.values())
+
+
+def bake(out, mono):
+    pages = (mono.size * 2 + PAGE - 1) // PAGE
+    pcm = mono.tobytes().ljust(pages * PAGE, b"\0")
     split = INTRO_PAGES * PAGE
     assert SCORE + len(pcm) - split <= 0x800000
-    effects = bytes(PAGE) + b"".join(cue(notes) for notes in CUES.values())
+    effects = feedback()
     assert SILENCE + len(effects) <= 0x400000
     assert np.abs(mono.astype(np.int32)).max() + 3 * 3400 < 32768
     for name, addr, data in [
@@ -64,3 +74,12 @@ def bake(out):
         path = out / (name + ".bin")
         path.write_bytes(data)
         yield path, addr
+
+
+def resource(path, address):
+    return dict(
+        file=path.name,
+        address=address,
+        bytes=path.stat().st_size,
+        sha256=sha256(path.read_bytes()).hexdigest(),
+    )

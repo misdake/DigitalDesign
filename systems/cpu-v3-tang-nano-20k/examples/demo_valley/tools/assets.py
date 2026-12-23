@@ -1,10 +1,14 @@
 """Bake a continuous corridor, visible-band command lists and small motion tables."""
 
 import argparse
-import score
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from music import SAMPLES, soundtrack
+import pcm_score as score
 from hashlib import sha256
 from struct import pack, pack_into, unpack_from
 from flight import camera, orientation, tracks
@@ -387,7 +391,7 @@ class Bake:
             idx = 11 + round(camera(frame / 30) / 24)
             self.store(BASE + frame * 4, pack("<HH", idx, sizes[idx]))
             self.store(MOTION + frame * 384, pose(self.valley, frame))
-        (out / "layout.rs").write_text(f"pub const FRAMES: u16 = {FRAMES};\n" + score.layout())
+        (out / "layout.rs").write_text(f"pub const FRAMES: u16 = {FRAMES};\n" + score.layout(SAMPLES))
         scene = out / "scene.bin"
         scene.write_bytes(self.ram[BASE : MOTION + FRAMES * 384])
         gp = ROOT / "ip/gpu-v2/src/frontend/vliw/vertex"
@@ -395,6 +399,7 @@ class Bake:
             *sorted(Path(__file__).resolve().parent.glob("*.py")),
             *sorted(gp.glob("*.py")),
             Path(panel.font.__file__).resolve(),
+            Path(score.__file__).resolve(),
         ]
         manifest = dict(
             sources={
@@ -409,15 +414,8 @@ class Bake:
                 )
             ],
         )
-        for path, addr in score.bake(out):
-            manifest["resources"].append(
-                dict(
-                    file=path.name,
-                    address=addr,
-                    bytes=path.stat().st_size,
-                    sha256=sha256(path.read_bytes()).hexdigest(),
-                )
-            )
+        for path, addr in score.bake(out, soundtrack()):
+            manifest["resources"].append(score.resource(path, addr))
         (out / "assets.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 

@@ -101,6 +101,74 @@ refill instead.
    511 hold the fixed packet templates. Clock regeneration uses N=6144 and
    CTS=33300. The two clocks exchange gain updates through a separate toggle.
 
+## RCC frame and sound helpers
+
+The [PCM helper](../rcc/pcm.rs) assigns voice 0 to music and voices 1–3 to
+independent one-page cues. Use physical page numbers. The
+[build helper](../tools/pcm_score.py) places the cue bank, silence and the two
+music spans used by Valley and Soldier. Check the application memory map
+before adopting those span addresses in another project.
+
+```rust
+mod pcm;
+mod pacing;
+use crate::pcm::{pcm_start, pcm_stream, pcm_play_cue};
+use crate::pacing::{pacing_start, wait_30};
+
+// Example for a 422-page soundtrack split after 48 pages.
+let mut sound = pcm_start(16, 504);
+loop {
+    let start = pacing_start();
+    pcm_stream(&mut sound, 16, 48, 624, 422);
+    pcm_play_cue(&mut sound, cue); // 0 when no button edge occurred
+    // Prepare, submit and finish drawing here.
+    wait_30(start);
+    display.set_next_swap(back);
+    display.wait_vblank();
+}
+```
+
+Service the cues even on a quiet frame. This queues silence behind each
+strike. A busy voice never stalls input. A fourth simultaneous strike can be
+dropped. The music cursor advances only when the pending slot is available.
+For software-decoded music use `pcm_ready` and `pcm_enqueue` instead of
+`pcm_stream`, as in [Voyager](../examples/demo_exhibit/rcc/main.rs).
+
+The [pacing helper](../rcc/pacing.rs) reads the display counter after the
+previous swap. If rendering finishes inside one refresh, `wait_30` waits for
+the counter to change before queuing a swap for the following edge. Rendering
+that already crossed an edge needs no extra wait. A late frame remains on
+screen for longer. The counter is compared for equality, so wrap is harmless.
+For the two fixed board slots `pacing_present` combines the wait, request
+and retirement. Stop render timers before the pacing wait.
+
+## Capture a soundtrack or a movie
+
+Put FFmpeg on PATH. In `cpu-v3-display-sim` (instruction or native CPU)
+and `cpu-v3-system-emu`, add `--audio-out mix.wav` for PCM16, `mix.m4a`
+for AAC in MP4 or `mix.aac` for raw ADTS. Outputs are stereo at 48 kHz.
+Choose a new path. A functional sample covers 800 stereo frames per refresh
+with no bus contention. Cycle EMU taps the outgoing PCM packets after gain,
+clipping and possible underrun. Use cycle EMU to measure performance.
+
+To record a 30 Hz CB06 image from the repository root, run the following
+commands. The example rejects a missing or early swap. Its optional last
+argument is a text file of input changes, one per line, containing a zero-based
+presentation number, active-high button mask in hex and decimal left-stick X.
+For example, `100 800 128` followed by `101 0 128` taps R1 for one frame.
+The output prefix must have a writable parent directory.
+
+```powershell
+cargo run --release -p cpu-v3-tang-nano-20k --features geometry-control-upload --example record_30 -- target/valley/cpu-v3-boot.bin target/flight 1080
+ffmpeg -n -f rawvideo -pixel_format rgb24 -video_size 400x240 -framerate 30 -i target/flight.rgb -i target/flight.wav -vf scale=1600:960:flags=neighbor -c:v libx264 -crf 14 -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart target/flight.mp4
+```
+
+The recorder runs the application, advances two simulated refreshes per
+picture and records 1,600 stereo frames with it. With geometry upload enabled,
+explicit vertex-only programs can run on the GP cycle core inside the
+functional renderer. Use full cycle EMU for replaced triangle code, custom
+World programs or programs with variable output counts.
+
 ## Where to look
 
 - [Valley](../examples/demo_valley/README.md) shows music and one-shot scheduling.
@@ -108,7 +176,7 @@ refill instead.
   crossings, gain accumulation, channel status, BCH and HDMI symbol output.
 - [Table packing](../src/hardware/display/precode_table.rs) builds both RAM images.
 - [Functional model](../src/display_device.rs) advances 50 blocks per 60 Hz
-  vblank and accepts gain changes immediately. It produces no audio waveform.
+  vblank and accepts gain changes immediately. It can render those blocks before advancing the queue.
 - [Cycle model](../src/hardware/display/cycle/audio.rs) models the reader,
   sample ownership, packet timing and digital mixing. It evaluates products
   directly and does not simulate analog output or physical timing.

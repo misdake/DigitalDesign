@@ -32,7 +32,7 @@ not retrigger it. Simultaneous actions prioritize reset, pause, menu, layer
 and speed in that order. A speed limit makes no sound. If all three slots
 are occupied a new cue is dropped to avoid blocking a frame.
 
-See [sound synthesis](tools/music.py), [sample placement](tools/score.py)
+See [sound synthesis](tools/music.py), [sample placement](../../tools/pcm_score.py)
 and [input and page scheduling](rcc/main.rs). Build with Python 3 and NumPy
 from the repository root.
 

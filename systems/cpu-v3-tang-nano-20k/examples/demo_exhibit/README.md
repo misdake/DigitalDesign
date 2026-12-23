@@ -26,9 +26,22 @@ so it tests accounting rather than measuring board performance. For playback,
 use the normal display simulator or assemble the application with matching
 system hardware. The application image alone is not a full Flash image.
 
-Use `--live 1` for real-time playback, the information strip and controller.
+Both modes hold each pose for at least two refreshes. Playback advances one
+sample after each unpaused swap. A missed deadline slows playback without
+skipping an animation sample. Use `--live 1` for the information strip and controller.
 The default `--live 0` advances one animation sample per present with no HUD or
 timing log. Both modes accept `--phase 0..1599` and `--onboard 0|1`.
+
+## Music
+
+[Brass & Ice](tools/music.py) synthesizes the original 16-bar score at build
+time. A low-pass filter and square-root companding reduce the full loop to
+625 blocks of 1,024 bytes at 12 kHz. While the static pass runs, the CPU
+uses a 256-entry inverse table and linear interpolation to reconstruct one
+48 kHz PCM page whenever the pending slot opens. Pages 510 and 511 alternate
+independently of the odd-length source loop. Music plays continuously when
+paused. Camera changes, pause, resume and reset use the three shared effect
+voices in live mode. See [audio and recording](../../docs/audio.md).
 
 ## Controls and timing
 
@@ -44,10 +57,10 @@ timing log. Both modes accept `--phase 0..1599` and `--onboard 0|1`.
 
 The two board buttons still switch cameras and pause. Timing is active with
 the strip hidden. Each running frame resets the system microsecond timer
-before input and animation work, then reads it immediately after requesting
-the display swap. This includes both CPU command recording and GPU passes.
+before input and animation work, then reads it after GPU completion and before
+the pacing wait. This includes both CPU command recording and GPU passes.
 It excludes the vertical blank wait. A duration strictly above **33,330 µs**
-counts once. A skipped timeline index is never a separate event. Paused
+counts once. Paused
 redraws are ignored. The event appears on the next draw.
 
 `OVER` is the number of events since reset, saturating at 65,535. `LOG` is

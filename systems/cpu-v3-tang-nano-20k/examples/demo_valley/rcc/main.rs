@@ -1,4 +1,8 @@
 mod boot_resources;
+mod pacing;
+mod pcm;
+use crate::pacing::{pacing_present, pacing_start};
+use crate::pcm::{pcm_play_cue, pcm_start, pcm_stream, Score};
 mod gpu_api;
 use crate::boot_resources::{
     CUE_OFF, CUE_ON, CUE_PAUSE, CUE_RESET, CUE_RESUME, FRAMES, INTRO_PAGE, INTRO_PAGES, SCORE_PAGE,
@@ -255,64 +259,10 @@ fn draw(frame: u16, slot: u16, menu: &mut Menu, wind: u16, sound: &mut Score) {
     }
     dev_send(4, 0, last);
     dev_send(4, 1, 0x2100 + (band << 5));
-    queue_page(sound);
+    pcm_stream(sound, INTRO_PAGE, INTRO_PAGES, SCORE_PAGE, SCORE_PAGES);
     while dev_recv(4, 2) & 1 != 0 {}
     if dev_recv(4, 2) & 2 != 0 {
         halt(0xbad1);
-    }
-}
-
-fn present(slot: u16, start: u16) {
-    while dev_recv(3, 0) == start {}
-    dev_send(3, 1, 0);
-    dev_send(3, 2, 32 + (slot << 1));
-    dev_send(3, 4, 0);
-    dev_send(3, 3, 1);
-    while dev_recv(3, 3) & 3 != 0 {}
-    if dev_recv(3, 3) & 28 != 0 {
-        halt(0xbad2);
-    }
-}
-
-// Display channel 5 is a one-command mailbox across the two clock domains.
-fn gain(track: u16, left: u16, right: u16) {
-    while dev_recv(3, 7) & 1 != 0 {}
-    dev_send(3, 5, (track << 12) | (right << 6) | left);
-}
-
-// All four voices issue DMA even at zero gain. Share one read-only silent page.
-fn start_sound() {
-    dev_send(3, 6, INTRO_PAGE);
-    gain(0, 63, 63);
-    let mut voice = 1u16;
-    while voice < 4 {
-        dev_send(3, 6, (voice << 10) | SILENT_PAGE);
-        gain(voice, 63, 63);
-        voice += 1;
-    }
-    while dev_recv(3, 7) & 1 != 0 {}
-    dev_send(3, 7, 1);
-}
-
-struct Score {
-    next: u16,
-    effects: u16,
-}
-
-// Voice zero has one pending slot. Keep the cursor until that slot is free.
-fn queue_page(sound: &mut Score) {
-    if dev_recv(3, 7) & 4 != 0 {
-        return;
-    }
-    let page = if sound.next < INTRO_PAGES {
-        INTRO_PAGE + sound.next
-    } else {
-        SCORE_PAGE + (sound.next - INTRO_PAGES)
-    };
-    dev_send(3, 6, page);
-    sound.next += 1;
-    if sound.next == SCORE_PAGES {
-        sound.next = 0;
     }
 }
 
@@ -340,37 +290,9 @@ fn feedback(m: &Menu, edge: u16, old: u16, speed: u16, before: u16) -> u16 {
     0
 }
 
-// Each free slot either accepts a new strike or silences a finished one.
-// Never wait for a page boundary on the input path.
-fn play_cue(sound: &mut Score, mut cue: u16) {
-    if cue == 0 && sound.effects == 0 {
-        return;
-    }
-    let busy = dev_recv(3, 7);
-    let mut voice = 1u16;
-    while voice < 4 {
-        let bit = 4 << voice;
-        if busy & bit == 0 {
-            if cue != 0 {
-                dev_send(3, 6, (voice << 10) | cue);
-                sound.effects |= bit;
-                cue = 0;
-            } else if sound.effects & bit != 0 {
-                dev_send(3, 6, (voice << 10) | SILENT_PAGE);
-                sound.effects &= 65535 ^ bit;
-            }
-        }
-        voice += 1;
-    }
-}
-
 fn main() {
-    let mut sound = Score {
-        next: 1,
-        effects: 0,
-    };
-    start_sound();
-    queue_page(&mut sound);
+    let mut sound = pcm_start(INTRO_PAGE, SILENT_PAGE);
+    pcm_stream(&mut sound, INTRO_PAGE, INTRO_PAGES, SCORE_PAGE, SCORE_PAGES);
     let mut phase: u16 = 0;
     let mut slot: u16 = 1;
     let mut previous: u16 = 0;
@@ -392,7 +314,7 @@ fn main() {
 
     let mut wind: u16 = 0;
     loop {
-        let start = dev_recv(3, 0);
+        let start = pacing_start();
         let keys = buttons(previous);
         let edge = keys & (previous ^ 65535);
         previous = keys;
@@ -410,13 +332,13 @@ fn main() {
             speed = 2;
         }
         let cue = feedback(&menu, edge, old_mask, speed, before);
-        play_cue(&mut sound, cue);
+        pcm_play_cue(&mut sound, cue);
         draw(phase >> 1, slot, &mut menu, wind, &mut sound);
         wind += 1;
         if wind == 150 {
             wind = 0;
         }
-        present(slot, start);
+        pacing_present(slot, start);
         slot ^= 1;
         if !menu.paused {
             phase += speed;

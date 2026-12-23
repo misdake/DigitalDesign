@@ -4,6 +4,11 @@ import argparse
 import json
 from hashlib import sha256
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from music import SAMPLES, soundtrack
+import pcm_score as score
 from struct import pack, pack_into
 from math import cos, sin, radians
 import numpy as np
@@ -247,7 +252,7 @@ def build(source, out, tests):
         END_RUN=limits[2],
     )
     (out / "layout.rs").write_text(
-        "".join(f"pub const {k}: u16 = {v};\n" for k, v in constants.items())
+        "".join(f"pub const {k}: u16 = {v};\n" for k, v in constants.items()) + score.layout(SAMPLES)
     )
 
 
@@ -271,6 +276,7 @@ def main():
     gp = ROOT / "ip/gpu-v2/src/frontend/vliw/vertex"
     inputs = [
         MODEL,
+        Path(score.__file__).resolve(),
         *sorted(here.glob("*.py")),
         here / "package.json",
         here / "optimize.mjs",
@@ -290,6 +296,8 @@ def main():
             )
         ],
     )
+    for path, addr in score.bake(out, soundtrack()):
+        manifest["resources"].append(score.resource(path, addr))
     (out / "assets.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf8")
 
 

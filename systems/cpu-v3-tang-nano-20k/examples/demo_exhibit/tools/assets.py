@@ -17,6 +17,8 @@ from mesh_source import PositionEncoding, encode_mesh
 ROOT = Path(__file__).resolve().parents[5]
 MAPS = ROOT / 'target' / 'solmaps'
 import route
+import music
+import pcm_score
 from route import R,SIZE
 MUSEUM=True
 
@@ -524,8 +526,8 @@ def build(output):
     g.export(a,'SCANNER')
     make_case(a)
     a.finish()
-    a.write_manifest('flight_assets.rs',sources=[__file__,route.__file__,route.HERE/'ephemeris'/'frames.npz',route.PROBE,*(route.HERE/"ephemeris").glob("*.csv"),route.m.__file__,*route.m.DATA.glob("*.csv"),*MAPS.glob('2k_*.*')],
-                     extra=f'pub const EXHIBIT:u16={int(MUSEUM)};\\n'.replace('\\n',chr(10)))
+    a.write_manifest('flight_assets.rs',sources=[__file__,music.__file__,pcm_score.__file__,route.__file__,route.HERE/'ephemeris'/'frames.npz',route.PROBE,*(route.HERE/"ephemeris").glob("*.csv"),route.m.__file__,*route.m.DATA.glob("*.csv"),*MAPS.glob('2k_*.*')],
+                     extra=music.bake(a)+f'pub const EXHIBIT:u16={int(MUSEUM)};\\n'.replace('\\n',chr(10)))
 
 
 if __name__=='__main__':
