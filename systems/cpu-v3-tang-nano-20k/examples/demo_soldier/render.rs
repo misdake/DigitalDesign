@@ -14,10 +14,14 @@ use std::{fs, path::Path};
 pub fn run(file: &str) {
     let image = fs::read(file).unwrap();
     let arg = |i: usize| u32::from_le_bytes(image[i..i + 4].try_into().unwrap());
-    assert_eq!(arg(0), u32::MAX);
-    let jobs = [4, 12].map(|i| DeviceSubmission::new(arg(i), arg(i + 4) * 4).unwrap());
-    let base = arg(20) as usize / 2;
-    let offset = 24;
+    let count = arg(0) as usize;
+    assert!(matches!(count, 2 | 4));
+    let base = arg(4) as usize / 2;
+    let offset = 8 + 8 * count;
+    let jobs: Vec<_> = (8..offset)
+        .step_by(8)
+        .map(|i| DeviceSubmission::new(arg(i), arg(i + 4) * 4).unwrap())
+        .collect();
     let mut index = 0;
     let mut start = 7;
     let mut ram = vec![0u16; 0x400000];
@@ -34,7 +38,7 @@ pub fn run(file: &str) {
     let mut busy = false;
     let mut draws = 0;
     let mut pixels = 0;
-    for edge in 0..1_800_000 {
+    for edge in 0..2_000_000 {
         let mut i = Input {
             reset: edge < 2,
             ce: true,
@@ -70,15 +74,20 @@ pub fn run(file: &str) {
         let o = gpu.outputs(i);
         let vertex = o.render.producer.frontend.meshlet.core;
         if vertex.emit_valid {
-            let word = u32::from_le_bytes(expected[emitted..emitted + 4].try_into().unwrap());
+            let word = u64::from_le_bytes(expected[emitted..emitted + 8].try_into().unwrap());
             assert_eq!(
-                vertex.emit_data.value as u32,
+                vertex.emit_data.value
+                    & if emitted / 8 % 5 == 3 {
+                        0xF_FFFF_FFFF
+                    } else {
+                        0xFFFF_FFFF
+                    },
                 word,
                 "vertex {} component {}",
-                emitted / 20,
-                emitted / 4 % 5
+                emitted / 40,
+                emitted / 8 % 5
             );
-            emitted += 4;
+            emitted += 8;
         }
         if busy && !o.control.processor.busy {
             assert!(o.render.idle && o.physical_drained);
@@ -92,8 +101,8 @@ pub fn run(file: &str) {
                 continue;
             }
             assert_eq!(emitted, expected.len());
-            assert_eq!(draws, 113);
-            assert_eq!(emitted, 2971 * 20);
+            assert_eq!(draws, 150 * (count - 1));
+            assert_eq!(emitted, 3096 * 40 * (count - 1));
             assert!(pixels > 0);
             let mut rgb = Vec::with_capacity(400 * 240 * 3);
             for y in 0..240 {

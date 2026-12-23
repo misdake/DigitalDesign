@@ -26,7 +26,7 @@ for (const part of data.faces) {
     for (const [four, batch] of batches.entries()) {
         if (!batch.length) continue;
         const mesh = MeshoptClusterizer.buildMeshlets(
-            Uint32Array.from(batch), positions, 3, four ? 20 : 28, four ? 24 : 48, 0
+            Uint32Array.from(batch), positions, 3, four ? 16 : 22, four ? 24 : 48, 0
         );
         for (let i = 0; i < mesh.meshletCount; i++) {
             const m = MeshoptClusterizer.extractMeshlet(mesh, i);

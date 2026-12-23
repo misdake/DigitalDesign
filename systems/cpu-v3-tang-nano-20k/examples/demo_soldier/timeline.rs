@@ -3,20 +3,20 @@ use cpu_v3_tang_nano_20k::{
     input_device::{ControllerSnapshot, InputMode},
     system_cycle_emu::System,
 };
-pub fn run(file: &str) {
+pub fn run(file: &str, trio: bool) {
     let pkg = std::fs::read(file).unwrap();
     std::thread::Builder::new()
         .stack_size(8 << 20)
-        .spawn(move || measure(&pkg))
+        .spawn(move || measure(&pkg, trio))
         .unwrap()
         .join()
         .unwrap()
 }
-fn measure(pkg: &[u8]) {
+fn measure(pkg: &[u8], trio: bool) {
     let mut sys = System::from_preloaded_cold(pkg, 0xa55a).unwrap();
     sys.publish_input(Some(ControllerSnapshot {
         mode: InputMode::Analog,
-        buttons_active_low: 0xffff,
+        buttons_active_low: if trio { !8 } else { 0xffff },
         right: [128; 2],
         left: [128; 2],
     }));
@@ -85,11 +85,11 @@ fn measure(pkg: &[u8]) {
             );
         }
         n = sys.clock().logic_edges - start;
-        if sys.statistics.present_requests >= 2 || n > 4000000 {
+        if sys.statistics.present_requests >= 2 || n > 5000000 {
             break;
         }
     }
     println!("end {n} total={total:?} {:?}", sys.statistics);
-    assert_eq!(sys.statistics.gpu_completed, 4);
+    assert_eq!(sys.statistics.gpu_completed, if trio { 8 } else { 4 });
     assert_eq!(sys.statistics.presents_applied, 1);
 }

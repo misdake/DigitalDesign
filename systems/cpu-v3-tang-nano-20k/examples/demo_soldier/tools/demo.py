@@ -23,6 +23,8 @@ class Demo:
         pos = np.rint(a.p.astype(float) * ONE / 100).astype(int).tolist()
         attr = np.clip(np.rint(a.uv * ONE), 0, 65535).astype(int)
         uv = (attr[:, 0] + (attr[:, 1] << 16)).tolist()
+        normals = np.clip(np.rint(a.norm * 512), -512, 511).astype(int) & 1023
+        normals = (normals[:, 0] | normals[:, 1] << 10 | normals[:, 2] << 20).tolist()
         for bones, batch in batches:
             ids = sorted(bones)
             local = {b: TABLE + 6 * i for i, b in enumerate(ids)}
@@ -39,7 +41,7 @@ class Demo:
                         tail = (*rows[:2], *w[i, :2].tolist())
                     else:
                         tail = tuple(n for pair in influences for n in pair)
-                    vs.append((*pos[i], uv[i], *tail))
+                    vs.append((*pos[i], uv[i], *tail, normals[i], rows[w[i].argmax()]))
                 tris = np.array(block["indices"]).reshape(-1, 3).tolist()
                 group.append((vs, tris))
             self.groups.append((ids, group))
@@ -59,7 +61,7 @@ class Demo:
         print("palette sizes", [len(i) for i, _ in self.groups], flush=True)
 
     def palette(self, clip, frame):
-        f = self.actor.clips[clip][frame]
+        f = self.actor.playback[clip][frame]
         a = radians(52)  # Fixed presentation angle before the interactive yaw.
         view = np.array([[cos(a), 0, -sin(a), 0], [0, -1, 0, 0.92], [sin(a), 0, cos(a), 0]])
         palette = view @ self.actor.matrices[f]
@@ -75,4 +77,5 @@ class Demo:
             for vs, tris in draws:
                 s.draw(vs, tris)
             s.finish_group()
+        s.shadow()
         return s

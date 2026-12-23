@@ -67,22 +67,32 @@ class Actor:
         v = g["bufferViews"][g["images"][g["textures"][1]["source"]]["bufferView"]]
         start = v.get("byteOffset", 0)
         self.texture = Image.open(BytesIO(data[start : start + v["byteLength"]])).convert("RGB")
-        v = g["bufferViews"][g["images"][g["textures"][0]["source"]]["bufferView"]]
-        start = v.get("byteOffset", 0)
-        self.normal_map = Image.open(BytesIO(data[start : start + v["byteLength"]])).convert("RGB")
         nodes = g["nodes"]
         parent = {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
         self.clips = {}
+        self.playback = {}
         transforms = []
         for anim in g["animations"]:
             if anim["name"] == "TPose":
                 continue
-            n = get(anim["samplers"][0]["input"]).size
+            times = get(anim["samplers"][0]["input"]).ravel()
+            n = len(times)
+            assert np.allclose(times * 30, np.arange(n))
             channels = {}
             for ch in anim["channels"]:
                 s = anim["samplers"][ch["sampler"]]
                 assert get(s["input"]).size == n and s["interpolation"] == "LINEAR"
                 channels[ch["target"]["node"], ch["target"]["path"]] = get(s["output"])
+            # Insert local-space half frames before composing the hierarchy.
+            # Normalized shortest-arc midpoints are exact SLERP at t=0.5.
+            for key, v in channels.items():
+                a, b = v[:-1], v[1:]
+                if key[1] == "rotation":
+                    b = np.where((a * b).sum(axis=1, keepdims=True) < 0, -b, b)
+                samples = np.empty((2 * n - 1, v.shape[1]), dtype=float)
+                samples[::2], samples[1::2] = v, (a + b) / 2
+                channels[key] = samples
+            n = 2 * n - 1
             world = []
             for i, node in enumerate(nodes):
 
@@ -96,10 +106,27 @@ class Actor:
                 local[:, :3, 3] = value("translation")
                 world.append(world[parent[i]] @ local if i in parent else local)
             base = sum(map(len, transforms))
-            self.clips[anim["name"]] = range(base, base + n)
+            self.playback[anim["name"]] = range(base, base + n - 1)
+            self.clips[anim["name"]] = range(base, base + n, 2)
             transforms.append(np.stack([world[j] for j in joints], axis=1) @ ibm)
         self.matrices = np.concatenate(transforms)
         self.xyz = np.column_stack([self.p, np.ones(len(self.p))])
+
+    def speed(self, clip):
+        """Measure +Z boot slip near the floor. The rig faces -Z."""
+        frames = self.clips[clip]
+        dominant = self.j[np.arange(len(self.j)), self.w.argmax(1)]
+        speeds = []
+        for side in ("Left", "Right"):
+            feet = [self.names.index(side + joint) for joint in ("Foot", "ToeBase")]
+            ids = np.isin(dominant, feet)
+            bones = self.matrices[frames.start : frames.stop : frames.step, self.j[ids], :3, :]
+            points = np.einsum("fnjrc,nc,nj->fnr", bones, self.xyz[ids], self.w[ids])
+            y = points[:, :, 1]
+            planted = np.maximum(y[:-1], y[1:]) < y.min() + 0.045
+            speeds.append(float(np.median(np.diff(points[:, :, 2], axis=0)[planted]) * 30))
+        assert 0 < min(speeds) and abs(speeds[0] - speeds[1]) < 0.1
+        return sum(speeds) / 2
 
     def fit(self, threshold):
         # Test all pairs from a vertex's original influences. A single least
@@ -108,8 +135,9 @@ class Actor:
         weights = self.w.copy()
         keep = np.zeros(len(joints), bool)
         error = np.zeros(len(joints))
+        original = self.matrices[[i for clip in self.clips.values() for i in clip]]
         for ids in np.array_split(np.arange(len(joints)), 32):
-            M = self.matrices[:, self.j[ids], :3, :]
+            M = original[:, self.j[ids], :3, :]
             pts = np.einsum("fnjrc,nc->fnjr", M, self.xyz[ids])
             ref = np.einsum("fnjr,nj->fnr", pts, self.w[ids])
             best = np.full(len(ids), np.inf)

@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw
 import numpy as np
 
 
-def hangar():
+def hangar(yard=False):
     y, x = np.mgrid[:240, :400]
     glow = np.exp(-(((x - 203) / 138) ** 2) - ((y - 108) / 145) ** 2)
     wall = np.array([12, 21, 30]) + glow[..., None] * [89, 113, 124]
@@ -43,19 +43,21 @@ def hangar():
         box(139, 0, 139, 145, "#7093a0")
         box(150, 0, 160, 2, "#99d0da")
     a = np.array(plate, dtype=float)
-    floor = y >= 172
+    if yard:
+        # Push the back wall past the longest patrol path.
+        a[:141] = a[np.arange(141) * 172 // 141]
+    floor = y >= (141 if yard else 172)
     a[floor] = np.array([28, 43, 54]) + glow[floor, None] * [58, 74, 79]
     for i in [110, 289]:
         lamp = np.exp(-(((x - i) / 9) ** 2) - ((y - 108) / 44) ** 4)
         a += lamp[..., None] * [34, 53, 54]
     for i in range(-4, 5):
         a[(abs(x - 200 - i * (y - 127) * 0.87) < 0.9) & floor] *= 0.63
-    for yy in (174, 183, 201, 232):
+    for yy in ((143, 147, 152, 159, 170, 188, 224) if yard else (174, 183, 201, 232)):
         a[yy] *= 0.66
         a[yy + 1] *= 1.13
     band = (abs(abs(x - 200) - (y - 125) * 1.48) < 3) & floor
     a[band] = [197, 132, 66]
-    a *= 1 - 0.73 * np.exp(-(((x - 201) / 64) ** 2) - ((y - 209) / 9) ** 2)[..., None]
     a += np.random.default_rng(85).normal(0, 1.8, (240, 400, 1))
     a *= (1 - 0.29 * ((x - 200) / 200) ** 2)[..., None]
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8"))
