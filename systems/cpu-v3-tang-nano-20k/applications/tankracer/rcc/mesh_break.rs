@@ -63,13 +63,14 @@ fn draw(seed: Array<u16>) -> fix32 {
 }
 #[inline]
 fn linear_sample(value: fix32) -> fix32 {
-    let bits = (value.lo_bits() >> 4) | (value.hi_bits() << 12);
+    // Q16 fractions select bits 4..19 and 5..19 in a single FPU shift.
+    let bits = (value * fix32::from_words(4096, 0)).lo_bits();
     return fix32::from_words(bits, 0) - fix32::from_words(32767, 0);
 }
 
 #[inline]
 fn angular_sample(sign: fix32, magnitude: fix32) -> fix32 {
-    let bits = ((magnitude.lo_bits() >> 5) | (magnitude.hi_bits() << 11)) & 32767;
+    let bits = (magnitude * fix32::from_words(2048, 0)).lo_bits() & 32767;
     let value = fix32::from_words(bits + 20000, 0);
     if sign.lo_bits() & 32 != 0 {
         return value;
@@ -77,36 +78,51 @@ fn angular_sample(sign: fix32, magnitude: fix32) -> fix32 {
     -value
 }
 
-#[inline]
-fn scatter(seed: Array<u16>, factor: fix32, shift: u16, angular: bool) -> fix32 {
-    // A component owns two consecutive samples. Only their final LCG state
-    // escapes; spin draws one extra magnitude word for each sign.
+// Each component consumes two samples. For spin each sample also draws
+// a sign. Keep the RNG in registers for a whole triplet, committing it
+// after Z so that the following triplet or lifetime sees the same seed.
+fn scatter(
+    seed: Array<u16>,
+    face: Array<u16>,
+    incoming: Array<u16>,
+    factor: fix32,
+    shift: u16,
+    angular: bool,
+) {
+    let mut state = fix32::load_words(seed, 0);
     let mul = random::MULTIPLIER;
     let add = random::INCREMENT;
-    let a = fmul_lo32(fix32::load_words(seed, 0), mul) + add;
-    let b = fmul_lo32(a, mul) + add;
-    let mut first = fix32::zero();
-    let mut second = fix32::zero();
-    if angular {
-        let c = fmul_lo32(b, mul) + add;
-        let d = fmul_lo32(c, mul) + add;
-        fix32::store_words(seed, 0, d);
-        first = fmul_lo32(angular_sample(a, b), factor);
-        second = fmul_lo32(angular_sample(c, d), factor);
-    } else {
-        fix32::store_words(seed, 0, b);
-        first = fmul_lo32(linear_sample(a), factor);
-        second = fmul_lo32(linear_sample(b), factor);
+    let scale = fix32::from_words(64, 0);
+    let mut j = 0u16;
+    while j < 3 {
+        let a = fmul_lo32(state, mul) + add;
+        let b = fmul_lo32(a, mul) + add;
+        let mut first = fix32::zero();
+        let mut second = fix32::zero();
+        if angular {
+            let c = fmul_lo32(b, mul) + add;
+            state = fmul_lo32(c, mul) + add;
+            first = angular_sample(a, b);
+            second = angular_sample(c, state);
+        } else {
+            state = b;
+            first = linear_sample(a);
+            second = linear_sample(b);
+        }
+        // The first product selects the sign branch, the second supplies the bits.
+        let neg = fmul_lo32(first, factor) < fix32::zero();
+        let product = fmul_lo32(second, factor);
+        let magnitude = if neg { -product } else { product };
+        let scaled = if shift == 10 { magnitude * scale } else { integer::sar(magnitude, shift) };
+        let value = if neg { -scaled } else { scaled };
+        if angular {
+            attitude::put(face, 3 + j, value);
+        } else {
+            attitude::put(face, j, attitude::get(incoming, j) + value);
+        }
+        j += 1;
     }
-    // The first product selects the sign branch; the second supplies its bits.
-    if shift == 10 {
-        let scale = fix32::from_words(64, 0);
-        return if first < fix32::zero() { -((-second) * scale) } else { second * scale };
-    }
-    if first < n(0) {
-        return -integer::sar(-second, shift);
-    }
-    integer::sar(second, shift)
+    fix32::store_words(seed, 0, state);
 }
 fn scaled(value: fix32, gains: Array<u16>, pair: u16) -> fix32 {
     integer::trunc_shift(
@@ -207,18 +223,8 @@ pub fn activate(
             i += 1;
             continue;
         }
-        let mut j = 0u16;
-        while j < 3 {
-            let value =
-                attitude::get(incoming, j) + scatter(seed, velocity_factor, velocity_shift, false);
-            attitude::put(face, j, value);
-            j += 1;
-        }
-        j = 0;
-        while j < 3 {
-            attitude::put(face, 3 + j, scatter(seed, spin_factor, spin_shift, true));
-            j += 1;
-        }
+        scatter(seed, face, incoming, velocity_factor, velocity_shift, false);
+        scatter(seed, face, incoming, spin_factor, spin_shift, true);
         let value = draw(seed);
         if !compact {
             face[15u16] = 2;
@@ -325,18 +331,18 @@ fn classify(
 fn advance_vertices(
     mesh: &Mesh,
     tri: Array<u16>,
-    step: Array<u16>,
-    center: Array<u16>,
+    step: vec3,
+    center: vec3,
     angles: vec3,
     tail: Ptr,
 ) -> bool {
     let mut points = mesh.vertices;
-    let dx = step[0u16];
-    let dy = step[1u16];
-    let dz = step[2u16];
-    let px = fix32::load_words(center, 0);
-    let py = fix32::load_words(center, 2);
-    let pz = fix32::load_words(center, 4);
+    let dx = step.x().lo_bits();
+    let dy = step.y().lo_bits();
+    let dz = step.z().lo_bits();
+    let px = center.x();
+    let py = center.y();
+    let pz = center.z();
     // Scale the signed sine and cosine words by 2^16 to recover the original
     // wrapping integer dot through DOTSTORE before each signed Q12 shift.
     // Both rows of each rotation share the same coordinate pair.
@@ -352,9 +358,11 @@ fn advance_vertices(
     let s = fix32::from_words(0, angles.z().lo_bits());
     let roll_a = vec2::new(c, -s);
     let roll_b = vec2::new(s, c);
-    // Split each pair into positive and negative magnitudes in the FPU.
-    // Shifting both before subtraction preserves truncation toward zero.
+    // Floor after a single Q12 shift. Subtracting clamp(dot, -4095, 0)
+    // adds the negative truncation bias and maps sub-unit negatives to zero.
     let zero = vec2::new(fix32::zero(), fix32::zero());
+    let bias = fix32::from_words(0xf001, 0xffff);
+    let floor = vec2::new(bias, bias);
     let shift = fix32::from_words(16, 0);
     let count = if tail.addr() != 0 { 4 } else { 3 };
     let mut j = 0u16;
@@ -383,18 +391,15 @@ fn advance_vertices(
         // point and basis in registers. Each pair truncates before the next.
         let input = vec2::new(vx, vz);
         let pair = vec2::new(fdot(yaw_a, input), fdot(yaw_b, input));
-        let pos = pair.max(zero);
-        let xz = pos * shift - (pos - pair) * shift;
+        let xz = (pair - pair.min(zero).max(floor)) * shift;
 
         let input = vec2::new(xz.y(), vy);
         let pair = vec2::new(fdot(pitch_a, input), fdot(pitch_b, input));
-        let pos = pair.max(zero);
-        let zy = pos * shift - (pos - pair) * shift;
+        let zy = (pair - pair.min(zero).max(floor)) * shift;
 
         let input = vec2::new(xz.x(), zy.y());
         let pair = vec2::new(fdot(roll_a, input), fdot(roll_b, input));
-        let pos = pair.max(zero);
-        let xy = pos * shift - (pos - pair) * shift;
+        let xy = (pair - pair.min(zero).max(floor)) * shift;
         points[base] = (px + xy.x()).lo_bits() as i16;
         points[base + 1] = (py + xy.y()).lo_bits() as i16;
         points[base + 2] = (pz + zy.x()).lo_bits() as i16;
@@ -408,10 +413,6 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
     if frame.limit == fix32::zero() {
         return fix32::from_words(65535, 65535);
     }
-    let delta: Buf<u16, 3> = Buf::new([0; 3]);
-    let center: Buf<u16, 6> = Buf::new([0; 6]);
-    let mut step = delta.as_array();
-    let pivot = center.as_array();
     let mut flags = mesh.flags;
     let mut i = 0u16;
     let mut used = fix32::zero();
@@ -488,9 +489,6 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     frame.dt,
                     fix32::from_words(32, 0),
                 );
-                step[0u16] = motion.x().lo_bits();
-                step[1u16] = motion.y().lo_bits();
-                step[2u16] = motion.z().lo_bits();
                 let lengths = mesh.center_lengths;
                 if lengths[0u16] == 65535 || i >= lengths[0u16]
                     || lengths[1u16] == 65535 || i >= lengths[1u16]
@@ -504,15 +502,15 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                 let cx = centers[x_index];
                 let cy = centers[y_index];
                 let cz = centers[z_index];
-                fix32::store_words(pivot, 0, integer::from_i16(cx));
-                fix32::store_words(pivot, 2, integer::from_i16(cy));
-                fix32::store_words(pivot, 4, integer::from_i16(cz));
+                let pivot = vec3::new(n(cx), n(cy), n(cz));
                 // Bounce has already changed this face's angular velocity.
                 // Reuse its six exact lookup values for all three/four vertices;
                 // retain the Y, X, Z arithmetic and truncation for each vertex.
-                let y = fmul_lo32(frame.dt, fix32::load_words(face, 8)).lo_bits() >> 2;
-                let x = fmul_lo32(frame.dt, fix32::load_words(face, 6)).lo_bits() >> 2;
-                let z = fmul_lo32(frame.dt, fix32::load_words(face, 10)).lo_bits() >> 2;
+                // Only the low 16 bits survive the angle wrap, even for negative spin.
+                let dt = frame.dt.lo_bits();
+                let y = (dt * face[8u16]) >> 2;
+                let x = (dt * face[6u16]) >> 2;
+                let z = (dt * face[10u16]) >> 2;
                 let angles = trig_lookup::quarter_triple(frame.sine, y, x, z);
                 let has_tail = paired && i + 1 < state.count;
                 let tail = if has_tail {
@@ -521,12 +519,12 @@ pub fn tick(state: &State, mesh: &Mesh, config: &Config, frame: &Step) -> fix32 
                     Ptr::from_addr(0)
                 };
                 // Preserve first-face writes before reporting a missing tail.
-                if !advance_vertices(mesh, tri, step, pivot, angles, tail) || (paired && !has_tail) {
+                if !advance_vertices(mesh, tri, motion, pivot, angles, tail) || (paired && !has_tail) {
                     return fix32::from_words(65535, 65535);
                 }
-                centers[x_index] = (cx as u16 + step[0u16]) as i16;
-                centers[y_index] = (cy as u16 + step[1u16]) as i16;
-                centers[z_index] = (cz as u16 + step[2u16]) as i16;
+                centers[x_index] = (cx as u16 + motion.x().lo_bits()) as i16;
+                centers[y_index] = (cy as u16 + motion.y().lo_bits()) as i16;
+                centers[z_index] = (cz as u16 + motion.z().lo_bits()) as i16;
             }
         }
         i += 1;
