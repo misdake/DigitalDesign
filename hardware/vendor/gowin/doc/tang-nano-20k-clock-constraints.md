@@ -96,6 +96,45 @@ reports, including falling edges, SDRAM data and output-enable paths. Increasing
 setup uncertainty does not repair hold violations. Clean STA and a lower clock
 alone do not establish board stability or identify a fault's unique cause.
 
+## CPU board SD SPI clock-enable paths
+
+With `sd-spi`, the DS2 full-system profile also binds the onboard TF socket in SPI mode:
+CLK83, MOSI82, MISO84 and CS81, all LVCMOS33. MOSI/MISO/CS have pullups; Data1/2
+are not driven. The CPU system owns the SD protocol and the vendor target owns
+the physical pins and SDC. The profile adds no PLL or memory block.
+
+`sd_spi_clk` is a forwarded, gated CPU/4 clock (13.5 MHz at 54 MHz). It is not
+a fabric clock for logic. The shifter uses the CPU clock with enables. The
+slower CPU/256 initialization clock gives additional external timing margin.
+The SDC constrains fast transfers with MISO return delay 0..20 ns after falling
+SCK and MOSI setup/hold requirements of 5 ns. The 20 ns return is an engineering
+allowance for card output and board delay, not a measured property of a card.
+For reference, the manufacturer's
+[default-speed timing table](https://www.vikingtechnology.com/wp-content/uploads/2021/03/SDCard_Toshiba_Client.pdf#page=28)
+specifies output delay up to 14 ns and input setup/hold of 5 ns.
+
+SCK is a registered output with no internal fanout. A CPU-clocked phase
+bit selects the next edge. Feeding the forwarded SCK net back into the
+shifter would also make Gowin treat its data consumers as clock crossings.
+
+MISO is only sampled on rising SCK, two CPU edges after falling SCK. Its setup
+multicycle is two and its paired hold multicycle is one, restricted to MISO
+and CPU captures. MOSI changes at falling SCK or while SCK is idle, at least
+two CPU edges before the next rising SCK. The MOSI-only hold exception shifts
+the launch reference by two CPU cycles; it does not relax internal SPI, CPU,
+SDRAM or GPU paths. The bounded shifter test includes a 20 ns loopback delay
+and checks 5 ns MOSI setup/hold. Card select is CPU software control while the
+serial clock is idle; it is not timed as periodic serial data. Software abort
+can interrupt a transaction and requires reinitialization.
+
+Inspect the actual routed setup and hold paths for both directions, not only
+the internal clock Fmax. These assumptions must be checked with the intended
+card and board; passing STA does not qualify power sequencing or signal quality.
+The SD clock must be created before the asynchronous clock-group command and
+included with CPU/controller/SDRAM clocks. A bounded Gowin probe showed that an
+omitted SD clock produced no reported MISO/MOSI timing paths despite active
+input/output delay constraints. Adding it to the related group restored them.
+
 ## Observe the input actually captured
 
 The fitted DQ path is `IOBUF.O -> IODELAY.DI -> DO -> capture.D`. The pin fixture's

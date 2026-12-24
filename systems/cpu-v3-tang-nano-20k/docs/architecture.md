@@ -365,8 +365,9 @@ separate edges. Other masters keep running through every phase. The
 conservative explicit drain, but it is not the general interface's correctness
 condition.
 
-Device indices 1 and 2 are unassigned in this system; the former selection and
-programmable DMA register banks are absent. The selected application is the
+The optional `sd-spi` board feature assigns Device 1 to the [SD SPI shifter](sd-card.md).
+Otherwise it is unassigned. Device 2 remains unassigned. Neither the former selection nor programmable DMA register
+bank is present. The selected application is the
 [CPU-only Display diagnostic](/systems/cpu-v3-tang-nano-20k/docs/system-display-test.md),
 `rcc/system-display-test.rs`. `rcc/device_abi.rs` names the two-SEND ABI;
 the [RCC driver](/systems/cpu-v3-tang-nano-20k/docs/gpu-driver.md) provides one

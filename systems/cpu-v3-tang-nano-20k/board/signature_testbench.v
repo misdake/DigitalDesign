@@ -18,6 +18,8 @@ reg sdram_write_data_ready = 0;
 wire [1:0] leds;
 wire ds2_dat=1'b1;
 wire ds2_clk,ds2_cmd,ds2_att;
+wire sd_miso=1'b1;
+wire sd_clk,sd_mosi,sd_cs_n;
 wire uart_tx;
 wire flash_clk;
 wire flash_cs_n;

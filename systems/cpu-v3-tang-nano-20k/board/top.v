@@ -23,7 +23,9 @@ module CpuV3System (
     input wire video_locked,
     input wire ds2_dat,
     output wire ds2_clk, ds2_cmd, ds2_att,
-    output wire [1:0] leds,
+{% if sd_spi %}    input wire sd_miso,
+    output wire sd_clk, sd_mosi, sd_cs_n,
+{% endif %}    output wire [1:0] leds,
     output wire uart_tx,
     output wire flash_clk,
     output wire flash_cs_n,
@@ -154,11 +156,23 @@ end
 wire [15:0] button_read_data = device_query_read_enable &&
     device_query_index == 0 && device_query_channel == 8 ? {14'd0, button_sync} : 16'd0;
 wire [15:0] ds2_read_data;
-// Unselected devices read back zero, so the core sees the OR of all buses.
+{% if sd_spi %}wire [15:0] sd_read_data;
+{% endif %}// Unselected devices read back zero, so the core sees the OR of all buses.
 assign device_read_data =
     sysctl_read_data | display_read_data | button_read_data |
-    gpu_read_data | ds2_read_data;
-
+    gpu_read_data | ds2_read_data{% if sd_spi %} | sd_read_data{% endif %};
+{% if sd_spi %}
+// Device1 is a CPU-owned raw SD SPI shifter. The monotonic cold-ready gate
+// initializes it before CPU release, without adding a runtime reset tree.
+__SD_SPI__ u_sd_spi (
+    .clk(clk),.rstn(cold_ready),
+    .device_index(device_query_index),.device_channel(device_query_channel),
+    .device_read_enable(device_query_read_enable),
+    .device_write_enable(device_query_write_enable),
+    .device_write_data(device_write_data),.device_read_data(sd_read_data),
+    .sd_clk(sd_clk),.sd_mosi(sd_mosi),.sd_cs_n(sd_cs_n),.sd_miso(sd_miso)
+);
+{% endif %}
 
 // Device 0: cache invalidate pulses, LEDs, and the reporting UART.
 

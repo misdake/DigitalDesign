@@ -1,8 +1,9 @@
 // Production board composition, shared by the normal CLI and qualification entry.
+use askama::Template;
 use cpu_v3::{CpuV3Core, CpuV3DataCache, CpuV3InstructionCache, CpuV3InstructionFetchQueue};
 use cpu_v3_tang_nano_20k::display::ACTIVE_DISPLAY_CONFIG;
 use cpu_v3_tang_nano_20k::{
-    CpuV3Gpu, CpuV3MemoryArbiter, DualShock2, FramebufferHdmi, SingleBootLoader,
+    CpuV3Gpu, CpuV3MemoryArbiter, DualShock2, FramebufferHdmi, SdSpiDevice, SingleBootLoader,
     SystemControlDevice,
 };
 use digital_design_circuit::CircuitWires;
@@ -13,6 +14,12 @@ use digital_design_hardware_gowin::{
     TangNano20KBootHdmiStreamDs2Inputs, TangNano20KBootHdmiStreamDs2Outputs, TangNano20KVideoMode,
 };
 use std::cell::{Cell, RefCell};
+#[derive(Template)]
+#[template(path = "top.v", escape = "none")]
+struct BoardTop {
+    sd_spi: bool,
+}
+
 // The sealed board baseline stays at 2. Set 1 only for the 27 MHz candidate.
 const SPI_HALF_PERIOD: u64 = match option_env!("CPU_V3_SPI_HALF_PERIOD") {
     None => 2,
@@ -28,6 +35,8 @@ thread_local! {static TEST_IMAGE:RefCell<Option<(Vec<u8>,bool,u16)>>=const{RefCe
 thread_local! {static TEST_ERROR_CODE:Cell<u8>=const{Cell::new(1)};}
 thread_local! {static BOARD_APPLICATION_TEST:Cell<bool>=const{Cell::new(false)};}
 thread_local! {static GPU_COLD_TEST:Cell<bool>=const{Cell::new(false)};}
+thread_local! {static SD_CARD_TEST:Cell<bool>=const{Cell::new(false)};}
+thread_local! {static SD_BINDING_TEST:Cell<bool>=const{Cell::new(false)};}
 #[derive(Hardware)]
 #[hardware(namespace = "examples/cpu_v3_system")]
 pub(crate) struct CpuV3System;
@@ -41,7 +50,12 @@ impl Module for CpuV3System {
         panic!("Verilog-only system integration")
     }
     fn verilog_source() -> Option<String> {
-        let mut text = include_str!("top.v").to_string();
+        let mut text = BoardTop {
+            sd_spi: TangNano20K::SD_SPI,
+        }
+        .render()
+        .unwrap();
+        text.push('\n');
         for (key, name) in [
             (
                 "__CPU_V3_CORE__",
@@ -64,6 +78,7 @@ impl Module for CpuV3System {
                 CpuV3MemoryArbiter::verilog_identity().module_name(),
             ),
             ("__DS2__", DualShock2::verilog_identity().module_name()),
+            ("__SD_SPI__", SdSpiDevice::verilog_identity().module_name()),
             ("__GPU__", CpuV3Gpu::verilog_identity().module_name()),
             (
                 "__SYSTEM_CONTROL__",
@@ -91,7 +106,7 @@ impl Module for CpuV3System {
         Some(text)
     }
     fn verilog_dependencies() -> Vec<VerilogDependency> {
-        vec![
+        let mut modules = vec![
             VerilogDependency::new::<CpuV3Core>("u_core"),
             VerilogDependency::new::<CpuV3InstructionFetchQueue>("u_instruction_fetch_queue"),
             VerilogDependency::new::<CpuV3InstructionCache>("u_instruction_cache"),
@@ -104,10 +119,24 @@ impl Module for CpuV3System {
             VerilogDependency::new::<FittedFlashReader>("u_flash"),
             VerilogDependency::new::<StreamingSdramPort>("u_shared_sdram_port"),
             VerilogDependency::new::<FramebufferHdmi>("u_display"),
-        ]
+        ];
+        if TangNano20K::SD_SPI {
+            modules.push(VerilogDependency::new::<SdSpiDevice>("u_sd_spi"));
+        }
+        modules
     }
     #[cfg(test)]
     fn verilog_testbench() -> Option<String> {
+        if SD_BINDING_TEST.with(Cell::get) {
+            let models =
+                std::path::PathBuf::from(std::env::var_os("GOWIN_HOME").expect("GOWIN_HOME"))
+                    .join("IDE/simlib/gw2a/prim_sim.v");
+            return Some(format!(
+                "{}\n{}",
+                include_str!("sd_binding_tb.v"),
+                std::fs::read_to_string(models).unwrap()
+            ));
+        }
         if BOARD_APPLICATION_TEST.with(Cell::get) {
             let fixture = TEST_IMAGE.with(|x| x.borrow().clone());
             let (package, _, halt) =
@@ -119,6 +148,10 @@ impl Module for CpuV3System {
             let text = include_str!("board_application_tb.v")
                 .replace("__PACKAGE_BYTES__", &package.len().to_string())
                 .replace("__PACKAGE_INIT__", &init)
+                .replace(
+                    "__SD_CARD_FIXTURE__",
+                    &u8::from(SD_CARD_TEST.with(Cell::get)).to_string(),
+                )
                 .replace("__PROBE_HALT__", &halt.to_string());
             let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../target/cb06-validation/native-progress.log");
@@ -140,10 +173,11 @@ impl Module for CpuV3System {
                 std::path::PathBuf::from(std::env::var_os("GOWIN_HOME").expect("GOWIN_HOME"))
                     .join("IDE/simlib/gw2a/prim_sim.v");
             return Some(format!(
-                "{text}\n{}\n{}\n{}\n{}",
+                "{text}\n{}\n{}\n{}\n{}\n{}",
                 RtlSources::STREAM_GEARBOX,
                 RtlSources::controller(true),
                 pins,
+                include_str!("sd_card_model.v"),
                 std::fs::read_to_string(models).unwrap()
             ));
         }

@@ -1,6 +1,105 @@
 use super::*;
 use cpu_v3_tang_nano_20k::boot::pack_single_application;
 use digital_design_hardware::{ResourceKind, VerilogProject};
+
+#[cfg(feature = "sd-spi")]
+fn sd_test_image(source: &str) -> Vec<u8> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("../../target"));
+    let mut options = cpu_v3::rcc_backend::CompilerOptions::for_separate_code_and_data_segments(0);
+    options.stack_init = 0xc000;
+    let parsed = rcc::frontend::compile_program_named_checked(
+        "sd-board.rs",
+        source,
+        &options,
+        &rcc::frontend::rustc_check::RustcCheck::new(target.join("sd-board-ownership")),
+        &mut |name| {
+            std::fs::read_to_string(root.join("rcc").join(format!("{name}.rs")))
+                .map_err(|e| e.to_string())
+        },
+    )
+    .unwrap();
+    let static_words = parsed.debug.static_data_end;
+    let program = cpu_v3::rcc_backend::try_compile(parsed, &options, "main").unwrap();
+    let bytes: Vec<_> = program.words.iter().flat_map(|x| x.to_le_bytes()).collect();
+    pack_single_application(&bytes, static_words).unwrap()
+}
+
+#[cfg(feature = "sd-spi")]
+#[test]
+fn documented_sd_sector_read_builds() {
+    let source = include_str!("../docs/sd-card.md")
+        .split_once("```rust")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    assert!(!sd_test_image(source).is_empty());
+}
+
+#[cfg(feature = "sd-spi")]
+#[test]
+#[ignore = "bounded actual board SD query/watch mux and delayed pins; requires Icarus"]
+fn sd_device_board_queries_and_pins_in_verilog() {
+    SD_BINDING_TEST.with(|x| x.set(true));
+    let result = digital_design_hardware::verify_verilog_with_iverilog::<CpuV3System>();
+    SD_BINDING_TEST.with(|x| x.set(false));
+    result.unwrap();
+}
+#[cfg(feature = "sd-spi")]
+#[test]
+fn sd_rw_probe_builds() {
+    assert!(!sd_test_image(include_str!("sd_rw_probe.rs")).is_empty());
+}
+
+#[cfg(feature = "sd-spi")]
+#[test]
+#[ignore = "bounded real Flash boot, actual SD CPU driver, Device1, delayed SD pins and native SDRAM"]
+fn extended_sd_raw_read_write_with_native_sdram_in_verilog() {
+    let source = r#"use crate::dsl_rt::*;mod sd_raw;
+        fn main(){
+            let mut card=sd_raw::Card::new();let out:Buf<u16,512>=Buf::new([0;512]);
+            out.as_array()[0u16]=51966;out.as_array()[257u16]=48879;
+            assert!(card.init(8)==0);assert!(dev_recv(2,0)==0);
+            let size=card.capacity_kib();
+            assert!(size.lo_bits()==0 && size.hi_bits()==512);
+            assert!(card.write_sectors(fix32::from_words(65535,1023),2,out.as_array(),512,128)==sd_raw::ADDRESS_OVERFLOW);
+            assert!(card.write_sector(fix32::from_words(7,1),out.as_array(),258,3,128)==sd_raw::INVALID_BUFFER);
+            assert!(card.read_sector(fix32::from_words(7,1),out.as_array(),258,1,128)==0);
+            assert!(dev_recv(1,0)==255 && dev_recv(1,0)==255);
+            dev_send(0,4,0);dev_send(0,1,0);
+            let mut i=0u16;while i<256 {
+                let offset=i*2;let base=(7u16*73)^157^165;
+                let lo=(base^(offset*29)^(offset>>3))&255;
+                let hi=(base^((offset+1)*29)^((offset+1)>>3))&255;
+                assert!(out.as_array()[1+i]==(lo|(hi<<8)));i+=1;
+            }
+            let last=fix32::from_words(65535,1023);
+            assert!(card.write_sector(last,out.as_array(),258,1,128)==0);
+            i=1;while i<=256 {out.as_array()[i]=0;i+=1;}
+            assert!(card.read_sector(last,out.as_array(),258,1,128)==0);
+            i=0;while i<256 {
+                let offset=i*2;let base=(7u16*73)^157^165;
+                let lo=(base^(offset*29)^(offset>>3))&255;
+                let hi=(base^((offset+1)*29)^((offset+1)>>3))&255;
+                assert!(out.as_array()[1+i]==(lo|(hi<<8)));i+=1;
+            }
+            assert!(out.as_array()[0u16]==51966 && out.as_array()[257u16]==48879);
+            halt(0x5d01);
+        }"#;
+    let package = sd_test_image(source);
+    TEST_IMAGE.with(|x| *x.borrow_mut() = Some((package, false, 0x5d01)));
+    BOARD_APPLICATION_TEST.with(|x| x.set(true));
+    SD_CARD_TEST.with(|x| x.set(true));
+    let result = digital_design_hardware::verify_verilog_with_iverilog::<CpuV3System>();
+    SD_CARD_TEST.with(|x| x.set(false));
+    BOARD_APPLICATION_TEST.with(|x| x.set(false));
+    TEST_IMAGE.with(|x| *x.borrow_mut() = None);
+    result.unwrap();
+}
 #[test]
 #[ignore = "bounded CPU-only application, real SPI, caches, arbiter, gear, native controller, SDRAM pins and Display"]
 fn extended_board_application_with_native_sdram_in_verilog() {
@@ -127,13 +226,14 @@ fn single_application_assets_repack_exactly() {
     )
     .unwrap();
     assert_eq!(
-        cpu_v3_tang_nano_20k::boot::pack_application_resources(
+        cpu_v3_tang_nano_20k::boot::pack_application_with_data(
             cpu_v3_application::asset("application.v3bin").unwrap(),
             std::str::from_utf8(cpu_v3_application::asset("application.static-words").unwrap())
                 .unwrap()
                 .trim()
                 .parse()
                 .unwrap(),
+            cpu_v3_application::asset("application.static-data").unwrap(),
             &project.resources(root).unwrap()
         )
         .unwrap(),
@@ -213,6 +313,28 @@ fn full_system_omits_rom_overlay_dma_and_runtime_reset() {
     assert!(bridge.contains("CAS=3, RCD_CYCLES=3, RP_CYCLES=3, CAPTURE_LATENCY=3"));
     assert!(bridge.contains(".DQ_INPUT_DELAY_TAPS(DQ_INPUT_DELAY_TAPS)"));
     let sdc = &board.files[std::path::Path::new("src/generated/board.sdc")];
+    if TangNano20K::SD_SPI {
+        for (pin, name) in [
+            (83, "sd_clk"),
+            (82, "sd_mosi"),
+            (84, "sd_miso"),
+            (81, "sd_cs_n"),
+        ] {
+            assert_eq!(pins[&pin], name);
+        }
+        assert!(text.contains("u_sd_spi"));
+        let spi = sdc.find("create_generated_clock -name sd_spi_clk").unwrap();
+        let group = sdc.find("set_clock_groups -asynchronous").unwrap();
+        assert!(spi < group);
+        assert!(sdc[group..].lines().next().unwrap().contains("sd_spi_clk"));
+        assert!(sdc.contains("set_input_delay -clock [get_clocks {sd_spi_clk}] -clock_fall -max 20 [get_ports {sd_miso}]"));
+        assert!(sdc.contains(
+            "set_output_delay -clock [get_clocks {sd_spi_clk}] -max 5 [get_ports {sd_mosi}]"
+        ));
+    } else {
+        assert!(!sdc.contains("sd_spi_clk") && !text.contains("u_sd_spi"));
+        assert!(!cst.contains("sd_miso"));
+    }
     assert!(sdc.contains("-phase 157.5"));
     assert!(sdc.contains("-source -early 3.75"));
     assert!(sdc.contains("-source -late 6.25"));

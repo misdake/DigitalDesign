@@ -3,6 +3,7 @@
 module tb;
 GSR GSR(.GSRI(1'b1));
 localparam [15:0] PROBE_HALT=__PROBE_HALT__;
+localparam SD_CARD_FIXTURE=__SD_CARD_FIXTURE__;
 reg clk=0,source_clk=0,phy_clk=0,pixel_clock=0,serial_clock=0;
 wire controller_clk;assign #(2.271) controller_clk=source_clk;
 always #4.629629 source_clk=!source_clk;
@@ -17,6 +18,19 @@ reg flash_miso=1;
 wire [1:0]leds;wire uart_tx,flash_clk,flash_cs_n,flash_mosi;
 wire ds2_dat=1'b1;
 wire ds2_clk,ds2_cmd,ds2_att;
+wire sd_miso;
+wire sd_clk,sd_mosi,sd_cs_n;
+wire [31:0] sd_card_reads;
+generate if(SD_CARD_FIXTURE)begin:sd_peer
+ wire card_miso;
+ // The test includes a 20 ns return delay, rather than ideal zero-delay MISO.
+ assign #20 sd_miso=card_miso;
+ sd_card_model card(.cs_n(sd_cs_n),.sck(sd_clk),.mosi(sd_mosi),.miso(card_miso));
+ assign sd_card_reads=card.read_count;
+end else begin:no_sd_peer
+ assign sd_miso=1'b1;
+ assign sd_card_reads=0;
+end endgenerate
 wire tmds_clk_p,tmds_clk_n;wire [2:0]tmds_data_p,tmds_data_n;
 wire video_locked=1,sdram_clock_ready=1;
 wire [63:0]sdram_read_data,sdram_write_data;
@@ -29,7 +43,7 @@ wire [3:0]sdram_write_mask;
 CpuV3System dut(.*);
 wire O_sdram_clk,O_sdram_cke,O_sdram_cs_n,O_sdram_cas_n,O_sdram_ras_n,O_sdram_wen_n;
 wire [3:0]O_sdram_dqm;wire [10:0]O_sdram_addr;wire [1:0]O_sdram_ba;wire [31:0]IO_sdram_dq;
-TangNano20KSdramNativeBridge108M54M #(.PREPARE_NEXT(1),.COLD_START_ONLY(1),.CAS(3),.RCD_CYCLES(3),.RP_CYCLES(3),.CAPTURE_LATENCY(3),.REGISTER_READ_RETURN(1)) bridge(
+TangNano20KSdramNativeBridge108M54M #(.COLD_START_ONLY(1)) bridge(
  .logic_clk(clk),.controller_clk(controller_clk),.sdram_clk(phy_clk),.reset(reset),
  .request_valid(sdram_request_valid),.request_continuation(sdram_request_continuation),.next_valid(sdram_next_valid),.next_address(sdram_next_address),
  .writing(sdram_write),.address(sdram_address),.words(sdram_words),.write_mask(sdram_write_mask),
@@ -147,6 +161,9 @@ always @(posedge clk)begin
  if(cycles>(PROBE_HALT!=0 ? 8000000 : 24000000))$fatal(1,"bounded board application pc%h core%0d dcache%0d hold%0d pending%0d busy%0d",dut.pc,dut.u_core.state,dut.u_data_cache.state,dut.sysctl_cpu_hold,dut.u_sysctl.pending_dcache_maintenance,dut.dcache_maintenance_busy);
  if(PROBE_HALT!=0 && dut.halted)begin
   if(dut.halt_signal!==PROBE_HALT)$fatal(1,"maintenance probe failed %h",dut.halt_signal);
+  if(SD_CARD_FIXTURE && (sd_card_reads!=2 || !sd_cs_n || sd_clk))
+   $fatal(1,"SD read count or released pins");
+  if(SD_CARD_FIXTURE)$display("SD CPU driver + Device1 + cache + native SDRAM pins; 20 ns MISO return");
   $display("native maintenance probe completed cycles%0d",cycles);
   $display("DIGITAL_DESIGN_PASS");$finish;
  end

@@ -122,6 +122,8 @@ pub struct TangNano20KBootHdmiStreamOutputs {
 pub struct TangNano20KBootHdmiStreamDs2Inputs {
     pub buttons: Wires<2>,
     pub ds2_dat: digital_design_circuit::Wire,
+    #[cfg(feature = "sd-spi")]
+    pub sd_miso: digital_design_circuit::Wire,
     pub flash_miso: digital_design_circuit::Wire,
     pub sdram_read_data: Wires<64>,
     pub sdram_read_valid: digital_design_circuit::Wire,
@@ -143,6 +145,12 @@ pub struct TangNano20KBootHdmiStreamDs2Outputs {
     pub ds2_clk: digital_design_circuit::Wire,
     pub ds2_cmd: digital_design_circuit::Wire,
     pub ds2_att: digital_design_circuit::Wire,
+    #[cfg(feature = "sd-spi")]
+    pub sd_clk: digital_design_circuit::Wire,
+    #[cfg(feature = "sd-spi")]
+    pub sd_mosi: digital_design_circuit::Wire,
+    #[cfg(feature = "sd-spi")]
+    pub sd_cs_n: digital_design_circuit::Wire,
     pub uart_tx: digital_design_circuit::Wire,
     pub flash_clk: digital_design_circuit::Wire,
     pub flash_cs_n: digital_design_circuit::Wire,
@@ -202,6 +210,10 @@ impl TangNano20KVideoMode {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TangNano20K;
+impl TangNano20K {
+    /// The optional TF socket changes the pin list of the DS2 board.
+    pub const SD_SPI: bool = cfg!(feature = "sd-spi");
+}
 
 impl TangNano20K {
     pub const CLOCK_27M: GowinClockPin = GowinClockPin {
@@ -685,10 +697,13 @@ impl TangNano20K {
                 // explicit generated-clock name so the group can reference it.
                 .add_sdc_constraint(
                     "create_generated_clock -name sdram_clk -source [get_ports {clk}] -multiply_by 4 -phase 157.5 [get_pins {u_sdram_pll/rpll_inst/CLKOUTP}]"
-                )
-                .add_sdc_constraint(
-                    "set_clock_groups -asynchronous -group [get_clocks {pixel_clk}] -group [get_clocks {cpu_clk controller_clk sdram_clk}]",
                 );
+        // The DS2 board groups its forwarded SD clock after declaring it below.
+        if !ds2 || !Self::SD_SPI {
+            extension = extension.add_sdc_constraint(
+                "set_clock_groups -asynchronous -group [get_clocks {pixel_clk}] -group [get_clocks {cpu_clk controller_clk sdram_clk}]",
+            );
+        }
         // CLKOUTP is upstream of the forwarded-clock route and OBUF. Audit
         // this envelope against each final routed SDF, not only PLL phase.
         let (cpu_setup_guard, controller_setup_guard) = if shared_bank_prepare {
@@ -712,13 +727,11 @@ impl TangNano20K {
             .add_sdc_constraint("report_timing -setup -from [get_clocks {cpu_clk}] -to [get_clocks {controller_clk}] -max_paths 12 -max_common_paths 4");
         if shared_bank_prepare {
             extension = extension
-                .add_cst_constraint(
-                    if writable_geometry {
-                        "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[6:10]C[40:45];"
-                    } else {
-                        "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[10:12]C[44:48];"
-                    },
-                )
+                .add_cst_constraint(if writable_geometry {
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[6:10]C[40:45];"
+                } else {
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[10:12]C[44:48];"
+                })
                 // The state-to-address path limits the two-bit grid GPU fit.
                 // Keep the existing address-register I/O packing and clocks.
                 .add_cst_constraint(
@@ -847,6 +860,57 @@ impl TangNano20K {
                 "tmds_data_n",
                 Self::HDMI_DATA_N,
             );
+        if ds2 && Self::SD_SPI {
+            // The CPU board owns the onboard TF socket in SPI mode. Data1/2
+            // remain inputs at configuration defaults, never driven as outputs.
+            for (direction, name, location, pull_mode) in [
+                (GowinPortDirection::Output, "sd_clk", 83, None),
+                (GowinPortDirection::Output, "sd_mosi", 82, Some("UP")),
+                (GowinPortDirection::Input, "sd_miso", 84, Some("UP")),
+                (GowinPortDirection::Output, "sd_cs_n", 81, Some("UP")),
+            ] {
+                binding = binding.bind_port(
+                    direction,
+                    name,
+                    name,
+                    [GowinPin {
+                        location,
+                        io_type: "LVCMOS33",
+                        pull_mode,
+                        drive: if direction == GowinPortDirection::Output {
+                            Some(8)
+                        } else {
+                            None
+                        },
+                        active_low: false,
+                    }],
+                );
+            }
+            // Fast SCK is CPU/4; the slow /256 divider has more margin. MISO
+            // changes after SCK falling and is consumed two CPU edges later.
+            // The 20 ns return allowance includes card delay plus board budget.
+            // MOSI changes only at falling SCK, two CPU edges after its previous
+            // rising edge; the hold exception is restricted to that output.
+            for constraint in [
+                "create_generated_clock -name sd_spi_clk -source [get_pins {u_sdram_pll/rpll_inst/CLKOUTD}] -divide_by 4 [get_ports {sd_clk}]",
+                "set_input_delay -clock [get_clocks {sd_spi_clk}] -clock_fall -max 20 [get_ports {sd_miso}]",
+                "set_input_delay -clock [get_clocks {sd_spi_clk}] -clock_fall -min 0 [get_ports {sd_miso}]",
+                "set_multicycle_path -setup 2 -from [get_ports {sd_miso}] -to [get_clocks {cpu_clk}]",
+                "set_multicycle_path -hold 1 -from [get_ports {sd_miso}] -to [get_clocks {cpu_clk}]",
+                "set_output_delay -clock [get_clocks {sd_spi_clk}] -max 5 [get_ports {sd_mosi}]",
+                "set_output_delay -clock [get_clocks {sd_spi_clk}] -min -5 [get_ports {sd_mosi}]",
+                "set_multicycle_path -hold 2 -start -from [get_clocks {cpu_clk}] -to [get_ports {sd_mosi}]",
+                // Gowin cuts clocks omitted from an explicit asynchronous group.
+                // Declare the group after all related clocks, including SD.
+                "set_clock_groups -asynchronous -group [get_clocks {pixel_clk}] -group [get_clocks {cpu_clk controller_clk sdram_clk sd_spi_clk}]",
+                "report_timing -setup -from [get_ports {sd_miso}] -to [get_clocks {cpu_clk}] -max_paths 4",
+                "report_timing -hold -from [get_ports {sd_miso}] -to [get_clocks {cpu_clk}] -max_paths 4",
+                "report_timing -setup -to [get_ports {sd_mosi}] -max_paths 4",
+                "report_timing -hold -to [get_ports {sd_mosi}] -max_paths 4",
+            ] {
+                extension = extension.add_sdc_constraint(constraint);
+            }
+        }
         binding.with_extension(extension)
     }
     /// Cold-start stream board profile.

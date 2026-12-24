@@ -6,6 +6,8 @@ live in [`hardware/vendor/gowin/doc`](../../../hardware/vendor/gowin/doc/README.
 
 ## Documents
 
+- [Raw SD SPI device](sd-card.md) covers the optional `sd-spi` Device1 shifter, CPU-driven SDSC/SDHC/SDXC sector reads and writes and model boundary.
+
 - [HDMI audio](audio.md) covers PCM assets, Display commands, scheduling and the hardware data path.
 - [Tank Racer rate preparation](tankracer-rate-audio.md) covers opt-in packed-loop profiles, playback semantics, functional SIM/EMU support and pending hardware qualification.
 - [Valley](../examples/demo_valley/README.md) combines indexed terrain, interactive layers, music and button cues.
