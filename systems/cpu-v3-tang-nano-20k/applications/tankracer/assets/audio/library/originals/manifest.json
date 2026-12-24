@@ -1,0 +1,777 @@
+{
+  "format": "tankracer.audio.originals.v1",
+  "project": "TankRacerCUP",
+  "revision": "4177366143db08d2407a6608043cf90834068514",
+  "index": {
+    "file": "source-audio.json",
+    "sha256": "9341d6cf1c775467a828578f2efa897cc50def4e63d7ffa9c54be539b22d22e7",
+    "upstream": "assets/resources/audio/audio.json"
+  },
+  "samples": {
+    "alarm_lp": {
+      "file": "alarm_lp.wav",
+      "sha256": "e3c9aadb46c37cbbcd620d44dc9ade3719d68f1063f7b4541454db70a86ca56e",
+      "upstream": "assets/resources/audio/samples/alarm_lp.wav",
+      "frames": 21700,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "bats": {
+      "file": "bats.wav",
+      "sha256": "d8e1ff65299e5c933c9555f24a894a6e40e482b1f88d8bd7f30a40c66dfa2794",
+      "upstream": "assets/resources/audio/samples/bats.wav",
+      "frames": 42962,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "beeps2": {
+      "file": "beeps2.wav",
+      "sha256": "25b0be787b88a089f5642a707fb63c80839b09adabccf64cbbaa01f67ca2983d",
+      "upstream": "assets/resources/audio/samples/beeps2.wav",
+      "frames": 10584,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "big_w": {
+      "file": "big_w.wav",
+      "sha256": "94d5faf238b9b8b1b389197e86bc04351ac928d5c5c46f86166c36b5597cce02",
+      "upstream": "assets/resources/audio/samples/big_w.wav",
+      "frames": 31873,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "break8": {
+      "file": "break8.wav",
+      "sha256": "0947d8eb08eb54636e6fb6bcac290cca8d0aef488f40a4f7f9a29c64e2805cb1",
+      "upstream": "assets/resources/audio/samples/break8.wav",
+      "frames": 8174,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "chick": {
+      "file": "chick.wav",
+      "sha256": "01809449e7a465ed43222aef0e1b7d4afc0f6066b7a370178151b8a6ead85eec",
+      "upstream": "assets/resources/audio/samples/chick.wav",
+      "frames": 56021,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "chrcbell": {
+      "file": "chrcbell.wav",
+      "sha256": "4136c41ab13de4ebd8474a4557c5c6869244ed550b8a93c934432c2247cb7940",
+      "upstream": "assets/resources/audio/samples/chrcbell.wav",
+      "frames": 47408,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "churbel2": {
+      "file": "churbel2.wav",
+      "sha256": "c355b1c40d97be78f194d0896ba718676ee5c9a617f4ee5ea075c479bde7efe6",
+      "upstream": "assets/resources/audio/samples/churbel2.wav",
+      "frames": 49565,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "clang": {
+      "file": "clang.wav",
+      "sha256": "af3bf6ef4607a263000bc7cbe160959277ddb19903b31765d43c0ff22e91eee1",
+      "upstream": "assets/resources/audio/samples/clang.wav",
+      "frames": 12288,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "clang3": {
+      "file": "clang3.wav",
+      "sha256": "4f9825a75df2ddecf067317703e7dc4533bf28a3afe572e463bc3f6083c2de73",
+      "upstream": "assets/resources/audio/samples/clang3.wav",
+      "frames": 11444,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "clock": {
+      "file": "clock.wav",
+      "sha256": "82e8881585dfc0cc5fefc9ed763852c41caf17041d7d96453d152c5893d3db71",
+      "upstream": "assets/resources/audio/samples/clock.wav",
+      "frames": 5513,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "clunk7": {
+      "file": "clunk7.wav",
+      "sha256": "5d1e576093dca09d128d9c3f886b6554c8e7d9f522949bdabefc1df4f6d3815a",
+      "upstream": "assets/resources/audio/samples/clunk7.wav",
+      "frames": 13988,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "collide": {
+      "file": "collide.wav",
+      "sha256": "bb1afcb2fcee711d8ba44f290c44dcd24ac4cf614f33396ef57f43924103c962",
+      "upstream": "assets/resources/audio/samples/collide.wav",
+      "frames": 8515,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "cow1": {
+      "file": "cow1.wav",
+      "sha256": "fa7e10d9446945f92f4b06dbe6251d11d46ae2de0c9dd438e24590009f143d90",
+      "upstream": "assets/resources/audio/samples/cow1.wav",
+      "frames": 25750,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "crash4": {
+      "file": "crash4.wav",
+      "sha256": "063368c70e06cf9cc2431178202173205dbd403f17b9b2483ccc1329f52ee7b4",
+      "upstream": "assets/resources/audio/samples/crash4.wav",
+      "frames": 17508,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "crash9": {
+      "file": "crash9.wav",
+      "sha256": "7531fc71216a61717f31a89e5865c72161b68853fad4eee63b54f6f0def003d7",
+      "upstream": "assets/resources/audio/samples/crash9.wav",
+      "frames": 14441,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "crowd2": {
+      "file": "crowd2.wav",
+      "sha256": "34c8bde4a2f1072472966661ed75ae3bd7965fde1e84ce540658dfee16931837",
+      "upstream": "assets/resources/audio/samples/crowd2.wav",
+      "frames": 44100,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "crowd3": {
+      "file": "crowd3.wav",
+      "sha256": "468b31000b880f3c25eb4390ab49d0a1e40bd05ee4277183cbc76f2fbd84328f",
+      "upstream": "assets/resources/audio/samples/crowd3.wav",
+      "frames": 22568,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "crush": {
+      "file": "crush.wav",
+      "sha256": "2d65fbf15709807dbf36069605481182d9ed682a5a820a9a75fa90e17f299196",
+      "upstream": "assets/resources/audio/samples/crush.wav",
+      "frames": 34138,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "duck": {
+      "file": "duck.wav",
+      "sha256": "97677b3d24b50b4e65d8e6f089d8f8a0c082e74b501b98f71b71354161c3359c",
+      "upstream": "assets/resources/audio/samples/duck.wav",
+      "frames": 4352,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "eagle": {
+      "file": "eagle.wav",
+      "sha256": "ab782dca2581af4b40c5e453819f22a3dc95b57feb68cb1d8b09ca74fb36654b",
+      "upstream": "assets/resources/audio/samples/eagle.wav",
+      "frames": 43459,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "engine1": {
+      "file": "engine1.wav",
+      "sha256": "64726aae31d6b88bb2a02b3d93d2d85c8c0e3cb3daedd537b0aa69213306b138",
+      "upstream": "assets/resources/audio/samples/engine1.wav",
+      "frames": 32148,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "enloopb2": {
+      "file": "enloopb2.wav",
+      "sha256": "161cdde4f39231bf48f063dbf2a64c4bb169ae29da77cad494bf28f247972f5e",
+      "upstream": "assets/resources/audio/samples/enloopb2.wav",
+      "frames": 28281,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "enloopg3": {
+      "file": "enloopg3.wav",
+      "sha256": "19447cf9daa5df2fc334f9ff9020e73a3135b07575f698c91743e6b2d6633278",
+      "upstream": "assets/resources/audio/samples/enloopg3.wav",
+      "frames": 28224,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "enloops2": {
+      "file": "enloops2.wav",
+      "sha256": "f768e0c4a21e95719d256c2901ae5f0acad0ddd6fa463d47c5b67a95a24227c6",
+      "upstream": "assets/resources/audio/samples/enloops2.wav",
+      "frames": 28281,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "expldshl": {
+      "file": "expldshl.wav",
+      "sha256": "c55aa83b41c6e7387fad0ecf786c742d50c2137cde18c94e2e427f986cd54c63",
+      "upstream": "assets/resources/audio/samples/expldshl.wav",
+      "frames": 22496,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "fire1": {
+      "file": "fire1.wav",
+      "sha256": "e6a24e3c99ed2c4884b13f2e05438298cb0298f31b2df96868c8103ac777f5eb",
+      "upstream": "assets/resources/audio/samples/fire1.wav",
+      "frames": 25002,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "flap": {
+      "file": "flap.wav",
+      "sha256": "a8a42fed699412745497beeab25087e5226e3aa60d8ef8f07c86538fe3b3dcc8",
+      "upstream": "assets/resources/audio/samples/flap.wav",
+      "frames": 31008,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "foghorn": {
+      "file": "foghorn.wav",
+      "sha256": "8c21e4786ea891bb5d9eeda9f2110d68d532c8cad9d3ada0619b56bd39591b8e",
+      "upstream": "assets/resources/audio/samples/foghorn.wav",
+      "frames": 31973,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "frog": {
+      "file": "frog.wav",
+      "sha256": "a35bed79d57cb26974654b73c2d57b8a531a7e3758bcfd60f4fe9a787a8faa51",
+      "upstream": "assets/resources/audio/samples/frog.wav",
+      "frames": 21792,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "genrator": {
+      "file": "genrator.wav",
+      "sha256": "c4188bb0096bc971fbea0983a7e9c48b895551200874f2a22ac858e36f0fcd84",
+      "upstream": "assets/resources/audio/samples/genrator.wav",
+      "frames": 34664,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "ghost": {
+      "file": "ghost.wav",
+      "sha256": "a26c06db312d7dfdff8c623dd51b431ef88bd465de092bb01c8c184a157fa8ad",
+      "upstream": "assets/resources/audio/samples/ghost.wav",
+      "frames": 4074,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "gobeep": {
+      "file": "gobeep.wav",
+      "sha256": "ec5d31545cd93f7b7d0e6d749961c7289dcff45b10a3da06d75205ba414e295f",
+      "upstream": "assets/resources/audio/samples/gobeep.wav",
+      "frames": 22050,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "gsel15": {
+      "file": "gsel15.wav",
+      "sha256": "f4e26e8ca826d61306df696b588c4362f7cc6a60619c483f8c165a4595e5383f",
+      "upstream": "assets/resources/audio/samples/gsel15.wav",
+      "frames": 8433,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "gustwind": {
+      "file": "gustwind.wav",
+      "sha256": "c56c446ba5bf947b9c993f43acb10578eaa023619573f6be60695b66330dc308",
+      "upstream": "assets/resources/audio/samples/gustwind.wav",
+      "frames": 43113,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "homing": {
+      "file": "homing.wav",
+      "sha256": "5947fcf8063276eb8244770ca47f304aba57328ba769d8dd9b2b0333a59eaafe",
+      "upstream": "assets/resources/audio/samples/homing.wav",
+      "frames": 42508,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "horn1": {
+      "file": "horn1.wav",
+      "sha256": "f423fac05850c7f303b890558a864b15c330da0971934b6f93762eb39353c8a1",
+      "upstream": "assets/resources/audio/samples/horn1.wav",
+      "frames": 21528,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "horn2": {
+      "file": "horn2.wav",
+      "sha256": "85aa27d39c469aba64e76e3cfaa2e57ce93faab38bef05150b83334be2d33306",
+      "upstream": "assets/resources/audio/samples/horn2.wav",
+      "frames": 29987,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "horn3": {
+      "file": "horn3.wav",
+      "sha256": "0ca07f30e0bfdd3fb5d0d8c24a0e6d11c3abfc7b48f57a09f9c84b56de6601e6",
+      "upstream": "assets/resources/audio/samples/horn3.wav",
+      "frames": 6704,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "horn4": {
+      "file": "horn4.wav",
+      "sha256": "10c01603c38e01927772aa73beb9be2c45105946c5b4c1789b9be9a41c7febee",
+      "upstream": "assets/resources/audio/samples/horn4.wav",
+      "frames": 14841,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "horn5": {
+      "file": "horn5.wav",
+      "sha256": "ada7ddd83cd7bae57e9cfdf5556b47d2d71da0ba5fba0077f11059a619b6c0f3",
+      "upstream": "assets/resources/audio/samples/horn5.wav",
+      "frames": 13768,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "jjet3": {
+      "file": "jjet3.wav",
+      "sha256": "86e1bb77d1efb246dae88d64908ea4df123a4c2ecf72a9e3aeff5a61cf33d7cb",
+      "upstream": "assets/resources/audio/samples/jjet3.wav",
+      "frames": 11025,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "mining": {
+      "file": "mining.wav",
+      "sha256": "2772f8666a31dc0e52f6705d81a16e42fe629dd08067a5959ad3a370273974a1",
+      "upstream": "assets/resources/audio/samples/mining.wav",
+      "frames": 48507,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "motrbike": {
+      "file": "motrbike.wav",
+      "sha256": "e22a049c901822e70f619b656bdd6eea385579eba9fc29275b05223520b5d97a",
+      "upstream": "assets/resources/audio/samples/motrbike.wav",
+      "frames": 22820,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "nuskid1": {
+      "file": "nuskid1.wav",
+      "sha256": "40570eaba5c8c9cc7dd5adc4c82bedfa10212be4fe558c0ad7abf83d2f887a4d",
+      "upstream": "assets/resources/audio/samples/nuskid1.wav",
+      "frames": 11200,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "nuwater1": {
+      "file": "nuwater1.wav",
+      "sha256": "036388bf1088292bb4f5acf38884535f6f4c98945b4f369648bdf08d2c498eae",
+      "upstream": "assets/resources/audio/samples/nuwater1.wav",
+      "frames": 19331,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "pickup10": {
+      "file": "pickup10.wav",
+      "sha256": "2eadfea81aa3d93ff4a1631e6558ce9deb24091469e759f7700931e500bfe233",
+      "upstream": "assets/resources/audio/samples/pickup10.wav",
+      "frames": 17240,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "pit": {
+      "file": "pit.wav",
+      "sha256": "7392c9ae885025f5896cf832d60e3c83766bbeaf937c5a9a2dfdbfe7cc9c059b",
+      "upstream": "assets/resources/audio/samples/pit.wav",
+      "frames": 58759,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "plastic": {
+      "file": "plastic.wav",
+      "sha256": "32eb6998e75e21625417629e6580a24f47aa38282ccacac074571d655d590802",
+      "upstream": "assets/resources/audio/samples/plastic.wav",
+      "frames": 9454,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "prop2": {
+      "file": "prop2.wav",
+      "sha256": "0df890e77c1f1a0eb965c344f425fed7ae420906ddcb418cb97281c6e7104320",
+      "upstream": "assets/resources/audio/samples/prop2.wav",
+      "frames": 3667,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "quiksand": {
+      "file": "quiksand.wav",
+      "sha256": "c3cd226eeb4dd33ac890fcdb8eed41df93b4a3f2f16d99c43bd45dd7032872b0",
+      "upstream": "assets/resources/audio/samples/quiksand.wav",
+      "frames": 51604,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "revback": {
+      "file": "revback.wav",
+      "sha256": "ea472bc967f887095b9a891bb60ca8ff30df09452cdf37ffc8297437eed3cbf8",
+      "upstream": "assets/resources/audio/samples/revback.wav",
+      "frames": 6612,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "robcrash": {
+      "file": "robcrash.wav",
+      "sha256": "f50428c8dcc30923cbc72cdc29138069137b4e541bafd8663ce16d0d9239788e",
+      "upstream": "assets/resources/audio/samples/robcrash.wav",
+      "frames": 17508,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "rock": {
+      "file": "rock.wav",
+      "sha256": "91501fa809b508089b15dd4867c01cc6997fbc80198de994fa347fd6d8ae350e",
+      "upstream": "assets/resources/audio/samples/rock.wav",
+      "frames": 38909,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "rockfall": {
+      "file": "rockfall.wav",
+      "sha256": "33dd4a600a32d3156ab30f56e45a8b9376bb3a90c859b5cd00c431bc8555fac0",
+      "upstream": "assets/resources/audio/samples/rockfall.wav",
+      "frames": 19909,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "sea": {
+      "file": "sea.wav",
+      "sha256": "8302f905c7c7c39b3f97da552b6fa0b492ec3a63bcb20515d95e35e352ad823d",
+      "upstream": "assets/resources/audio/samples/sea.wav",
+      "frames": 55991,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "seagull": {
+      "file": "seagull.wav",
+      "sha256": "3e21a7a2e1a2356bebf8275d612a5251b20dd48a1fd7182c55f089026eb513af",
+      "upstream": "assets/resources/audio/samples/seagull.wav",
+      "frames": 20699,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select1": {
+      "file": "select1.wav",
+      "sha256": "8b9b8fc3f79850117deb1ef25e8bea049668de326f7e73c2f73e6a186e3eab3a",
+      "upstream": "assets/resources/audio/samples/select1.wav",
+      "frames": 10883,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select12": {
+      "file": "select12.wav",
+      "sha256": "301302667256212e324ec406ad405162e8965ea0fcdf748f891564f2724b4d61",
+      "upstream": "assets/resources/audio/samples/select12.wav",
+      "frames": 9023,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select13": {
+      "file": "select13.wav",
+      "sha256": "f1aa46194d792993ce2be7dc58eb19467dae5b3f0687fe547b1a42fcec6c987c",
+      "upstream": "assets/resources/audio/samples/select13.wav",
+      "frames": 8885,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select14": {
+      "file": "select14.wav",
+      "sha256": "cf5fbfe6338597ca05f3c1d9f188c3c0d63a9df14808581526db4a94f6602fb9",
+      "upstream": "assets/resources/audio/samples/select14.wav",
+      "frames": 7443,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select15": {
+      "file": "select15.wav",
+      "sha256": "f4e26e8ca826d61306df696b588c4362f7cc6a60619c483f8c165a4595e5383f",
+      "upstream": "assets/resources/audio/samples/select15.wav",
+      "frames": 8433,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select7": {
+      "file": "select7.wav",
+      "sha256": "04dcf23dd3082da160e2aaacda91fc28f6b96b671e4c42d936335e0d19cac513",
+      "upstream": "assets/resources/audio/samples/select7.wav",
+      "frames": 14290,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select8": {
+      "file": "select8.wav",
+      "sha256": "9c22edff422203bf0c5fde43d6a17cab6456cb3737d0b96ec37b3285205685b9",
+      "upstream": "assets/resources/audio/samples/select8.wav",
+      "frames": 13278,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "select9": {
+      "file": "select9.wav",
+      "sha256": "3cffb2d8716cc3285ddadabe72cbe0219406b0966a7b6f1f38e648899e3c37ea",
+      "upstream": "assets/resources/audio/samples/select9.wav",
+      "frames": 8943,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "selfx2": {
+      "file": "selfx2.wav",
+      "sha256": "f06671e810f50400b61838f77c03331635273c2c023d90193d5ec52438c54e55",
+      "upstream": "assets/resources/audio/samples/selfx2.wav",
+      "frames": 26489,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "sheep": {
+      "file": "sheep.wav",
+      "sha256": "6de82fbc8217b66f17735f00021272ec8e89b7a461add41534af4c35a411efe0",
+      "upstream": "assets/resources/audio/samples/sheep.wav",
+      "frames": 13303,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "shell4-1": {
+      "file": "shell4-1.wav",
+      "sha256": "3e66506c7de43792499d0a433595b4faf0e031b03bb74228d6435ad350b2a566",
+      "upstream": "assets/resources/audio/samples/shell4-1.wav",
+      "frames": 34154,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "shield1": {
+      "file": "shield1.wav",
+      "sha256": "e642ab13f4c16ebc73fc3fb20dda6b0182f0c0df616cbd839f1a1918c2e13e8c",
+      "upstream": "assets/resources/audio/samples/shield1.wav",
+      "frames": 26926,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "shpcreak": {
+      "file": "shpcreak.wav",
+      "sha256": "a480f56f25ad6db1e7f637748b58b625537de78a9a83cf829b3858206ec2ac8e",
+      "upstream": "assets/resources/audio/samples/shpcreak.wav",
+      "frames": 40786,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "slider": {
+      "file": "slider.wav",
+      "sha256": "64e131973cba9369868f8bd80ebe5d601f307093596afd87807ad094bb89be41",
+      "upstream": "assets/resources/audio/samples/slider.wav",
+      "frames": 22050,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "space": {
+      "file": "space.wav",
+      "sha256": "953c8f683a2e10bdebd03052898f1f5f571e03baedc456a19bc917a2bf86a73b",
+      "upstream": "assets/resources/audio/samples/space.wav",
+      "frames": 21870,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "splash1": {
+      "file": "splash1.wav",
+      "sha256": "384e63f3c7f22fdd8ba91319c79838d0457f368c208505cf4a2332ac3a83351a",
+      "upstream": "assets/resources/audio/samples/splash1.wav",
+      "frames": 28511,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "stream1": {
+      "file": "stream1.wav",
+      "sha256": "34248ee99a51ffc7ac93377a6f7913dec1aa75442d58906f5c5ced753f039365",
+      "upstream": "assets/resources/audio/samples/stream1.wav",
+      "frames": 21691,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "strtbeep": {
+      "file": "strtbeep.wav",
+      "sha256": "dd806144a67908c8e49fa2536b9b48b5cd568a692024739ddc0750caf26bf8dc",
+      "upstream": "assets/resources/audio/samples/strtbeep.wav",
+      "frames": 19802,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "tankgrnd": {
+      "file": "tankgrnd.wav",
+      "sha256": "524f6f5748c03eb32db2d56b4691b01cd50596d4ee3ea9203ccec50291ddacfe",
+      "upstream": "assets/resources/audio/samples/tankgrnd.wav",
+      "frames": 19323,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "thunder": {
+      "file": "thunder.wav",
+      "sha256": "55a8efd6f3a5ad6da150f07e2760a870594eab31cdcd2abe41798d83e5f9a4d9",
+      "upstream": "assets/resources/audio/samples/thunder.wav",
+      "frames": 30491,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "toot": {
+      "file": "toot.wav",
+      "sha256": "825148cf810c3cbeb9aaffeba7fcf57e757e630abf592ab4ad6517b724ed2ffb",
+      "upstream": "assets/resources/audio/samples/toot.wav",
+      "frames": 32493,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "traffic": {
+      "file": "traffic.wav",
+      "sha256": "955d381fab251009c725968b72df767e358f1d3acef9351414eeff6b78261b6c",
+      "upstream": "assets/resources/audio/samples/traffic.wav",
+      "frames": 74674,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "turrloop": {
+      "file": "turrloop.wav",
+      "sha256": "2af7f8e86ae454438298778f41738e14d5e3d685591273db635b3634dd028bfd",
+      "upstream": "assets/resources/audio/samples/turrloop.wav",
+      "frames": 7756,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "tv": {
+      "file": "tv.wav",
+      "sha256": "8885996fb3998ee551e71af2a4227460a7a8627d6c05741bff800c38daac7944",
+      "upstream": "assets/resources/audio/samples/tv.wav",
+      "frames": 19489,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "ufo": {
+      "file": "ufo.wav",
+      "sha256": "05447cd6a5ec784d69dbd39477f4473af5291a69c08b529f3b83c00a0252b983",
+      "upstream": "assets/resources/audio/samples/ufo.wav",
+      "frames": 20427,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "wood": {
+      "file": "wood.wav",
+      "sha256": "ff4b8e7deac52cab17b8ccd381d35b9cf862a8c1ca14f36f0e8d215ce464f875",
+      "upstream": "assets/resources/audio/samples/wood.wav",
+      "frames": 31321,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "wood2": {
+      "file": "wood2.wav",
+      "sha256": "348c0234fa90645da2b4596e0bf2a06772d5a5b67c3f8b07b03ba707330ae598",
+      "upstream": "assets/resources/audio/samples/wood2.wav",
+      "frames": 22762,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "yacht1": {
+      "file": "yacht1.wav",
+      "sha256": "9bd550c73b0ac674573230b1ced155f8a699fa59453c428701201e5d0617bf1a",
+      "upstream": "assets/resources/audio/samples/yacht1.wav",
+      "frames": 42639,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    }
+  }
+}

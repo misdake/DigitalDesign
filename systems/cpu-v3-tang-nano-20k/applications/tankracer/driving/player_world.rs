@@ -718,6 +718,8 @@ pub fn prepare(
     };
     // The replay calls the same weapon method after the opponent's Tank update.
     if !car.player {
+        let weapon = fire.car.inventory[0u16];
+        let ammo = fire.car.inventory[2u16];
         let status = scene_fire::apply(
             scene,
             &mut state.lifetime,
@@ -726,6 +728,12 @@ pub fn prepare(
             &mut player.weapons,
             &mut fire,
         );
+        if RACE_RATE_AUDIO
+            && status == fix32::zero()
+            && (shot[0u16] != 0 || fire.car.inventory[2u16] < ammo)
+        {
+            race_audio::remote_fire(weapon, at(car.motion, 18));
+        }
         unsafe {
             write_dseg_page(3, saved);
         }
@@ -832,6 +840,8 @@ pub fn prepare(
         fire: view_of(&mut fire),
         launch_eligible: eligible.as_array(),
     };
+    let weapon = fire.car.inventory[0u16];
+    let ammo = fire.car.inventory[2u16];
     let status = scene_player::prepare(
         scene,
         &mut state.lifetime,
@@ -840,7 +850,13 @@ pub fn prepare(
         &mut player.weapons,
         &stage,
     );
+    if RACE_AUDIO && own == state.slots[0u16] {
+        race_audio::turret(g(fields, 13) != fix32::zero());
+    }
     if status == fix32::zero() {
+        if RACE_AUDIO && (shot[0u16] != 0 || fire.car.inventory[2u16] < ammo) {
+            race_audio::fire(weapon);
+        }
         p(frame, 3, g(at(routes, 22), 2));
         p(frame, 4, g(eligible.as_array(), 0));
         p(frame, 28, g(fields, 4));

@@ -653,6 +653,9 @@ def main():
     (modules / 'lifecycle.rs').write_text('#![link_cseg = "frame"]\n' + (owner.parent / 'rcc/lifecycle.rs').read_text())
     for module in ['scene_creation','scene_mines','scene_explosions','scene_fire','scene_laps','scene_player','player_route','player_tail','scene_projectiles','scene_projectile_impact','scene_ufos','tank_hit','projectile','projectile_sweep','projectile_flight','projectile_trail','projectile_ricochet','projectile_marks','explosion','explosion_blasts','mine','particle_sprite']:
         source = (owner.parent / 'rcc' / f'{module}.rs').read_text()
+        if module == 'scene_explosions':
+            import race_audio
+            source = race_audio.explosion_hook(source, live_input and race_preset.FPS == 30)
         if module == 'explosion_blasts':
             sine = struct.unpack('<20480h', (out / 'sine.i16.bin').read_bytes())
             source = initial_band_source(source, sine)
@@ -1137,7 +1140,10 @@ pub fn scene_changed(object: u16) {}
     if resource_aliases:
         source = re.sub(r'\b(' + '|'.join(resource_aliases) + r')\b',
                         lambda match: resource_aliases[match[0]], source)
-    (out / 'driving_assets.rs').write_text(source)
+    import race_audio
+    sound = live_input and race_preset.FPS == 30
+    audio, waves = race_audio.bake(out, sound, resources=resources)
+    (out / 'driving_assets.rs').write_text(source + audio)
     sources = [owner / n for n in ['driving_oracle.rs', 'recording_driving.rs', 'driving_ground.rs', 'driving_capture.rs', 'sampling_snapshot.rs', 'reference_contact.rs', 'paired_driving_oracle.rs', 'finish_scene_assets.rs', 'finish_transfer_assets.rs', 'reference_world.rs', 'reference_bridge.py', 'reference_tanks.rs', 'reference_car.rs', 'impact_snapshot.rs', 'vehicle_oracle.rs', 'drive_oracle.rs', 'terrain_assets.rs', 'terrain_map_pack.py', 'route_hint_pack.py', 'driving_assets.py','player_scene_assets.rs','projectile_snapshot.rs','reference_player.py','reference_player.rs','reference_scenery_player.rs','scene_boot_assets.py','scene_initial_assets.py','scene_initial_oracle.rs','scene_actor_initial_oracle.rs']]
     sources += [owner / n for n in ['scene_export.rs', 'deform_assets.rs', 'driving_step.rs', 'scenery_assets.rs',
         'scenery_frame.rs', 'identity_assets.rs', 'identity_capture.rs', 'reference_scene.rs',
@@ -1148,12 +1154,12 @@ pub fn scene_changed(object: u16) {}
     if live_opponents:
         sources += [root / 'crates/game/src' / n for n in ('ai/driving.rs', 'ai/routes.rs',
                     'ai/combat.rs', 'ai/loading.rs', 'vehicle_runtime/opponents.rs', 'session.rs')]
-    sources.extend([inverse, owner / "race_preset.py", race_preset.SOURCE])
+    sources.extend([inverse, owner / "race_preset.py", race_preset.SOURCE, owner / "race_audio.py", owner / "rate_audio.py", *waves])
     sources += [Path(row['file']) for row in json.loads((catalog_reference / 'mesh-store-sources.json').read_text())['sources']]
     sources += [Path(row['file']) for row in json.loads((player_catalog_reference / 'mesh-store-sources.json').read_text())['sources']]
     sources += [root / 'crates/game/src' / n for n in ['vehicle_runtime/car_objects.rs', 'scene_collision.rs', 'deformable_hit.rs', 'deformation.rs', 'obstacle_collision.rs']]
     sources += [root / 'crates/game/src' / n for n in ['contact_pipeline.rs', 'sampling.rs', 'suspension.rs', 'pose.rs', 'body.rs', 'motion.rs', 'vehicle_model.rs', 'random.rs', 'ground_collision.rs', 'impact_particles.rs', 'effect_pool.rs', 'damage.rs']]
-    manifest = dict(preset=race_preset.NAME, resources=resources, resource_aliases=resource_aliases, sector_relocations=[], steps=steps,
+    manifest = dict(preset=race_preset.NAME, sound=sound, rate_audio_mode=os.environ.get('TANKRACER_RATE_AUDIO', ''), resources=resources, resource_aliases=resource_aliases, sector_relocations=[], steps=steps,
         terrain_map=terrain_map,
         initial_packing=dict(source_words=len(initial), stored_words=len(start_data),
                              row_words=start_words, unique_rows=len(start_images),

@@ -178,6 +178,9 @@ pub fn pickup_contact(
             &hit,
             &mut collection,
         );
+        if RACE_AUDIO && status == fix32::zero() && frame.own == state.slots[0u16] {
+            race_audio::pickup();
+        }
         save_pickup(&actor);
     }
     if status == fix32::zero() {

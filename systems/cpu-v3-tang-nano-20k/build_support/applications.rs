@@ -23,6 +23,7 @@ pub struct Application {
 pub fn prepare(root: &Path, output: &Path) -> Application {
     let mut inputs = artifact::Inputs::new(&root.join("../.."), output);
     println!("cargo:rerun-if-env-changed=CPU_V3_BOOT_EXAMPLE");
+    println!("cargo:rerun-if-env-changed=TANKRACER_RATE_AUDIO");
     let name = match std::env::var("CPU_V3_BOOT_EXAMPLE") {
         Ok(name) => name,
         Err(std::env::VarError::NotPresent) => "default".into(),

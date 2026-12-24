@@ -10,6 +10,11 @@ pub const APPLICATION: Definition = Definition {
     options: &[
         BuildOption::environment("reference", "TANKRACER_REFERENCE", OptionValues::InputFile),
         BuildOption::environment(
+            "rate-audio",
+            "TANKRACER_RATE_AUDIO",
+            OptionValues::Choices(&["engine", "engine-shield", "engine-sequence"]),
+        ),
+        BuildOption::environment(
             "live-opponents",
             "TANKRACER_LIVE_OPPONENTS",
             OptionValues::Choices(&["0", "1"]),
@@ -96,6 +101,10 @@ pub const APPLICATION: Definition = Definition {
             "applications/tankracer/tools/race_preset.py",
             "applications/tankracer/presets/20fps/race_timing.rs",
             "applications/tankracer/presets/30fps/race_timing.rs",
+            "applications/tankracer/driving/race_audio.rs",
+            "applications/tankracer/driving/rate_control.rs",
+            "applications/tankracer/tools/rate_audio.py",
+            "applications/tankracer/tools/race_audio.py",
             "applications/tankracer/tools/spark_replay.py",
             "applications/tankracer/driving/recorded_race.rs",
             "applications/tankracer/tools/recorded_frame_pack.py",
@@ -265,6 +274,11 @@ pub const COMBINED_APPLICATION: Definition = Definition {
         ),
         BuildOption::environment("reference", "TANKRACER_REFERENCE", OptionValues::InputFile),
         BuildOption::environment(
+            "rate-audio",
+            "TANKRACER_RATE_AUDIO",
+            OptionValues::Choices(&["engine", "engine-shield", "engine-sequence"]),
+        ),
+        BuildOption::environment(
             "live-input",
             "TANKRACER_LIVE_INPUT",
             OptionValues::Choices(&["0", "1"]),
@@ -314,6 +328,7 @@ pub const COMBINED_APPLICATION: Definition = Definition {
     ],
     inputs: |context| {
         (APPLICATION.inputs)(context);
+        (context.watch)(&context.root.join("applications/tankracer/assets/audio"));
         for name in [
             "world",
             "range_map",

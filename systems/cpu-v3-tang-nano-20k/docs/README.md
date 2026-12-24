@@ -7,6 +7,7 @@ live in [`hardware/vendor/gowin/doc`](../../../hardware/vendor/gowin/doc/README.
 ## Documents
 
 - [HDMI audio](audio.md) covers PCM assets, Display commands, scheduling and the hardware data path.
+- [Tank Racer rate preparation](tankracer-rate-audio.md) covers opt-in packed-loop profiles, playback semantics, functional SIM/EMU support and pending hardware qualification.
 - [Valley](../examples/demo_valley/README.md) combines indexed terrain, interactive layers, music and button cues.
 
 - [Using the GPU resource API](/systems/cpu-v3-tang-nano-20k/docs/gpu-api-guide.md): reading route, one frame and startup, sampling/lifetimes, costs and reuse choices. Start here when reading GPU applications.

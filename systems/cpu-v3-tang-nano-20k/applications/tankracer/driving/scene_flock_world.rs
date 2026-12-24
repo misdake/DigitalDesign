@@ -131,7 +131,9 @@ pub fn tick(
     // Grounded flocks only test the player every eighth tick.
     let flight = at(row, 4);
     if tick.phase() & 7 != 0 && attitude::get(flight, 0) == fix32::zero() {
-        unsafe { write_dseg_page(3, saved); }
+        unsafe {
+            write_dseg_page(3, saved);
+        }
         if !scene_world::update_collider_basis(world, object) {
             return integer::from_i16(-1);
         }
@@ -171,6 +173,11 @@ pub fn tick(
         meshes: meshes.as_array(),
         mesh_count: 2,
     }]);
+    let was_flying = if RACE_RATE_STREAM {
+        attitude::get(flight, 0) != fix32::zero()
+    } else {
+        true
+    };
     let status = scene_flock::dispatch(
         scene,
         &mut state.lifetime,
@@ -193,6 +200,17 @@ pub fn tick(
             },
         },
     );
+    // All three authored England flocks select the original flap sample.
+    if RACE_RATE_STREAM
+        && status == fix32::zero()
+        && !was_flying
+        && attitude::get(flight, 0) != fix32::zero()
+    {
+        let position: Buf<u16, 6> = Buf::new([0; 6]);
+        if scene_world::load_collider_position(world, object, position.as_array()) {
+            race_audio::flap_at(position.as_array());
+        }
+    }
     unsafe {
         write_dseg_page(3, saved);
     }

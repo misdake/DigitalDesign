@@ -186,3 +186,14 @@ World programs or programs with variable output counts.
   directly and does not simulate analog output or physical timing.
 - [Queue test](../src/hardware/display/display_pcm_tb.v) covers independent
   page IDs, backpressure, replacement, page wrap, reset and malformed returns.
+
+## Tank Racer application scheduling
+
+[Tank Racer](../applications/tankracer/assets/audio/README.md) uses sixteen
+pre-rendered engine pitches in the default PCM16 bank. The optional
+[packed-loop profile](tankracer-rate-audio.md) uses a continuous rate control
+and a separate start table. Both banks occupy 118 physical pages. The game
+queues at most one page per voice per update. Its generated page table maps
+logical clip IDs to physical storage, allowing quiet tails to share silence.
+The application owns event priorities, collision and skid thresholds and
+bounded transition draining.

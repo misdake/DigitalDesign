@@ -34,6 +34,10 @@ from the same clock. Both builds read the shared ENGLAND assets. The selected
 name is recorded in `tankracer-driving-assets/assets.json`. Use a fresh output
 directory for each build and keep recordings with the exact image they used.
 
+Live 30 FPS builds include the [base and extension banks](../assets/audio/README.md).
+Missing clips share a physical silence page until replacement PCM is supplied.
+The asset manifest records its presence in `sound`.
+
 ## Play and record with the selected image
 
 [Run20.ps1](Run20.ps1) takes `-Snapshot` and `-Tooling`. Tooling contains
@@ -153,3 +157,60 @@ retirement](../scene.md), [terrain](../terrain.md), and [weapons](../weapons.md)
 Keep build intermediates and qualification outputs under the selected build or
 test directory. Share the portable snapshot for replay and diagnostics. The
 launcher uses the provided simulator executable as-is.
+
+## Race audio import and SIM recording
+
+The isolated opt-in [rate preparation](../../../docs/tankracer-rate-audio.md)
+adds `rate_audio.py` and `check_rate_audio.py`. Set `TANKRACER_RATE_AUDIO` to
+`engine`, `engine-shield` or `engine-sequence` only with matching packed-loop
+gateware and the functional model feature `packed-loop-audio`. The public builder
+also accepts `--rate-audio MODE` for the live 30 fps profile.
+Empty retains the existing PCM16 bank. Candidate conversion is offline and
+keeps original hashes, period repetition and alignment in its manifest.
+
+The [complete candidate library](../assets/audio/library/README.md) preserves all
+85 CUP samples and 99 converted candidates independently of the selected bank.
+Use [import_audio_library.py](import_audio_library.py) to rebuild it and
+[check_audio_library.py](check_audio_library.py) to verify reproducibility,
+original protection and the boundary that keeps unselected candidates out of the game:
+
+```powershell
+python -B "$app/tools/import_audio_library.py"
+python -B "$app/tools/import_audio_library.py" --verify
+python -B "$app/tools/check_audio_library.py"
+```
+
+The [original archive](../assets/audio/library/README.md) keeps every used CUP WAV
+unchanged. The [importer](import_race_audio.py) rebuilds all 39 selected renderings
+from that archive. Install its recorded dependencies with
+`python -m pip install -r "$app/tools/requirements-audio.txt"` when needed.
+
+```powershell
+python -B "$app/tools/import_race_audio.py"
+python -B "$app/tools/import_race_audio.py" --verify
+python -B "$app/tools/check_import_race_audio.py"
+python -B "$app/tools/check_race_audio.py"
+cargo test --release -p cpu-v3-tang-nano-20k --test host tankracer_audio:: -- --nocapture --test-threads=1
+```
+
+Capture the complete archive with `import_audio_library.py --capture-source`
+pointing to the resource audio directory containing `audio.json` and `samples/`.
+Normal rebuilding needs only archived files. `library/originals/manifest.json`
+identifies original bytes; `import.json`
+records conversion versions, parameters and derived-file hashes. The packer
+includes this provenance in the exported application snapshot.
+
+Rebuild the live snapshot after conversion. Record it with the instruction SIM,
+which installs CB06 directly into RAM and starts after loading, without running
+SPI boot. The bounded recorder writes raw RGB, stereo PCM and active page IDs.
+It discards scene initialization through the first displayed frame before capture.
+Its optional input file contains `frame buttons-hex left-x`, one change per line.
+
+```powershell
+cargo run --release -p cpu-v3-tang-nano-20k --features geometry-control-upload --example record_30 -- "$snapshot/cpu-v3-boot.bin" target/race-audio 600 target/race-audio-input.txt
+ffmpeg -n -f rawvideo -pixel_format rgb24 -video_size 400x240 -framerate 30 -i target/race-audio.rgb -i target/race-audio.wav -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart target/race-audio.mp4
+```
+
+The WAV and `audio-pages.csv` are simulator outputs, not an offline sound montage.
+They qualify functional mixing and page scheduling; physical HDMI and real timing
+remain separate checks. Keep the recording with the exact snapshot and input file.

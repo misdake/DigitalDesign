@@ -10,6 +10,10 @@ use crate::{
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct AudioDma {
     pages: PcmPages,
+    // The last beat advances the page queue before this block is played.
+    // Keep its format and starting window stable until the pixel side releases it.
+    packed: [bool; 2],
+    window: [u16; 2],
     pub voice: u8,
     pub frozen: Option<bool>,
     pub burst: bool,
@@ -26,13 +30,21 @@ impl AudioDma {
         self.pages.enabled && self.released[1] == self.loaded
     }
     pub fn address(self) -> u32 {
-        (u32::from(self.pages.active[self.voice as usize]) << 12)
-            | (u32::from(self.pages.block) << 4)
+        let page = self.pages.active[self.voice as usize];
+        if page & 1024 != 0 {
+            let window = self.window[usize::from(self.voice == 3)];
+            (u32::from(page & 1016) << 12) | (u32::from(window) << 4)
+        } else {
+            (u32::from(page) << 12) | (u32::from(self.pages.block) << 4)
+        }
     }
     pub fn status(self) -> u16 {
         self.pages.status() | (u16::from(self.missed[1]) << 1) | u16::from(self.push != self.ack[1])
     }
     pub fn sample_feedback(&mut self, pixel: AudioPixel) {
+        if pixel.released != self.released[0] {
+            self.window = pixel.position.map(|p| (p >> 16) as u16);
+        }
         self.released = [pixel.released, self.released[0]];
         self.ack = [pixel.ack, self.ack[0]];
         self.missed = [pixel.missed, self.missed[0]];
@@ -49,6 +61,11 @@ impl AudioDma {
         } else {
             0
         };
+        self.pages.rate_capable = cfg!(feature = "packed-loop-audio");
+        if done && matches!(self.voice, 0 | 3) {
+            self.packed[usize::from(self.voice == 3)] =
+                self.pages.active[usize::from(self.voice)] & 1024 != 0;
+        }
         self.pages.step(
             done && self.voice == 3,
             (channel == DISPLAY_PCM_PAGE).then_some(i.device_write_data),
@@ -88,6 +105,10 @@ pub(super) struct AudioPixel {
     pair: u8,
     group: u8,
     gains: [u16; 4],
+    steps: [u16; 2],
+    position: [u32; 2],
+    window_parity: [u32; 2],
+    interpolated: [[i16; 2]; 2],
     sum: i32,
     samples: [i16; 4],
     packet: u64,
@@ -101,9 +122,19 @@ impl AudioPixel {
             .then_some([(self.packet >> 8) as i16, (self.packet >> 32) as i16])
     }
 
+    // The overlapping 16-pair window starts on an eight-point boundary.
+    // At most one such boundary can be crossed within sixteen outputs.
+    fn offset(&self, index: usize) -> u32 {
+        ((self.position[index] >> 13) & 15) ^ self.window_parity[index]
+    }
+
     pub fn address(self, h: u16) -> Option<u16> {
         if h < 144 && self.loaded[1] != self.released {
-            Some(400 + (h & 3) * 4 + u16::from(self.pair / 2))
+            match h {
+                4 | 44 => Some(400 + (self.offset(0) >> 2) as u16),
+                12 | 76 => Some(412 + (self.offset(1) >> 2) as u16),
+                _ => Some(400 + (h & 3) * 4 + u16::from(self.pair / 2)),
+            }
         } else if (159..191).contains(&h) {
             Some(480 + (h & 31))
         } else {
@@ -122,6 +153,7 @@ impl AudioPixel {
         if timing.pixel_reset {
             *self = Self {
                 gains: self.gains,
+                steps: self.steps,
                 ..Self::default()
             };
             return;
@@ -131,6 +163,9 @@ impl AudioPixel {
         if self.request[1] != self.ack && h >= 160 {
             if let Some(gain) = self.gains.get_mut(usize::from(dma.command >> 12)) {
                 *gain = dma.command & 4095;
+            }
+            if cfg!(feature = "packed-loop-audio") && matches!(dma.command >> 12, 4 | 5) {
+                self.steps[usize::from((dma.command >> 12) - 4)] = dma.command & 4095;
             }
             self.ack = self.request[1];
         }
@@ -147,6 +182,21 @@ impl AudioPixel {
             self.missed |= self.primed && self.due && !ready;
             self.primed |= ready;
         }
+        // Synchronous endpoint Q is available one pixel edge after prep.
+        if self.mixing && matches!(h, 5 | 13 | 45 | 77) {
+            let index = usize::from(matches!(h, 13 | 77));
+            if dma.packed[index] {
+                let offset = self.offset(index);
+                let word = q[((offset >> 1) & 1) as usize].value >> (16 * (offset & 1));
+                self.interpolated[usize::from(h >= 45)][index] =
+                    crate::display_device::interpolate_pair(word as u16, self.position[index])
+                        as i16;
+                self.position[index] =
+                    (self.position[index] + u32::from(self.steps[index])) & ((1 << 27) - 1);
+            } else {
+                self.position[index] = 0;
+            }
+        }
         // Q at h=21..24 is the previous cycle's sample for lanes 0..3.
         if self.mixing && (21..=120).contains(&h) && (21..=24).contains(&(h & 31)) {
             let part = usize::from(h / 32);
@@ -155,7 +205,11 @@ impl AudioPixel {
                 self.sum = 0;
             }
             let pair = q[usize::from(self.pair & 1)].value;
-            let sample = (pair >> (16 * (part / 2))) as i16;
+            let sample = match lane {
+                0 if dma.packed[0] => self.interpolated[part / 2][0],
+                3 if dma.packed[1] => self.interpolated[part / 2][1],
+                _ => (pair >> (16 * (part / 2))) as i16,
+            };
             let gain = (self.gains[lane] >> (6 * (part & 1))) & 63;
             self.sum += i32::from(sample) * i32::from(gain);
             if lane == 3 {
@@ -178,6 +232,7 @@ impl AudioPixel {
             self.mixing = false;
             self.pair = (self.pair + 1) & 7;
             if self.pair == 0 {
+                self.window_parity = self.position.map(|p| (p >> 13) & 8);
                 self.released = !self.released;
             }
         }
@@ -331,5 +386,81 @@ mod tests {
             }
         }
         panic!("audio packets did not arrive");
+    }
+    #[cfg(feature = "packed-loop-audio")]
+    #[test]
+    fn rate_voices_follow_independent_windows_across_refills() {
+        let mut display = DisplayControl::default();
+        let mut input = ControlInput {
+            video_locked: true,
+            boot_enable: true,
+            memory_request_ready: true,
+            device_index: DISPLAY_DEVICE,
+            ..Default::default()
+        };
+        let edges = Edges {
+            logic_rise: true,
+            pixel_rise: true,
+        };
+        let mut beats = 0;
+        let mut address = 0;
+        let mut n = 0;
+        let mut ready = false;
+        // Each eight-point window overlaps its successor by eight points.
+        let point = |i: u32| ((i * 23 + 19) as u8) as i8;
+        for clock in 0..100_000 {
+            input.reset = clock < 4;
+            let command = match clock {
+                10 => Some((DISPLAY_PCM_PAGE, 0x1010)),
+                13 => Some((DISPLAY_PCM_PAGE, 0x1c18)),
+                300 => Some((DISPLAY_PCM_GAIN, 32)),
+                320 => Some((DISPLAY_PCM_GAIN, 0x3000 | (32 << 6))),
+                340 => Some((DISPLAY_PCM_GAIN, 0x4000 | 4095)),
+                360 => Some((DISPLAY_PCM_GAIN, 0x5000 | 2731)),
+                380 => Some((DISPLAY_PCM_CONTROL, 1)),
+                _ => None,
+            };
+            input.device_write_enable = command.is_some();
+            (input.device_channel, input.device_write_data) = command.unwrap_or_default();
+            input.memory_data_valid = beats != 0;
+            input.memory_last = beats == 1;
+            input.memory_read_data = 0;
+            if beats != 0 && (16..32).contains(&(address >> 12)) {
+                for i in 0..4 {
+                    let p = ((address & 32767) >> 4) * 8 + (address & 15) + i;
+                    let word = u16::from_le_bytes([point(p) as u8, point(p + 1) as u8]);
+                    input.memory_read_data |= u64::from(word) << (16 * i);
+                }
+            }
+            let out = display.outputs(&input);
+            if let Some(sample) = display.audio_sample() {
+                ready |= sample != [0, 0];
+                if ready {
+                    let expected = [4095, 2731].map(|step| {
+                        let phase = n * step;
+                        let p = phase >> 13;
+                        let a = i32::from(point(p));
+                        let b = i32::from(point(p + 1));
+                        (128 * a + (b - a) * ((phase >> 6) & 127) as i32) as i16
+                    });
+                    assert_eq!(sample, expected, "sample {n}");
+                    n += 1;
+                    if n == 64 {
+                        return;
+                    }
+                }
+            }
+            display.clock(edges, &input);
+            if beats > 0 {
+                beats -= 1;
+                address += 4;
+            }
+            if out.logic.memory_request_valid {
+                assert_eq!(beats, 0);
+                beats = 4;
+                address = out.logic.memory_address;
+            }
+        }
+        panic!("rate samples did not arrive");
     }
 }

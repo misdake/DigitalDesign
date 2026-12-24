@@ -6,6 +6,13 @@ replay comparisons, and CPU/GPU timing.
 See the [live race memory map](../../docs/tankracer-memory.md) for SDRAM ownership,
 command-buffer budgets and PCM expansion limits.
 
+## Race audio
+
+The live 30 FPS image uses four hardware voices. Each engine speed loops a single
+8 KiB page. Sound events only set requests during simulation, then the
+mixer submits page changes after the game update. See the
+[WAV replacement guide](assets/audio/README.md) for clip names and durations.
+
 ## Geometry profiles
 
 The combined renderer selects the GP image at build time. The stock image

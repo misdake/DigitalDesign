@@ -58,7 +58,17 @@ pub fn tick(
         if selected < fix32::zero()
             || (selected.hi_bits() == 0 && selected.lo_bits() < player.ambient_sounds)
         {
-            unsafe { write_dseg_page(3, saved); }
+            if RACE_RATE_STREAM {
+                race_audio::ambient_selected(
+                    ptr(base + 6),
+                    selected,
+                    player.ambient_sounds,
+                    camera.as_array(),
+                );
+            }
+            unsafe {
+                write_dseg_page(3, saved);
+            }
             return fix32::zero();
         }
     }
@@ -72,7 +82,9 @@ pub fn tick(
         )
     {
         attitude::put(ptr(smoke), 3, fix32::zero());
-        unsafe { write_dseg_page(3, saved); }
+        unsafe {
+            write_dseg_page(3, saved);
+        }
         if !scene_world::update_collider_basis(world, object) {
             return integer::from_i16(-1);
         }
@@ -114,6 +126,14 @@ pub fn tick(
             noisy_count: 1,
         },
     );
+    if RACE_RATE_STREAM && object == 0 {
+        race_audio::ambient_selected(
+            ptr(base + 6),
+            attitude::get(ptr(base + 4), 0),
+            player.ambient_sounds,
+            camera.as_array(),
+        );
+    }
     unsafe {
         write_dseg_page(3, saved);
     }

@@ -1,0 +1,142 @@
+{
+  "format": "tankracer.audio.originals.v1",
+  "project": "TankRacerCUP",
+  "revision": "4177366143db08d2407a6608043cf90834068514",
+  "samples": {
+    "clang3": {
+      "file": "clang3.wav",
+      "sha256": "4f9825a75df2ddecf067317703e7dc4533bf28a3afe572e463bc3f6083c2de73",
+      "upstream": "assets/resources/audio/samples/clang3.wav",
+      "frames": 11444,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "collide": {
+      "file": "collide.wav",
+      "sha256": "bb1afcb2fcee711d8ba44f290c44dcd24ac4cf614f33396ef57f43924103c962",
+      "upstream": "assets/resources/audio/samples/collide.wav",
+      "frames": 8515,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "crash9": {
+      "file": "crash9.wav",
+      "sha256": "7531fc71216a61717f31a89e5865c72161b68853fad4eee63b54f6f0def003d7",
+      "upstream": "assets/resources/audio/samples/crash9.wav",
+      "frames": 14441,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "enloopb2": {
+      "file": "enloopb2.wav",
+      "sha256": "161cdde4f39231bf48f063dbf2a64c4bb169ae29da77cad494bf28f247972f5e",
+      "upstream": "assets/resources/audio/samples/enloopb2.wav",
+      "frames": 28281,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "expldshl": {
+      "file": "expldshl.wav",
+      "sha256": "c55aa83b41c6e7387fad0ecf786c742d50c2137cde18c94e2e427f986cd54c63",
+      "upstream": "assets/resources/audio/samples/expldshl.wav",
+      "frames": 22496,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "fire1": {
+      "file": "fire1.wav",
+      "sha256": "e6a24e3c99ed2c4884b13f2e05438298cb0298f31b2df96868c8103ac777f5eb",
+      "upstream": "assets/resources/audio/samples/fire1.wav",
+      "frames": 25002,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "gobeep": {
+      "file": "gobeep.wav",
+      "sha256": "ec5d31545cd93f7b7d0e6d749961c7289dcff45b10a3da06d75205ba414e295f",
+      "upstream": "assets/resources/audio/samples/gobeep.wav",
+      "frames": 22050,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "homing": {
+      "file": "homing.wav",
+      "sha256": "5947fcf8063276eb8244770ca47f304aba57328ba769d8dd9b2b0333a59eaafe",
+      "upstream": "assets/resources/audio/samples/homing.wav",
+      "frames": 42508,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "horn3": {
+      "file": "horn3.wav",
+      "sha256": "0ca07f30e0bfdd3fb5d0d8c24a0e6d11c3abfc7b48f57a09f9c84b56de6601e6",
+      "upstream": "assets/resources/audio/samples/horn3.wav",
+      "frames": 6704,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "nuskid1": {
+      "file": "nuskid1.wav",
+      "sha256": "40570eaba5c8c9cc7dd5adc4c82bedfa10212be4fe558c0ad7abf83d2f887a4d",
+      "upstream": "assets/resources/audio/samples/nuskid1.wav",
+      "frames": 11200,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "pickup10": {
+      "file": "pickup10.wav",
+      "sha256": "2eadfea81aa3d93ff4a1631e6558ce9deb24091469e759f7700931e500bfe233",
+      "upstream": "assets/resources/audio/samples/pickup10.wav",
+      "frames": 17240,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "selfx2": {
+      "file": "selfx2.wav",
+      "sha256": "f06671e810f50400b61838f77c03331635273c2c023d90193d5ec52438c54e55",
+      "upstream": "assets/resources/audio/samples/selfx2.wav",
+      "frames": 26489,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "shell4-1": {
+      "file": "shell4-1.wav",
+      "sha256": "3e66506c7de43792499d0a433595b4faf0e031b03bb74228d6435ad350b2a566",
+      "upstream": "assets/resources/audio/samples/shell4-1.wav",
+      "frames": 34154,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "strtbeep": {
+      "file": "strtbeep.wav",
+      "sha256": "dd806144a67908c8e49fa2536b9b48b5cd568a692024739ddc0750caf26bf8dc",
+      "upstream": "assets/resources/audio/samples/strtbeep.wav",
+      "frames": 19802,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    },
+    "turrloop": {
+      "file": "turrloop.wav",
+      "sha256": "2af7f8e86ae454438298778f41738e14d5e3d685591273db635b3634dd028bfd",
+      "upstream": "assets/resources/audio/samples/turrloop.wav",
+      "frames": 7756,
+      "sample_rate": 22050,
+      "channels": 1,
+      "bits": 16
+    }
+  }
+}

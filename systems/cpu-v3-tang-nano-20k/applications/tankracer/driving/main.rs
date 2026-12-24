@@ -33,8 +33,6 @@ const IMPACT_LINE_WORDS: u16 = 1600;
 const IMPACT_BATCHES_WORD: u16 = 4608;
 const IMPACT_GUARD_WORD: u16 = 5887;
 mod attitude;
-mod race_timing;
-mod vblank_stats;
 mod body;
 mod bounce;
 mod collision;
@@ -49,7 +47,6 @@ mod falling;
 mod finish_check;
 mod finish_drive;
 mod finish_driver;
-mod opponent_combat;
 mod finish_routes;
 mod finish_world;
 mod frame_check;
@@ -57,6 +54,11 @@ mod frame_output;
 mod game_update;
 mod ground;
 mod ground_response;
+mod opponent_combat;
+mod race_audio;
+mod race_timing;
+mod rate_control;
+mod vblank_stats;
 use frame_check::*;
 mod blast;
 mod car_effects;
@@ -98,12 +100,12 @@ mod pickup_light;
 const LIVE_RACE_EFFECTS: bool = DRIVING_LIVE_INPUT && frame_output::LIVE_VIEW;
 const BAKED_PICKUP_LIGHTS: bool = LIVE_RACE_EFFECTS;
 const DRAW_DAMAGE_SMOKE: bool = !LIVE_RACE_EFFECTS;
+mod play_input;
 mod player_control;
 mod player_input;
 mod player_route;
 mod player_tail;
 mod player_world;
-mod play_input;
 mod powerup;
 mod prefix;
 mod projectile;
@@ -513,8 +515,18 @@ fn main() {
     let mut output = frame_output::Renderer::new(1536);
     // Keep the last sampled buttons across reloads so a held restart only fires once.
     let mut controls = play_input::Controls::new();
+    if RACE_AUDIO {
+        race_audio::start();
+    }
     while case < DRIVING_CASES {
-        if level_run::run(&c, &mut scenery, &mut output, &mut controls, case, &mut serial) {
+        if level_run::run(
+            &c,
+            &mut scenery,
+            &mut output,
+            &mut controls,
+            case,
+            &mut serial,
+        ) {
             output.reset();
             serial = 0;
         } else {
@@ -569,7 +581,11 @@ fn load_motion_layout(bank: &mut scene_fragments::MotionBank) {
 }
 
 #[link_cseg = "frame"]
-fn plan_level_fragments(state: &scene_parent::State, pickups: &pickup_runtime::Pickups, parents: Array<u16>) {
+fn plan_level_fragments(
+    state: &scene_parent::State,
+    pickups: &pickup_runtime::Pickups,
+    parents: Array<u16>,
+) {
     plan_fragments(&state.models, pickups.motion_page, at(parents, 8), 13);
     if pickups.enabled {
         plan_fragments(&state.models, pickups.motion_page, pickups.bindings, 30);

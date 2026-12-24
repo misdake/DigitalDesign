@@ -27,7 +27,18 @@ foreach ($relativePath in $sourceFiles) {
 
     $texts = [System.Collections.Generic.List[string]]::new()
     try {
-        if ([System.IO.Path]::GetExtension($path) -in @('.zip', '.npz')) {
+        if ([System.IO.Path]::GetExtension($path) -eq '.wav') {
+            $stream = [System.IO.File]::OpenRead($path)
+            try {
+                $header = [byte[]]::new(12)
+                $isWave = $stream.Read($header, 0, 12) -eq 12 -and
+                    [System.Text.Encoding]::ASCII.GetString($header, 0, 4) -ceq 'RIFF' -and
+                    [System.Text.Encoding]::ASCII.GetString($header, 8, 4) -ceq 'WAVE'
+            } finally { $stream.Dispose() }
+            # PCM words can resemble source strings. Preserve archived audio bytes.
+            # A text file renamed .wav still goes through the normal source checks.
+            if (-not $isWave) { $texts.Add([System.IO.File]::ReadAllText($path)) }
+        } elseif ([System.IO.Path]::GetExtension($path) -in @('.zip', '.npz')) {
             $zip = [System.IO.Compression.ZipFile]::OpenRead($path)
             try {
                 foreach ($entry in $zip.Entries) {

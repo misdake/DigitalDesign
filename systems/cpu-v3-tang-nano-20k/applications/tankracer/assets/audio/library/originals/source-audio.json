@@ -1,0 +1,773 @@
+{
+  "format": "tankracer.audio.v1",
+  "menu_sounds": [
+    "select15",
+    "select7",
+    "select8",
+    "select12",
+    "select9",
+    "slider",
+    "select13",
+    "select14",
+    "select1",
+    "engine1"
+  ],
+  "audio_resources": {
+    "1": "enloopb2",
+    "2": "enloops2",
+    "3": "enloopg3",
+    "5497928": "nuskid1",
+    "5497936": "fire1",
+    "5497940": "expldshl",
+    "5497944": "nuwater1",
+    "5497948": "strtbeep",
+    "5497952": "gobeep",
+    "5497956": "clang3",
+    "5497960": "shell4-1",
+    "5497964": "homing",
+    "5497968": "selfx2",
+    "5497972": "shield1",
+    "5497976": "tankgrnd",
+    "5497980": "crash9",
+    "5497984": "collide",
+    "5497988": "crash4",
+    "5497992": "robcrash",
+    "5497996": "thunder",
+    "5498000": "clunk7",
+    "5498004": "revback",
+    "5498008": "rock",
+    "5833968": "pickup10",
+    "5833972": "splash1",
+    "5833976": "turrloop",
+    "130819572": "sheep",
+    "151433596": "select9",
+    "168211215": "select8",
+    "252099310": "select7",
+    "284169716": "enloopb2",
+    "285654548": "select1",
+    "331288963": "clunk7",
+    "357690547": "cow1",
+    "363073373": "clock",
+    "383684551": "clang3",
+    "387617279": "big_w",
+    "439829566": "shpcreak",
+    "480938031": "robcrash",
+    "485395078": "churbel2",
+    "498879080": "strtbeep",
+    "515127368": "beeps2",
+    "804733345": "mining",
+    "808824115": "yacht1",
+    "830603974": "traffic",
+    "834725719": "ufo",
+    "894689925": "space",
+    "963963135": "toot",
+    "974867124": "rock",
+    "1032729896": "chrcbell",
+    "1100520196": "pickup10",
+    "1115544789": "genrator",
+    "1120622766": "wood2",
+    "1220423987": "crash9",
+    "1228371904": "break8",
+    "1262835279": "tv",
+    "1271620033": "bats",
+    "1310309463": "gobeep",
+    "1320286447": "eagle",
+    "1404977796": "crash4",
+    "1497424882": "pit",
+    "1499066905": "homing",
+    "1584771086": "foghorn",
+    "1683252034": "tankgrnd",
+    "1693366909": "selfx2",
+    "1770735981": "quiksand",
+    "1799170174": "motrbike",
+    "1815193329": "revback",
+    "1830424932": "seagull",
+    "1856792572": "slider",
+    "1925768266": "nuskid1",
+    "2017461200": "ghost",
+    "2060081401": "enloops2",
+    "2136280888": "fire1",
+    "2186749459": "shield1",
+    "2226448744": "wood",
+    "2272102196": "crowd2",
+    "2288879815": "crowd3",
+    "2422807356": "stream1",
+    "2449218042": "enloopg3",
+    "2468249745": "thunder",
+    "2574882461": "collide",
+    "2613938663": "frog",
+    "2707489582": "nuwater1",
+    "2878351035": "alarm_lp",
+    "2921902371": "plastic",
+    "3053679780": "gustwind",
+    "3106337420": "sea",
+    "3140629368": "duck",
+    "3174242238": "engine1",
+    "3284054172": "turrloop",
+    "3298993364": "crush",
+    "3333816574": "prop2",
+    "3342199118": "clang",
+    "3404381518": "flap",
+    "3631635957": "rockfall",
+    "3663272301": "jjet3",
+    "3732369909": "splash1",
+    "3787455157": "expldshl",
+    "3812777955": "horn1",
+    "3829555574": "horn2",
+    "3846333193": "horn3",
+    "3863110812": "horn4",
+    "3879888431": "horn5",
+    "3986508896": "select14",
+    "4003286515": "select15",
+    "4038874741": "shell4-1",
+    "4087174610": "select12",
+    "4103952229": "select13",
+    "4137151579": "chick",
+    "4273979696": "gsel15"
+  },
+  "scopes": {
+    "default": [
+      "engine1",
+      "select1",
+      "select12",
+      "select13",
+      "select14",
+      "select15",
+      "select7",
+      "select8",
+      "select9",
+      "slider",
+      "chrcbell",
+      "clang3",
+      "clunk7",
+      "collide",
+      "crash4",
+      "crash9",
+      "enloopb2",
+      "expldshl",
+      "fire1",
+      "flap",
+      "gobeep",
+      "homing",
+      "horn1",
+      "horn2",
+      "horn3",
+      "horn4",
+      "horn5",
+      "jjet3",
+      "nuskid1",
+      "nuwater1",
+      "pickup10",
+      "revback",
+      "robcrash",
+      "rock",
+      "selfx2",
+      "shell4-1",
+      "shield1",
+      "splash1",
+      "stream1",
+      "strtbeep",
+      "tankgrnd",
+      "turrloop"
+    ],
+    "expanded": [
+      "alarm_lp",
+      "bats",
+      "beeps2",
+      "big_w",
+      "break8",
+      "chick",
+      "chrcbell",
+      "churbel2",
+      "clang",
+      "clang3",
+      "clock",
+      "clunk7",
+      "collide",
+      "cow1",
+      "crash4",
+      "crash9",
+      "crowd2",
+      "crowd3",
+      "crush",
+      "duck",
+      "eagle",
+      "engine1",
+      "enloopb2",
+      "enloopg3",
+      "enloops2",
+      "expldshl",
+      "fire1",
+      "flap",
+      "foghorn",
+      "frog",
+      "genrator",
+      "ghost",
+      "gobeep",
+      "gsel15",
+      "gustwind",
+      "homing",
+      "horn1",
+      "horn2",
+      "horn3",
+      "horn4",
+      "horn5",
+      "jjet3",
+      "mining",
+      "motrbike",
+      "nuskid1",
+      "nuwater1",
+      "pickup10",
+      "pit",
+      "plastic",
+      "prop2",
+      "quiksand",
+      "revback",
+      "robcrash",
+      "rock",
+      "rockfall",
+      "sea",
+      "seagull",
+      "select1",
+      "select12",
+      "select13",
+      "select14",
+      "select15",
+      "select7",
+      "select8",
+      "select9",
+      "selfx2",
+      "sheep",
+      "shell4-1",
+      "shield1",
+      "shpcreak",
+      "slider",
+      "space",
+      "splash1",
+      "stream1",
+      "strtbeep",
+      "tankgrnd",
+      "thunder",
+      "toot",
+      "traffic",
+      "turrloop",
+      "tv",
+      "ufo",
+      "wood",
+      "wood2",
+      "yacht1"
+    ]
+  },
+  "sounds": {
+    "engine1": {
+      "file": "samples/engine1.wav",
+      "pack": "menu",
+      "frames": 32148,
+      "sample_rate": 22050
+    },
+    "select1": {
+      "file": "samples/select1.wav",
+      "pack": "menu",
+      "frames": 10883,
+      "sample_rate": 22050
+    },
+    "select12": {
+      "file": "samples/select12.wav",
+      "pack": "menu",
+      "frames": 9023,
+      "sample_rate": 22050
+    },
+    "select13": {
+      "file": "samples/select13.wav",
+      "pack": "menu",
+      "frames": 8885,
+      "sample_rate": 22050
+    },
+    "select14": {
+      "file": "samples/select14.wav",
+      "pack": "menu",
+      "frames": 7443,
+      "sample_rate": 22050
+    },
+    "select15": {
+      "file": "samples/select15.wav",
+      "pack": "menu",
+      "frames": 8433,
+      "sample_rate": 22050
+    },
+    "select7": {
+      "file": "samples/select7.wav",
+      "pack": "menu",
+      "frames": 14290,
+      "sample_rate": 22050
+    },
+    "select8": {
+      "file": "samples/select8.wav",
+      "pack": "menu",
+      "frames": 13278,
+      "sample_rate": 22050
+    },
+    "select9": {
+      "file": "samples/select9.wav",
+      "pack": "menu",
+      "frames": 8943,
+      "sample_rate": 22050
+    },
+    "slider": {
+      "file": "samples/slider.wav",
+      "pack": "menu",
+      "frames": 22050,
+      "sample_rate": 22050
+    },
+    "alarm_lp": {
+      "file": "samples/alarm_lp.wav",
+      "pack": "game",
+      "frames": 21700,
+      "sample_rate": 22050
+    },
+    "bats": {
+      "file": "samples/bats.wav",
+      "pack": "game",
+      "frames": 42962,
+      "sample_rate": 22050
+    },
+    "beeps2": {
+      "file": "samples/beeps2.wav",
+      "pack": "game",
+      "frames": 10584,
+      "sample_rate": 22050
+    },
+    "big_w": {
+      "file": "samples/big_w.wav",
+      "pack": "game",
+      "frames": 31873,
+      "sample_rate": 22050
+    },
+    "break8": {
+      "file": "samples/break8.wav",
+      "pack": "game",
+      "frames": 8174,
+      "sample_rate": 22050
+    },
+    "chick": {
+      "file": "samples/chick.wav",
+      "pack": "game",
+      "frames": 56021,
+      "sample_rate": 22050
+    },
+    "chrcbell": {
+      "file": "samples/chrcbell.wav",
+      "pack": "game",
+      "frames": 47408,
+      "sample_rate": 22050
+    },
+    "churbel2": {
+      "file": "samples/churbel2.wav",
+      "pack": "game",
+      "frames": 49565,
+      "sample_rate": 22050
+    },
+    "clang": {
+      "file": "samples/clang.wav",
+      "pack": "game",
+      "frames": 12288,
+      "sample_rate": 22050
+    },
+    "clang3": {
+      "file": "samples/clang3.wav",
+      "pack": "game",
+      "frames": 11444,
+      "sample_rate": 22050
+    },
+    "clock": {
+      "file": "samples/clock.wav",
+      "pack": "game",
+      "frames": 5513,
+      "sample_rate": 22050
+    },
+    "clunk7": {
+      "file": "samples/clunk7.wav",
+      "pack": "game",
+      "frames": 13988,
+      "sample_rate": 22050
+    },
+    "collide": {
+      "file": "samples/collide.wav",
+      "pack": "game",
+      "frames": 8515,
+      "sample_rate": 22050
+    },
+    "cow1": {
+      "file": "samples/cow1.wav",
+      "pack": "game",
+      "frames": 25750,
+      "sample_rate": 22050
+    },
+    "crash4": {
+      "file": "samples/crash4.wav",
+      "pack": "game",
+      "frames": 17508,
+      "sample_rate": 22050
+    },
+    "crash9": {
+      "file": "samples/crash9.wav",
+      "pack": "game",
+      "frames": 14441,
+      "sample_rate": 22050
+    },
+    "crowd2": {
+      "file": "samples/crowd2.wav",
+      "pack": "game",
+      "frames": 44100,
+      "sample_rate": 22050
+    },
+    "crowd3": {
+      "file": "samples/crowd3.wav",
+      "pack": "game",
+      "frames": 22568,
+      "sample_rate": 22050
+    },
+    "crush": {
+      "file": "samples/crush.wav",
+      "pack": "game",
+      "frames": 34138,
+      "sample_rate": 22050
+    },
+    "duck": {
+      "file": "samples/duck.wav",
+      "pack": "game",
+      "frames": 4352,
+      "sample_rate": 22050
+    },
+    "eagle": {
+      "file": "samples/eagle.wav",
+      "pack": "game",
+      "frames": 43459,
+      "sample_rate": 22050
+    },
+    "enloopb2": {
+      "file": "samples/enloopb2.wav",
+      "pack": "game",
+      "frames": 28281,
+      "sample_rate": 22050
+    },
+    "enloopg3": {
+      "file": "samples/enloopg3.wav",
+      "pack": "game",
+      "frames": 28224,
+      "sample_rate": 22050
+    },
+    "enloops2": {
+      "file": "samples/enloops2.wav",
+      "pack": "game",
+      "frames": 28281,
+      "sample_rate": 22050
+    },
+    "expldshl": {
+      "file": "samples/expldshl.wav",
+      "pack": "game",
+      "frames": 22496,
+      "sample_rate": 22050
+    },
+    "fire1": {
+      "file": "samples/fire1.wav",
+      "pack": "game",
+      "frames": 25002,
+      "sample_rate": 22050
+    },
+    "flap": {
+      "file": "samples/flap.wav",
+      "pack": "game",
+      "frames": 31008,
+      "sample_rate": 22050
+    },
+    "foghorn": {
+      "file": "samples/foghorn.wav",
+      "pack": "game",
+      "frames": 31973,
+      "sample_rate": 22050
+    },
+    "frog": {
+      "file": "samples/frog.wav",
+      "pack": "game",
+      "frames": 21792,
+      "sample_rate": 22050
+    },
+    "genrator": {
+      "file": "samples/genrator.wav",
+      "pack": "game",
+      "frames": 34664,
+      "sample_rate": 22050
+    },
+    "ghost": {
+      "file": "samples/ghost.wav",
+      "pack": "game",
+      "frames": 4074,
+      "sample_rate": 22050
+    },
+    "gobeep": {
+      "file": "samples/gobeep.wav",
+      "pack": "game",
+      "frames": 22050,
+      "sample_rate": 22050
+    },
+    "gsel15": {
+      "file": "samples/gsel15.wav",
+      "pack": "game",
+      "frames": 8433,
+      "sample_rate": 22050
+    },
+    "gustwind": {
+      "file": "samples/gustwind.wav",
+      "pack": "game",
+      "frames": 43113,
+      "sample_rate": 22050
+    },
+    "homing": {
+      "file": "samples/homing.wav",
+      "pack": "game",
+      "frames": 42508,
+      "sample_rate": 22050
+    },
+    "horn1": {
+      "file": "samples/horn1.wav",
+      "pack": "game",
+      "frames": 21528,
+      "sample_rate": 22050
+    },
+    "horn2": {
+      "file": "samples/horn2.wav",
+      "pack": "game",
+      "frames": 29987,
+      "sample_rate": 22050
+    },
+    "horn3": {
+      "file": "samples/horn3.wav",
+      "pack": "game",
+      "frames": 6704,
+      "sample_rate": 22050
+    },
+    "horn4": {
+      "file": "samples/horn4.wav",
+      "pack": "game",
+      "frames": 14841,
+      "sample_rate": 22050
+    },
+    "horn5": {
+      "file": "samples/horn5.wav",
+      "pack": "game",
+      "frames": 13768,
+      "sample_rate": 22050
+    },
+    "jjet3": {
+      "file": "samples/jjet3.wav",
+      "pack": "game",
+      "frames": 11025,
+      "sample_rate": 22050
+    },
+    "mining": {
+      "file": "samples/mining.wav",
+      "pack": "game",
+      "frames": 48507,
+      "sample_rate": 22050
+    },
+    "motrbike": {
+      "file": "samples/motrbike.wav",
+      "pack": "game",
+      "frames": 22820,
+      "sample_rate": 22050
+    },
+    "nuskid1": {
+      "file": "samples/nuskid1.wav",
+      "pack": "game",
+      "frames": 11200,
+      "sample_rate": 22050
+    },
+    "nuwater1": {
+      "file": "samples/nuwater1.wav",
+      "pack": "game",
+      "frames": 19331,
+      "sample_rate": 22050
+    },
+    "pickup10": {
+      "file": "samples/pickup10.wav",
+      "pack": "game",
+      "frames": 17240,
+      "sample_rate": 22050
+    },
+    "pit": {
+      "file": "samples/pit.wav",
+      "pack": "game",
+      "frames": 58759,
+      "sample_rate": 22050
+    },
+    "plastic": {
+      "file": "samples/plastic.wav",
+      "pack": "game",
+      "frames": 9454,
+      "sample_rate": 22050
+    },
+    "prop2": {
+      "file": "samples/prop2.wav",
+      "pack": "game",
+      "frames": 3667,
+      "sample_rate": 22050
+    },
+    "quiksand": {
+      "file": "samples/quiksand.wav",
+      "pack": "game",
+      "frames": 51604,
+      "sample_rate": 22050
+    },
+    "revback": {
+      "file": "samples/revback.wav",
+      "pack": "game",
+      "frames": 6612,
+      "sample_rate": 22050
+    },
+    "robcrash": {
+      "file": "samples/robcrash.wav",
+      "pack": "game",
+      "frames": 17508,
+      "sample_rate": 22050
+    },
+    "rock": {
+      "file": "samples/rock.wav",
+      "pack": "game",
+      "frames": 38909,
+      "sample_rate": 22050
+    },
+    "rockfall": {
+      "file": "samples/rockfall.wav",
+      "pack": "game",
+      "frames": 19909,
+      "sample_rate": 22050
+    },
+    "sea": {
+      "file": "samples/sea.wav",
+      "pack": "game",
+      "frames": 55991,
+      "sample_rate": 22050
+    },
+    "seagull": {
+      "file": "samples/seagull.wav",
+      "pack": "game",
+      "frames": 20699,
+      "sample_rate": 22050
+    },
+    "selfx2": {
+      "file": "samples/selfx2.wav",
+      "pack": "game",
+      "frames": 26489,
+      "sample_rate": 22050
+    },
+    "sheep": {
+      "file": "samples/sheep.wav",
+      "pack": "game",
+      "frames": 13303,
+      "sample_rate": 22050
+    },
+    "shell4-1": {
+      "file": "samples/shell4-1.wav",
+      "pack": "game",
+      "frames": 34154,
+      "sample_rate": 22050
+    },
+    "shield1": {
+      "file": "samples/shield1.wav",
+      "pack": "game",
+      "frames": 26926,
+      "sample_rate": 22050
+    },
+    "shpcreak": {
+      "file": "samples/shpcreak.wav",
+      "pack": "game",
+      "frames": 40786,
+      "sample_rate": 22050
+    },
+    "space": {
+      "file": "samples/space.wav",
+      "pack": "game",
+      "frames": 21870,
+      "sample_rate": 22050
+    },
+    "splash1": {
+      "file": "samples/splash1.wav",
+      "pack": "game",
+      "frames": 28511,
+      "sample_rate": 22050
+    },
+    "stream1": {
+      "file": "samples/stream1.wav",
+      "pack": "game",
+      "frames": 21691,
+      "sample_rate": 22050
+    },
+    "strtbeep": {
+      "file": "samples/strtbeep.wav",
+      "pack": "game",
+      "frames": 19802,
+      "sample_rate": 22050
+    },
+    "tankgrnd": {
+      "file": "samples/tankgrnd.wav",
+      "pack": "game",
+      "frames": 19323,
+      "sample_rate": 22050
+    },
+    "thunder": {
+      "file": "samples/thunder.wav",
+      "pack": "game",
+      "frames": 30491,
+      "sample_rate": 22050
+    },
+    "toot": {
+      "file": "samples/toot.wav",
+      "pack": "game",
+      "frames": 32493,
+      "sample_rate": 22050
+    },
+    "traffic": {
+      "file": "samples/traffic.wav",
+      "pack": "game",
+      "frames": 74674,
+      "sample_rate": 22050
+    },
+    "turrloop": {
+      "file": "samples/turrloop.wav",
+      "pack": "game",
+      "frames": 7756,
+      "sample_rate": 22050
+    },
+    "tv": {
+      "file": "samples/tv.wav",
+      "pack": "game",
+      "frames": 19489,
+      "sample_rate": 22050
+    },
+    "ufo": {
+      "file": "samples/ufo.wav",
+      "pack": "game",
+      "frames": 20427,
+      "sample_rate": 22050
+    },
+    "wood": {
+      "file": "samples/wood.wav",
+      "pack": "game",
+      "frames": 31321,
+      "sample_rate": 22050
+    },
+    "wood2": {
+      "file": "samples/wood2.wav",
+      "pack": "game",
+      "frames": 22762,
+      "sample_rate": 22050
+    },
+    "yacht1": {
+      "file": "samples/yacht1.wav",
+      "pack": "game",
+      "frames": 42639,
+      "sample_rate": 22050
+    }
+  }
+}

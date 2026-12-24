@@ -71,6 +71,29 @@ when changing batching, effects or map content.
 
 ## PCM capacity
 
+The [audio bank](../applications/tankracer/assets/audio/README.md) has 134
+base and 24 extension slots. All profiles place 80 pages in the contiguous
+base asset. The default PCM bank uses 118 physical pages including silence
+(944 KiB). The [combined rate profile](tankracer-rate-audio.md) uses 122
+(976 KiB) to keep engine, start and shield tables resident together.
+Each CSEG tail is one CB06 COPY ending at the segment boundary. The packer
+checks for overlap against linked instructions in that profile.
+
+| CSEG | PCM pages (inclusive) | Code limit (KiB) | Combined pages (inclusive) | Code limit (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 23..31 | 56 | 23..31 | 56 |
+| 2 | 46..47 | 112 | 46..47 | 112 |
+| 3 | 57..63 | 72 | 55..63 | 56 |
+| 4 | 74..79 | 80 | 74..79 | 80 |
+| 5 | 88..95 | 64 | 87..95 | 56 |
+| 6 | 106..111 | 80 | 105..111 | 72 |
+
+The [player](../applications/tankracer/driving/race_audio.rs) reads a 79-word
+map. Even slots use the low byte and odd slots use the high byte. Values
+below 128 are absolute PCM page numbers in CSEG tails. For other values,
+subtract 128 and add the linked base page. A clip can cross segments without
+runtime copying. Unused slots share the silent page.
+
 For scattered storage, subtract all COPY and ZERO ranges from each eligible
 region. Round each remaining start up and end down to 8 KiB boundaries.
 Count only complete pages. Recompute CSEG tails after the final link.

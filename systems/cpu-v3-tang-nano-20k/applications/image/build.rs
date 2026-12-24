@@ -105,8 +105,12 @@ fn build() -> Result<(), cpu_v3_tools::diagnostics::BuildDiagnostic> {
         .collect();
     }
     let default_order = combined.then(|| {
-        let profile = match std::env::var("TANKRACER_PRESET").as_deref() {
-            Ok("30fps") => "layout-30fps.json",
+        let profile = match (
+            std::env::var("TANKRACER_PRESET").as_deref(),
+            std::env::var("TANKRACER_RATE_AUDIO").as_deref(),
+        ) {
+            (Ok("30fps"), Ok("engine-sequence")) => "layout-30fps-engine-sequence.json",
+            (Ok("30fps"), _) => "layout-30fps.json",
             _ => "layout-20fps.json",
         };
         root.join("applications/tankracer").join(profile)

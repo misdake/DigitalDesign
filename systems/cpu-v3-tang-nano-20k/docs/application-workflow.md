@@ -109,11 +109,14 @@ not a signature or a claim that unrecorded files were produced by the simulator.
 
 ## Profile-guided instruction layout
 
-Tank Racer uses a separate generated function order for each combined
-release preset, [20 FPS](../applications/tankracer/layout-20fps.json) and
-[30 FPS](../applications/tankracer/layout-30fps.json). The two race clocks
-compile to different function boundaries. Never reuse rotations between
-presets. Neither layout adds padding. GPU debug builds skip this pass.
+Tank Racer replays a layout for [20 FPS](../applications/tankracer/layout-20fps.json),
+[30 FPS with PCM16](../applications/tankracer/layout-30fps.json) or
+[30 FPS with the packed engine and countdown](../applications/tankracer/layout-30fps-engine-sequence.json).
+Use live input and the same audio profile for baseline, training and replay.
+For the packed layout select `--rate-audio engine-sequence` and enable
+`geometry-control-upload,packed-loop-audio` in the simulator. See
+[packed-loop audio](tankracer-rate-audio.md) for the memory and playback contract.
+Layouts move complete functions without padding. GPU debug builds skip this pass.
 
 To train another explicit CSEG application, use the same sources, preset
 and assets throughout. Set each environment variable only for its step.
@@ -127,21 +130,31 @@ and assets throughout. Set each environment variable only for its step.
    recording the initial upload makes input 960 correspond to START 961.
    For a multi-frame profile, concatenate the binary traces in a fixed order
    and reserve other frames for validation. The 20 FPS profile uses inputs
-   500, 831, 960 and 964. The 30 FPS profile uses inputs 2292 and 2400
-   in that order, with 609 and 1675 held out for functional validation.
+   500, 831, 960 and 964. For 30 FPS use inputs 2292 and 2400, with
+   2273 held out for validation. The PCM16 profile concatenates 2292,
+   2400, 2400 in that order to emphasize fragment activation.
 3. Build with `RCC_LAYOUT_TRACE` pointing to the resulting file. The
    snapshot contains `application.order.json`. The execution trace stays
    outside the snapshot. Use absolute environment values if the build
    changes its working directory. Training stops after at most 40 rotations.
-   The checked-in 30 FPS order used an extended offline search (1,536
-   trials per eligible bank per step). Standard training uses 192 trials
-   and can produce a different order. Ordinary builds replay the JSON.
+   The built-in search uses 192 trials per eligible bank per step.
+   If the host search hits the build timeout, set
+   `CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL=3` for training to
+   optimize the host compiler. Ordinary builds replay the JSON.
 4. Build with `RCC_FUNCTION_ORDER` pointing to that JSON to replay the
    order without training. A failed boundary or size check drops the
    entire order and emits a warning. Reprofile after changing code.
 5. Compare CPU cycles on both the training interval and a different
    recorded interval. Warm up the preceding update, exclude active
    Display waits and compare rendered output. Check per-bank sizes too.
+
+The packed engine profile uses an extended offline search. It scores
+the two traces separately with a fresh cache for each, minimizing the
+refills for 2292 plus four times those for 2400. It uses the linker's
+legal cuts and candidate generator (seed 1, 1,344 trials per bank per
+step). Ties prefer fewer refills on 2400, then the lexicographically
+first rotation. Replay the checked-in JSON to reproduce this layout.
+Training with the built-in budget can produce a different valid layout.
 
 ## Build diagnostics
 

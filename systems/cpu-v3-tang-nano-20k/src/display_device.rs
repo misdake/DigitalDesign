@@ -29,6 +29,7 @@ pub const DISPLAY_PCM_CONTROL: u8 = 7;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PcmPages {
+    pub rate_capable: bool,
     pub enabled: bool,
     pub active: [u16; 4],
     next: [u16; 4],
@@ -58,7 +59,8 @@ impl PcmPages {
         }
         if let Some(data) = write {
             let lane = usize::from((data >> 10) & 3);
-            let page = data & 1023;
+            let mode = self.rate_capable && (lane == 0 || lane == 3) && data & 4096 != 0;
+            let page = (data & 1023) | (u16::from(mode) << 10);
             if !self.enabled {
                 self.active[lane] = page;
             } else if occupied & (1 << lane) == 0 {
@@ -80,6 +82,29 @@ pub const DISPLAY_STATUS_INVALID_ADDRESS: u16 = 1 << 2;
 pub const DISPLAY_STATUS_UNDERFLOW: u16 = 1 << 3;
 pub const DISPLAY_STATUS_MEMORY_ERROR: u16 = 1 << 4;
 
+fn packed_sample(memory: &[u16], page: u16, phase: u32) -> i32 {
+    let point = phase >> 13;
+    let address =
+        usize::from(page & 1016) * 4096 + ((point >> 3) as usize) * 16 + (point & 7) as usize;
+    interpolate_pair(memory[address], phase)
+}
+
+pub(crate) fn interpolate_pair(endpoints: u16, phase: u32) -> i32 {
+    let lo = i32::from(endpoints as u8 as i8) * 256;
+    let hi = i32::from((endpoints >> 8) as u8 as i8) * 256;
+    lo + (((hi - lo) * ((phase >> 6) & 127) as i32) >> 7)
+}
+
+fn advance_phases(phases: &mut [u32; 2], pcm: &PcmPages, steps: [u16; 2], samples: u32) {
+    for (index, lane) in [0, 3].into_iter().enumerate() {
+        phases[index] = if pcm.active[lane] & 1024 != 0 {
+            (phases[index] + u32::from(steps[index]) * samples) & ((1 << 27) - 1)
+        } else {
+            0
+        };
+    }
+}
+
 const MAX_FRAMEBUFFER_BASE: u32 = (1 << 22) - FRAMEBUFFER_WORDS;
 
 /// Host-side model of the frame-index and framebuffer-swap registers.
@@ -87,6 +112,8 @@ const MAX_FRAMEBUFFER_BASE: u32 = (1 << 22) - FRAMEBUFFER_WORDS;
 pub struct DisplayDevice {
     pcm: Cell<PcmPages>,
     gains: [u16; 4],
+    rate_steps: [u16; 2],
+    rate_phase: Cell<[u32; 2]>,
     frame_index: Cell<u16>,
     active_base: Cell<u32>,
     front_valid: Cell<bool>,
@@ -107,8 +134,13 @@ pub struct DisplayDevice {
 impl Default for DisplayDevice {
     fn default() -> Self {
         Self {
-            pcm: Cell::default(),
+            pcm: Cell::new(PcmPages {
+                rate_capable: cfg!(feature = "packed-loop-audio"),
+                ..PcmPages::default()
+            }),
             gains: [0; 4],
+            rate_steps: [0; 2],
+            rate_phase: Cell::new([0; 2]),
             frame_index: Cell::new(0),
             active_base: Cell::new(FRAMEBUFFER_A_BASE_WORD),
             front_valid: Cell::new(false),
@@ -132,7 +164,28 @@ impl DisplayDevice {
     /// Active physical pages, in voice order, at the last simulated frame boundary.
     pub fn pcm_pages(&self) -> Option<[u16; 4]> {
         let pcm = self.pcm.get();
-        pcm.enabled.then_some(pcm.active)
+        pcm.enabled.then_some(pcm.active.map(|page| page & 1023))
+    }
+
+    /// Packed-loop mode for each physical voice in the experimental ABI.
+    pub fn pcm_rate_modes(&self) -> [bool; 4] {
+        self.pcm.get().active.map(|page| page & 1024 != 0)
+    }
+
+    /// Accepted 12-bit phase increments for voices 0 and 3.
+    pub fn pcm_rate_steps(&self) -> [u16; 2] {
+        self.rate_steps
+    }
+
+    /// Phase at the current functional VBlank boundary, before audio_refresh.
+    pub fn pcm_rate_phases(&self) -> [u32; 2] {
+        self.rate_phase.get()
+    }
+
+    /// Render one functional 60 Hz audio snapshot from physical memory.
+    /// This is pure until advance_frame is called, including packed phases.
+    pub fn audio_refresh(&self, memory: &[u16]) -> [[i16; 2]; 800] {
+        self.mix_refresh(memory)
     }
 
     pub(crate) fn with_pause_on_frame_index_wait(enabled: bool) -> Self {
@@ -184,6 +237,7 @@ impl DisplayDevice {
     /// advances VBlank exactly once after taking this snapshot.
     pub(crate) fn mix_refresh(&self, memory: &[u16]) -> [[i16; 2]; 800] {
         let mut pcm = self.pcm.get();
+        let mut phases = self.rate_phase.get();
         let mut frames = [[0; 2]; 800];
         if !pcm.enabled {
             return frames;
@@ -191,13 +245,19 @@ impl DisplayDevice {
         for block in frames.chunks_exact_mut(16) {
             for (index, frame) in block.iter_mut().enumerate() {
                 let mut pair = [0i32; 2];
-                for (&page, &gain) in pcm.active.iter().zip(&self.gains) {
-                    let word = usize::from(page) * 4096 + usize::from(pcm.block) * 16 + index;
-                    let sample = i32::from(memory[word] as i16);
+                for (lane, (&page, &gain)) in pcm.active.iter().zip(&self.gains).enumerate() {
+                    let sample = if page & 1024 != 0 && (lane == 0 || lane == 3) {
+                        packed_sample(memory, page, phases[usize::from(lane == 3)])
+                    } else {
+                        let word =
+                            usize::from(page & 1023) * 4096 + usize::from(pcm.block) * 16 + index;
+                        i32::from(memory[word] as i16)
+                    };
                     pair[0] += sample * i32::from(gain & 63);
                     pair[1] += sample * i32::from(gain >> 6);
                 }
                 *frame = pair.map(|v| (v >> 6).clamp(-32768, 32767) as i16);
+                advance_phases(&mut phases, &pcm, self.rate_steps, 1);
             }
             pcm.step(true, None);
         }
@@ -209,11 +269,14 @@ impl DisplayDevice {
         // Functional SIM advances at 60 Hz. One frame consumes 800 samples.
         // Memory contention and mailbox latency belong to the cycle model.
         let mut pcm = self.pcm.get();
+        let mut phases = self.rate_phase.get();
         if pcm.enabled {
             for _ in 0..50 {
+                advance_phases(&mut phases, &pcm, self.rate_steps, 16);
                 pcm.step(true, None);
             }
             self.pcm.set(pcm);
+            self.rate_phase.set(phases);
         }
         self.frame_index.set(self.frame_index.get().wrapping_add(1));
         self.frame_index_observed.set(false);
@@ -303,6 +366,9 @@ impl Device for DisplayDevice {
             DISPLAY_PCM_CONTROL => self.pcm.get_mut().enabled = true,
             DISPLAY_PCM_GAIN if value >> 12 < 4 => {
                 self.gains[usize::from(value >> 12)] = value & 4095
+            }
+            DISPLAY_PCM_GAIN if self.pcm.get().rate_capable && matches!(value >> 12, 4 | 5) => {
+                self.rate_steps[usize::from((value >> 12) - 4)] = value & 4095;
             }
             _ => (),
         }
@@ -450,5 +516,118 @@ mod tests {
         }
         assert_eq!(p.active, [1023, 621, 0, 0]);
         assert_eq!(p.status(), 0);
+    }
+
+    #[test]
+    fn legacy_page_peer_ignores_experimental_mode() {
+        let mut pages = PcmPages::default();
+        pages.step(false, Some(4096 | 8));
+        assert_eq!(pages.active[0], 8);
+        pages.rate_capable = true;
+        pages.step(false, Some(4096 | 1024 | 8));
+        assert_eq!(pages.active[1], 8, "lane 1 remains PCM16");
+    }
+
+    #[cfg(feature = "packed-loop-audio")]
+    #[test]
+    fn packed_rate_is_persistent_pure_and_independent_for_two_voices() {
+        let mut device = DisplayDevice::default();
+        let mut memory = vec![0; 32 * 4096];
+        let point = |n: u32, lane: u32| ((n * (73 - lane * 36) + lane * 99) % 256) as i32 - 128;
+        for (lane, page) in [8, 16].into_iter().enumerate() {
+            for burst in 0..2048 {
+                for offset in 0..16 {
+                    let index = ((burst * 8 + offset) & 16383) as u32;
+                    memory[page * 4096 + burst * 16 + offset] =
+                        u16::from(point(index, lane as u32) as u8)
+                            | (u16::from(point((index + 1) & 16383, lane as u32) as u8) << 8);
+                }
+            }
+        }
+        memory[24 * 4096..25 * 4096].fill(12345);
+        write(&mut device, DISPLAY_PCM_GAIN, 0x4000 | 4095);
+        write(&mut device, DISPLAY_PCM_GAIN, 0x5000 | 1186);
+        write(&mut device, DISPLAY_PCM_GAIN, 63);
+        write(&mut device, DISPLAY_PCM_GAIN, 0x3000 | (63 << 6));
+        write(&mut device, DISPLAY_PCM_PAGE, 4096 | 8);
+        write(&mut device, DISPLAY_PCM_PAGE, 4096 | (3 << 10) | 16);
+        write(&mut device, DISPLAY_PCM_CONTROL, 1);
+        assert_eq!(device.pcm_pages(), Some([8, 0, 0, 16]));
+        assert_eq!(device.pcm_rate_modes(), [true, false, false, true]);
+        let oracle = |phase: u32, lane: u32| {
+            let index = phase / 8192;
+            let fraction = ((phase % 8192) / 64) as i32;
+            let a = point(index, lane) * 256;
+            let b = point((index + 1) % 16384, lane) * 256;
+            (((a * (128 - fraction) + b * fraction).div_euclid(128)) * 63).div_euclid(64) as i16
+        };
+        let first = device.mix_refresh(&memory);
+        for (index, frame) in first.iter().enumerate() {
+            assert_eq!(
+                *frame,
+                [
+                    oracle(index as u32 * 4095, 0),
+                    oracle(index as u32 * 1186, 1)
+                ]
+            );
+        }
+        assert_eq!(
+            device.mix_refresh(&memory),
+            first,
+            "recording must not advance time"
+        );
+        device.advance_frame();
+        assert_eq!(device.pcm_rate_phases(), [800 * 4095, 800 * 1186]);
+        write(&mut device, DISPLAY_PCM_GAIN, 0x4000);
+        let frozen = device.mix_refresh(&memory);
+        assert!(frozen
+            .iter()
+            .all(|sample| sample[0] == oracle(800 * 4095, 0)));
+        assert_ne!(frozen[0][1], frozen[1][1]);
+        device.advance_frame();
+        assert_eq!(
+            device.pcm_rate_phases()[0],
+            800 * 4095,
+            "step zero freezes, not mutes"
+        );
+        write(&mut device, DISPLAY_PCM_PAGE, 24);
+        for _ in 0..6 {
+            device.advance_frame();
+            if !device.pcm_rate_modes()[0] {
+                break;
+            }
+        }
+        assert!(!device.pcm_rate_modes()[0]);
+        assert_eq!(device.pcm_rate_phases()[0], 0);
+        assert!(device
+            .mix_refresh(&memory)
+            .iter()
+            .all(|sample| sample[0] == (12345 * 63 / 64) as i16));
+        write(&mut device, DISPLAY_PCM_GAIN, 0x4000 | 4095);
+        write(&mut device, DISPLAY_PCM_PAGE, 4096 | 8);
+        for _ in 0..6 {
+            device.advance_frame();
+            if device.pcm_rate_modes()[0] {
+                break;
+            }
+        }
+        assert!(device.pcm_rate_modes()[0]);
+        let samples = u32::from(device.frame_index()) * 800;
+        assert_eq!(device.pcm_rate_phases()[0], (samples % 4096) * 4095);
+        let before = device.pcm_rate_phases()[0];
+        write(&mut device, DISPLAY_PCM_PAGE, 4096 | 16);
+        let mut elapsed = 0;
+        for _ in 0..6 {
+            device.advance_frame();
+            elapsed += 800;
+            if device.pcm_pages().unwrap()[0] == 16 {
+                break;
+            }
+        }
+        assert_eq!(device.pcm_pages().unwrap()[0], 16);
+        assert_eq!(
+            device.pcm_rate_phases()[0],
+            (before + elapsed * 4095) & ((1 << 27) - 1)
+        );
     }
 }

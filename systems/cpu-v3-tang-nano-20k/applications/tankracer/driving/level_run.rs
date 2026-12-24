@@ -222,7 +222,11 @@ pub fn run(
         actors: no_actors.as_array(),
         actor_count: 0,
         cars: actors,
-        car_count: if DRIVING_EIGHT_CARS { DRIVING_CAR_LIMIT } else { 2 },
+        car_count: if DRIVING_EIGHT_CARS {
+            DRIVING_CAR_LIMIT
+        } else {
+            2
+        },
         slots: at(meta, 7),
         symbols: unsafe { Ptr::from_addr(0).as_u16_array() },
         models: catalog.models,
@@ -688,7 +692,12 @@ pub fn run(
             unsafe {
                 write_dseg_page(3, resources.actors_page);
             }
-            reference_seek(&mut expected_words, driving_scene_boot_camera(), fix32::zero(), 56);
+            reference_seek(
+                &mut expected_words,
+                driving_scene_boot_camera(),
+                fix32::zero(),
+                56,
+            );
             expect_block(
                 unsafe { Ptr::from_addr(0xc000 + 2880).as_u16_array() },
                 &mut expected_words,
@@ -724,11 +733,18 @@ pub fn run(
 
     let race = car_rows::replay();
     if DRIVING_LIVE_OPPONENTS {
-        read(race.opponent_state.as_array(), DRIVING_OPPONENT_START, fix32::zero(), finish_driver::AI_WORDS);
+        read(
+            race.opponent_state.as_array(),
+            DRIVING_OPPONENT_START,
+            fix32::zero(),
+            finish_driver::AI_WORDS,
+        );
         finish_driver::load_opponent_tuning();
         read(
-            player.opponent_tuning.as_array(), DRIVING_OPPONENT_TUNING,
-            fix32::from_words(finish_driver::HOT_TUNING_OFFSET, 0), finish_driver::HOT_TUNING_WORDS,
+            player.opponent_tuning.as_array(),
+            DRIVING_OPPONENT_TUNING,
+            fix32::from_words(finish_driver::HOT_TUNING_OFFSET, 0),
+            finish_driver::HOT_TUNING_WORDS,
         );
         player.opponent_state = race.opponent_state.as_array();
     }
@@ -744,7 +760,11 @@ pub fn run(
         recorded_race::deformed_surfaces(deform);
         read(c.spring, DRIVING_REPLAY_PROFILES, fix32::zero(), 695);
         recorded_race::fragments(
-            &mut state, &pickups, scenery.grid.page - 1, DRIVING_REPLAY_FRAGMENTS, false,
+            &mut state,
+            &pickups,
+            scenery.grid.page - 1,
+            DRIVING_REPLAY_FRAGMENTS,
+            false,
         );
         if DRIVING_VERIFY != 0 {
             recorded_race::check(
@@ -803,6 +823,7 @@ pub fn run(
     let frame_asset = driving_frames(asset_set);
     let surface_asset = driving_surfaces(asset_set);
     let mut frames = meta[20u16];
+    let mut sound = race_audio::Mixer::new();
     let mut paused = false;
     let mut finished = false;
     let mut restart = false;
@@ -874,10 +895,16 @@ pub fn run(
             if play_input::pause(pressed) {
                 paused = !paused;
                 if paused {
+                    if RACE_AUDIO {
+                        sound.pause();
+                    }
                     output.show_pause();
                 }
             }
             if paused {
+                if RACE_AUDIO {
+                    sound.pause();
+                }
                 continue;
             }
             camera_rear = !finished && play_input::rear(buttons);
@@ -920,10 +947,15 @@ pub fn run(
             if DRIVING_LIVE_OPPONENTS {
                 player.threatened = false;
                 let status = finish_driver::global_opponents(
-                    &state, scenery, &player, attitude::get(data, 26),
+                    &state,
+                    scenery,
+                    &player,
+                    attitude::get(data, 26),
                 );
                 if status != fix32::zero() {
-                    unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                    unsafe {
+                        addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
+                    }
                     halt(0x7fb0);
                 }
             }
@@ -1040,7 +1072,11 @@ pub fn run(
             ordered: meta[21u16] & 1 != 0 && !direct_finish,
             finishing: finish_tick,
         };
+        let sound_keys = record[58u16];
         game_update::tick(&mut runtime, c, scene, scenery, &update, &mut peers);
+        if RACE_AUDIO {
+            sound.update(&state, &player, sound_keys, finished);
+        }
 
         mark(3);
         if DRIVING_SPARK_CHECK {
@@ -1262,6 +1298,9 @@ pub fn run(
         }
         frame += 1;
         serial += 1;
+    }
+    if RACE_AUDIO {
+        sound.stop();
     }
     output.checkpoint();
     if DRIVING_VERIFY != 0 && driving_finish_transfer(asset_set) {

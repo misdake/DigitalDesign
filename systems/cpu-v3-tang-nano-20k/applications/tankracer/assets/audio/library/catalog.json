@@ -1,0 +1,2358 @@
+{
+  "format": "tankracer.audio.candidates.v1",
+  "offline_only": true,
+  "converter_version": 1,
+  "converter_sha256": "1919203d126c1a3d20fdd992e48e8786d0ce157bbe5d76908e2f26443ac583c3",
+  "shared_converter_sha256": "565b36193ebbbec931352029f53be8daf0bd0a0d235dcbc95ba357f58532c876",
+  "python": "3.10.7",
+  "numpy": "1.23.3",
+  "scipy": "1.9.1",
+  "sample_rate": 48000,
+  "page_samples": 4096,
+  "original_manifest_sha256": "66193388b6b038304ba4210c849a6503ce268fc582b2279278914c2137c2c410",
+  "selected_bank_snapshot": {
+    "file": "../import.json",
+    "sha256": "855d52725daff9be22a4aa42a013f38e1b3760aa80581e492e29a99308b996fe",
+    "logical_pages": 158,
+    "physical_pages": 118
+  },
+  "samples": {
+    "alarm_lp": {
+      "original": "alarm_lp.wav",
+      "source_sha256": "e3c9aadb46c37cbbcd620d44dc9ade3719d68f1063f7b4541454db70a86ca56e",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/alarm_lp.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "bats": {
+      "original": "bats.wav",
+      "source_sha256": "d8e1ff65299e5c933c9555f24a894a6e40e482b1f88d8bd7f30a40c66dfa2794",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/bats.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "beeps2": {
+      "original": "beeps2.wav",
+      "source_sha256": "25b0be787b88a089f5642a707fb63c80839b09adabccf64cbbaa01f67ca2983d",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/beeps2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "big_w": {
+      "original": "big_w.wav",
+      "source_sha256": "94d5faf238b9b8b1b389197e86bc04351ac928d5c5c46f86166c36b5597cce02",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/big_w.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "break8": {
+      "original": "break8.wav",
+      "source_sha256": "0947d8eb08eb54636e6fb6bcac290cca8d0aef488f40a4f7f9a29c64e2805cb1",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/break8.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "chick": {
+      "original": "chick.wav",
+      "source_sha256": "01809449e7a465ed43222aef0e1b7d4afc0f6066b7a370178151b8a6ead85eec",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/chick.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "chrcbell": {
+      "original": "chrcbell.wav",
+      "source_sha256": "4136c41ab13de4ebd8474a4557c5c6869244ed550b8a93c934432c2247cb7940",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/chrcbell.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "churbel2": {
+      "original": "churbel2.wav",
+      "source_sha256": "c355b1c40d97be78f194d0896ba718676ee5c9a617f4ee5ea075c479bde7efe6",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/churbel2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "clang": {
+      "original": "clang.wav",
+      "source_sha256": "af3bf6ef4607a263000bc7cbe160959277ddb19903b31765d43c0ff22e91eee1",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/clang.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "clang3": {
+      "original": "clang3.wav",
+      "source_sha256": "4f9825a75df2ddecf067317703e7dc4533bf28a3afe572e463bc3f6083c2de73",
+      "role": "weapon or explosion",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/clang3.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "clank"
+      ]
+    },
+    "clock": {
+      "original": "clock.wav",
+      "source_sha256": "82e8881585dfc0cc5fefc9ed763852c41caf17041d7d96453d152c5893d3db71",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/clock.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "clunk7": {
+      "original": "clunk7.wav",
+      "source_sha256": "5d1e576093dca09d128d9c3f886b6554c8e7d9f522949bdabefc1df4f6d3815a",
+      "role": "contact or impact",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/clunk7.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "surface"
+      ]
+    },
+    "collide": {
+      "original": "collide.wav",
+      "source_sha256": "bb1afcb2fcee711d8ba44f290c44dcd24ac4cf614f33396ef57f43924103c962",
+      "role": "contact or impact",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/collide.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "collide",
+        "hard_collide"
+      ]
+    },
+    "cow1": {
+      "original": "cow1.wav",
+      "source_sha256": "fa7e10d9446945f92f4b06dbe6251d11d46ae2de0c9dd438e24590009f143d90",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/cow1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "crash4": {
+      "original": "crash4.wav",
+      "source_sha256": "063368c70e06cf9cc2431178202173205dbd403f17b9b2483ccc1329f52ee7b4",
+      "role": "contact or impact",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/crash4.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "hard_crash"
+      ]
+    },
+    "crash9": {
+      "original": "crash9.wav",
+      "source_sha256": "7531fc71216a61717f31a89e5865c72161b68853fad4eee63b54f6f0def003d7",
+      "role": "contact or impact",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/crash9.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "crash",
+        "hard_crash"
+      ]
+    },
+    "crowd2": {
+      "original": "crowd2.wav",
+      "source_sha256": "34c8bde4a2f1072472966661ed75ae3bd7965fde1e84ce540658dfee16931837",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/crowd2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "crowd3": {
+      "original": "crowd3.wav",
+      "source_sha256": "468b31000b880f3c25eb4390ab49d0a1e40bd05ee4277183cbc76f2fbd84328f",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/crowd3.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "crush": {
+      "original": "crush.wav",
+      "source_sha256": "2d65fbf15709807dbf36069605481182d9ed682a5a820a9a75fa90e17f299196",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/crush.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "duck": {
+      "original": "duck.wav",
+      "source_sha256": "97677b3d24b50b4e65d8e6f089d8f8a0c082e74b501b98f71b71354161c3359c",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/duck.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "eagle": {
+      "original": "eagle.wav",
+      "source_sha256": "ab782dca2581af4b40c5e453819f22a3dc95b57feb68cb1d8b09ca74fb36654b",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/eagle.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "engine1": {
+      "original": "engine1.wav",
+      "source_sha256": "64726aae31d6b88bb2a02b3d93d2d85c8c0e3cb3daedd537b0aa69213306b138",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/engine1.wav",
+      "loop_outputs": [
+        "loops/engine1.wav"
+      ],
+      "selected_bank_outputs": []
+    },
+    "enloopb2": {
+      "original": "enloopb2.wav",
+      "source_sha256": "161cdde4f39231bf48f063dbf2a64c4bb169ae29da77cad494bf28f247972f5e",
+      "role": "vehicle engine",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/enloopb2.wav",
+      "loop_outputs": [
+        "loops/enloopb2-idle.wav",
+        "loops/enloopb2-cruise.wav",
+        "loops/enloopb2-rev.wav"
+      ],
+      "selected_bank_outputs": [
+        "engine_00",
+        "engine_01",
+        "engine_02",
+        "engine_03",
+        "engine_04",
+        "engine_05",
+        "engine_06",
+        "engine_07",
+        "engine_08",
+        "engine_09",
+        "engine_10",
+        "engine_11",
+        "engine_12",
+        "engine_13",
+        "engine_14",
+        "engine_15"
+      ]
+    },
+    "enloopg3": {
+      "original": "enloopg3.wav",
+      "source_sha256": "19447cf9daa5df2fc334f9ff9020e73a3135b07575f698c91743e6b2d6633278",
+      "role": "vehicle engine",
+      "priority": 2,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/enloopg3.wav",
+      "loop_outputs": [
+        "loops/enloopg3-idle.wav",
+        "loops/enloopg3-cruise.wav",
+        "loops/enloopg3-rev.wav"
+      ],
+      "selected_bank_outputs": []
+    },
+    "enloops2": {
+      "original": "enloops2.wav",
+      "source_sha256": "f768e0c4a21e95719d256c2901ae5f0acad0ddd6fa463d47c5b67a95a24227c6",
+      "role": "vehicle engine",
+      "priority": 2,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/enloops2.wav",
+      "loop_outputs": [
+        "loops/enloops2-idle.wav",
+        "loops/enloops2-cruise.wav",
+        "loops/enloops2-rev.wav"
+      ],
+      "selected_bank_outputs": []
+    },
+    "expldshl": {
+      "original": "expldshl.wav",
+      "source_sha256": "c55aa83b41c6e7387fad0ecf786c742d50c2137cde18c94e2e427f986cd54c63",
+      "role": "weapon or explosion",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/expldshl.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "blast"
+      ]
+    },
+    "fire1": {
+      "original": "fire1.wav",
+      "source_sha256": "e6a24e3c99ed2c4884b13f2e05438298cb0298f31b2df96868c8103ac777f5eb",
+      "role": "weapon or explosion",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/fire1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "cannon"
+      ]
+    },
+    "flap": {
+      "original": "flap.wav",
+      "source_sha256": "a8a42fed699412745497beeab25087e5226e3aa60d8ef8f07c86538fe3b3dcc8",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/flap.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "foghorn": {
+      "original": "foghorn.wav",
+      "source_sha256": "8c21e4786ea891bb5d9eeda9f2110d68d532c8cad9d3ada0619b56bd39591b8e",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/foghorn.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "frog": {
+      "original": "frog.wav",
+      "source_sha256": "a35bed79d57cb26974654b73c2d57b8a531a7e3758bcfd60f4fe9a787a8faa51",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/frog.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "genrator": {
+      "original": "genrator.wav",
+      "source_sha256": "c4188bb0096bc971fbea0983a7e9c48b895551200874f2a22ac858e36f0fcd84",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/genrator.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "ghost": {
+      "original": "ghost.wav",
+      "source_sha256": "a26c06db312d7dfdff8c623dd51b431ef88bd465de092bb01c8c184a157fa8ad",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/ghost.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "gobeep": {
+      "original": "gobeep.wav",
+      "source_sha256": "ec5d31545cd93f7b7d0e6d749961c7289dcff45b10a3da06d75205ba414e295f",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/gobeep.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "go"
+      ]
+    },
+    "gsel15": {
+      "original": "gsel15.wav",
+      "source_sha256": "f4e26e8ca826d61306df696b588c4362f7cc6a60619c483f8c165a4595e5383f",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/gsel15.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "gustwind": {
+      "original": "gustwind.wav",
+      "source_sha256": "c56c446ba5bf947b9c993f43acb10578eaa023619573f6be60695b66330dc308",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/gustwind.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "homing": {
+      "original": "homing.wav",
+      "source_sha256": "5947fcf8063276eb8244770ca47f304aba57328ba769d8dd9b2b0333a59eaafe",
+      "role": "weapon or explosion",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/homing.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "rocket"
+      ]
+    },
+    "horn1": {
+      "original": "horn1.wav",
+      "source_sha256": "f423fac05850c7f303b890558a864b15c330da0971934b6f93762eb39353c8a1",
+      "role": "vehicle horn",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/horn1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "horn"
+      ]
+    },
+    "horn2": {
+      "original": "horn2.wav",
+      "source_sha256": "85aa27d39c469aba64e76e3cfaa2e57ce93faab38bef05150b83334be2d33306",
+      "role": "vehicle horn",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/horn2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "horn3": {
+      "original": "horn3.wav",
+      "source_sha256": "0ca07f30e0bfdd3fb5d0d8c24a0e6d11c3abfc7b48f57a09f9c84b56de6601e6",
+      "role": "vehicle horn",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/horn3.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "horn4": {
+      "original": "horn4.wav",
+      "source_sha256": "10c01603c38e01927772aa73beb9be2c45105946c5b4c1789b9be9a41c7febee",
+      "role": "vehicle horn",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/horn4.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "horn5": {
+      "original": "horn5.wav",
+      "source_sha256": "ada7ddd83cd7bae57e9cfdf5556b47d2d71da0ba5fba0077f11059a619b6c0f3",
+      "role": "vehicle horn",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/horn5.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "jjet3": {
+      "original": "jjet3.wav",
+      "source_sha256": "86e1bb77d1efb246dae88d64908ea4df123a4c2ecf72a9e3aeff5a61cf33d7cb",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/jjet3.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "mining": {
+      "original": "mining.wav",
+      "source_sha256": "2772f8666a31dc0e52f6705d81a16e42fe629dd08067a5959ad3a370273974a1",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/mining.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "motrbike": {
+      "original": "motrbike.wav",
+      "source_sha256": "e22a049c901822e70f619b656bdd6eea385579eba9fc29275b05223520b5d97a",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/motrbike.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "nuskid1": {
+      "original": "nuskid1.wav",
+      "source_sha256": "40570eaba5c8c9cc7dd5adc4c82bedfa10212be4fe558c0ad7abf83d2f887a4d",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/nuskid1.wav",
+      "loop_outputs": [
+        "loops/nuskid1.wav"
+      ],
+      "selected_bank_outputs": [
+        "skid"
+      ]
+    },
+    "nuwater1": {
+      "original": "nuwater1.wav",
+      "source_sha256": "036388bf1088292bb4f5acf38884535f6f4c98945b4f369648bdf08d2c498eae",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/nuwater1.wav",
+      "loop_outputs": [
+        "loops/nuwater1.wav"
+      ],
+      "selected_bank_outputs": [
+        "water"
+      ]
+    },
+    "pickup10": {
+      "original": "pickup10.wav",
+      "source_sha256": "2eadfea81aa3d93ff4a1631e6558ce9deb24091469e759f7700931e500bfe233",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/pickup10.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "pickup"
+      ]
+    },
+    "pit": {
+      "original": "pit.wav",
+      "source_sha256": "7392c9ae885025f5896cf832d60e3c83766bbeaf937c5a9a2dfdbfe7cc9c059b",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/pit.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "plastic": {
+      "original": "plastic.wav",
+      "source_sha256": "32eb6998e75e21625417629e6580a24f47aa38282ccacac074571d655d590802",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/plastic.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "prop2": {
+      "original": "prop2.wav",
+      "source_sha256": "0df890e77c1f1a0eb965c344f425fed7ae420906ddcb418cb97281c6e7104320",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/prop2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "quiksand": {
+      "original": "quiksand.wav",
+      "source_sha256": "c3cd226eeb4dd33ac890fcdb8eed41df93b4a3f2f16d99c43bd45dd7032872b0",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/quiksand.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "revback": {
+      "original": "revback.wav",
+      "source_sha256": "ea472bc967f887095b9a891bb60ca8ff30df09452cdf37ffc8297437eed3cbf8",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/revback.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "reverse"
+      ]
+    },
+    "robcrash": {
+      "original": "robcrash.wav",
+      "source_sha256": "f50428c8dcc30923cbc72cdc29138069137b4e541bafd8663ce16d0d9239788e",
+      "role": "contact or impact",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/robcrash.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "hard_collide"
+      ]
+    },
+    "rock": {
+      "original": "rock.wav",
+      "source_sha256": "91501fa809b508089b15dd4867c01cc6997fbc80198de994fa347fd6d8ae350e",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/rock.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "rockfall": {
+      "original": "rockfall.wav",
+      "source_sha256": "33dd4a600a32d3156ab30f56e45a8b9376bb3a90c859b5cd00c431bc8555fac0",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/rockfall.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "sea": {
+      "original": "sea.wav",
+      "source_sha256": "8302f905c7c7c39b3f97da552b6fa0b492ec3a63bcb20515d95e35e352ad823d",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/sea.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "seagull": {
+      "original": "seagull.wav",
+      "source_sha256": "3e21a7a2e1a2356bebf8275d612a5251b20dd48a1fd7182c55f089026eb513af",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/seagull.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select1": {
+      "original": "select1.wav",
+      "source_sha256": "8b9b8fc3f79850117deb1ef25e8bea049668de326f7e73c2f73e6a186e3eab3a",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select12": {
+      "original": "select12.wav",
+      "source_sha256": "301302667256212e324ec406ad405162e8965ea0fcdf748f891564f2724b4d61",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select12.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select13": {
+      "original": "select13.wav",
+      "source_sha256": "f1aa46194d792993ce2be7dc58eb19467dae5b3f0687fe547b1a42fcec6c987c",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select13.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select14": {
+      "original": "select14.wav",
+      "source_sha256": "cf5fbfe6338597ca05f3c1d9f188c3c0d63a9df14808581526db4a94f6602fb9",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select14.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select15": {
+      "original": "select15.wav",
+      "source_sha256": "f4e26e8ca826d61306df696b588c4362f7cc6a60619c483f8c165a4595e5383f",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select15.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select7": {
+      "original": "select7.wav",
+      "source_sha256": "04dcf23dd3082da160e2aaacda91fc28f6b96b671e4c42d936335e0d19cac513",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select7.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select8": {
+      "original": "select8.wav",
+      "source_sha256": "9c22edff422203bf0c5fde43d6a17cab6456cb3737d0b96ec37b3285205685b9",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select8.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "select9": {
+      "original": "select9.wav",
+      "source_sha256": "3cffb2d8716cc3285ddadabe72cbe0219406b0966a7b6f1f38e648899e3c37ea",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/select9.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "selfx2": {
+      "original": "selfx2.wav",
+      "source_sha256": "f06671e810f50400b61838f77c03331635273c2c023d90193d5ec52438c54e55",
+      "role": "weapon or explosion",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/selfx2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "boost"
+      ]
+    },
+    "sheep": {
+      "original": "sheep.wav",
+      "source_sha256": "6de82fbc8217b66f17735f00021272ec8e89b7a461add41534af4c35a411efe0",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/sheep.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "shell4-1": {
+      "original": "shell4-1.wav",
+      "source_sha256": "3e66506c7de43792499d0a433595b4faf0e031b03bb74228d6435ad350b2a566",
+      "role": "weapon or explosion",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/shell4-1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "concussion"
+      ]
+    },
+    "shield1": {
+      "original": "shield1.wav",
+      "source_sha256": "e642ab13f4c16ebc73fc3fb20dda6b0182f0c0df616cbd839f1a1918c2e13e8c",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/shield1.wav",
+      "loop_outputs": [
+        "loops/shield1.wav"
+      ],
+      "selected_bank_outputs": [
+        "shield_low",
+        "shield",
+        "shield_high"
+      ]
+    },
+    "shpcreak": {
+      "original": "shpcreak.wav",
+      "source_sha256": "a480f56f25ad6db1e7f637748b58b625537de78a9a83cf829b3858206ec2ac8e",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/shpcreak.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "slider": {
+      "original": "slider.wav",
+      "source_sha256": "64e131973cba9369868f8bd80ebe5d601f307093596afd87807ad094bb89be41",
+      "role": "menu interface",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/slider.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "space": {
+      "original": "space.wav",
+      "source_sha256": "953c8f683a2e10bdebd03052898f1f5f571e03baedc456a19bc917a2bf86a73b",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/space.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "splash1": {
+      "original": "splash1.wav",
+      "source_sha256": "384e63f3c7f22fdd8ba91319c79838d0457f368c208505cf4a2332ac3a83351a",
+      "role": "vehicle or race feedback",
+      "priority": 2,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/splash1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "stream1": {
+      "original": "stream1.wav",
+      "source_sha256": "34248ee99a51ffc7ac93377a6f7913dec1aa75442d58906f5c5ced753f039365",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/stream1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "strtbeep": {
+      "original": "strtbeep.wav",
+      "source_sha256": "dd806144a67908c8e49fa2536b9b48b5cd568a692024739ddc0750caf26bf8dc",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/strtbeep.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "count"
+      ]
+    },
+    "tankgrnd": {
+      "original": "tankgrnd.wav",
+      "source_sha256": "524f6f5748c03eb32db2d56b4691b01cd50596d4ee3ea9203ccec50291ddacfe",
+      "role": "contact or impact",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/tankgrnd.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": [
+        "land"
+      ]
+    },
+    "thunder": {
+      "original": "thunder.wav",
+      "source_sha256": "55a8efd6f3a5ad6da150f07e2760a870594eab31cdcd2abe41798d83e5f9a4d9",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/thunder.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "toot": {
+      "original": "toot.wav",
+      "source_sha256": "825148cf810c3cbeb9aaffeba7fcf57e757e630abf592ab4ad6517b724ed2ffb",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/toot.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "traffic": {
+      "original": "traffic.wav",
+      "source_sha256": "955d381fab251009c725968b72df767e358f1d3acef9351414eeff6b78261b6c",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/traffic.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "turrloop": {
+      "original": "turrloop.wav",
+      "source_sha256": "2af7f8e86ae454438298778f41738e14d5e3d685591273db635b3634dd028bfd",
+      "role": "vehicle or race feedback",
+      "priority": 0,
+      "scopes": [
+        "default",
+        "expanded"
+      ],
+      "full_output": "pcm/turrloop.wav",
+      "loop_outputs": [
+        "loops/turrloop.wav"
+      ],
+      "selected_bank_outputs": [
+        "turret"
+      ]
+    },
+    "tv": {
+      "original": "tv.wav",
+      "source_sha256": "8885996fb3998ee551e71af2a4227460a7a8627d6c05741bff800c38daac7944",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/tv.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "ufo": {
+      "original": "ufo.wav",
+      "source_sha256": "05447cd6a5ec784d69dbd39477f4473af5291a69c08b529f3b83c00a0252b983",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/ufo.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "wood": {
+      "original": "wood.wav",
+      "source_sha256": "ff4b8e7deac52cab17b8ccd381d35b9cf862a8c1ca14f36f0e8d215ce464f875",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/wood.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "wood2": {
+      "original": "wood2.wav",
+      "source_sha256": "348c0234fa90645da2b4596e0bf2a06772d5a5b67c3f8b07b03ba707330ae598",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/wood2.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    },
+    "yacht1": {
+      "original": "yacht1.wav",
+      "source_sha256": "9bd550c73b0ac674573230b1ced155f8a699fa59453c428701201e5d0617bf1a",
+      "role": "map or object audio; select with its actual scene",
+      "priority": 3,
+      "scopes": [
+        "expanded"
+      ],
+      "full_output": "pcm/yacht1.wav",
+      "loop_outputs": [],
+      "selected_bank_outputs": []
+    }
+  },
+  "outputs": {
+    "pcm/alarm_lp.wav": {
+      "file": "pcm/alarm_lp.wav",
+      "source": "alarm_lp",
+      "frames": 47239,
+      "playback_pages": 12,
+      "sha256": "d2b3b044539262a18800aca6c97488e8977ca2eb9917edc22d952aefc4ea33d2",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5581.045691190416,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/bats.wav": {
+      "file": "pcm/bats.wav",
+      "source": "bats",
+      "frames": 93523,
+      "playback_pages": 23,
+      "sha256": "30ecc05952fa431a68303ee0cdce2edd9962d152423744974993931344d3ea5a",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4166.590553182393,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/beeps2.wav": {
+      "file": "pcm/beeps2.wav",
+      "source": "beeps2",
+      "frames": 23040,
+      "playback_pages": 6,
+      "sha256": "3f1699ee97f9314f4dc8df7009f63533d93e61cdaa751356bd5d4de69f246c87",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5241.321362351054,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/big_w.wav": {
+      "file": "pcm/big_w.wav",
+      "source": "big_w",
+      "frames": 69384,
+      "playback_pages": 17,
+      "sha256": "16ecd76aa467ad8beb3c70469a35367cb90b562fbc0f025420d2dcb29817d47b",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.058929245692,
+      "peak": 25510,
+      "seam_step": 0
+    },
+    "pcm/break8.wav": {
+      "file": "pcm/break8.wav",
+      "source": "break8",
+      "frames": 17794,
+      "playback_pages": 5,
+      "sha256": "387f6ba5c1f9c9a8b237aec39dc0f21092c71e45cc76b8fa53278bedf25a9e71",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5281.827956763957,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/chick.wav": {
+      "file": "pcm/chick.wav",
+      "source": "chick",
+      "frames": 121951,
+      "playback_pages": 30,
+      "sha256": "fb1884d9d44bcc7739cc1cb11f3bd0ebef4a40249d77d2f9418ec42e568a890e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 3318.558048653593,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/chrcbell.wav": {
+      "file": "pcm/chrcbell.wav",
+      "source": "chrcbell",
+      "frames": 103202,
+      "playback_pages": 26,
+      "sha256": "c2b127ea3953a4bc3b0f7a8fab589067d9e4e01d65f740a6db8e505021d82736",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4619.619852808823,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/churbel2.wav": {
+      "file": "pcm/churbel2.wav",
+      "source": "churbel2",
+      "frames": 107897,
+      "playback_pages": 27,
+      "sha256": "787944392357fa5316e253d3c9e1e4dcaec8d5acf73f7506e66fb28c427c283c",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4887.554023627153,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/clang.wav": {
+      "file": "pcm/clang.wav",
+      "source": "clang",
+      "frames": 26750,
+      "playback_pages": 7,
+      "sha256": "46556cdc32230d9cd0f5a1f53cebfcab8af7f23227d78bf5b868fa34e92aad6e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5323.282884050609,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/clang3.wav": {
+      "file": "pcm/clang3.wav",
+      "source": "clang3",
+      "frames": 24913,
+      "playback_pages": 7,
+      "sha256": "0f6eb1a6df74a5835e5eb9faabd1edd98d8cfb6119abf5789859487e02f1b857",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4968.537078262502,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/clock.wav": {
+      "file": "pcm/clock.wav",
+      "source": "clock",
+      "frames": 12002,
+      "playback_pages": 3,
+      "sha256": "bc6fffd48756e0bac1aa29d0821225f0d0906986952f1505926a6726123008a6",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 2215.5548450568217,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/clunk7.wav": {
+      "file": "pcm/clunk7.wav",
+      "source": "clunk7",
+      "frames": 30451,
+      "playback_pages": 8,
+      "sha256": "21371da8f1352b081ce249cd216c3a965d24b692d6a4b0ba804a006226afd9cd",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060139365554,
+      "peak": 21565,
+      "seam_step": 0
+    },
+    "pcm/collide.wav": {
+      "file": "pcm/collide.wav",
+      "source": "collide",
+      "frames": 18537,
+      "playback_pages": 5,
+      "sha256": "40d29b1048ed93c56a478b9874d41ca5304de6a1f4c0ddaaa564484dbabc25de",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.0618358799,
+      "peak": 20958,
+      "seam_step": 0
+    },
+    "pcm/cow1.wav": {
+      "file": "pcm/cow1.wav",
+      "source": "cow1",
+      "frames": 56055,
+      "playback_pages": 14,
+      "sha256": "9521feba75d3c769b1e7a6328087beea618b491f2099a3bcf2a968f773610770",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.062408634587,
+      "peak": 26406,
+      "seam_step": 0
+    },
+    "pcm/crash4.wav": {
+      "file": "pcm/crash4.wav",
+      "source": "crash4",
+      "frames": 38113,
+      "playback_pages": 10,
+      "sha256": "9ddb5a92edaebbcca64019c8d24c76cf4746846d3dc980f01716555e764c5d40",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060712462654,
+      "peak": 19153,
+      "seam_step": 0
+    },
+    "pcm/crash9.wav": {
+      "file": "pcm/crash9.wav",
+      "source": "crash9",
+      "frames": 31437,
+      "playback_pages": 8,
+      "sha256": "edefbbfa6a53c5110eab0bdde56b1abd090762821d703f797ad324ff951a661d",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5503.602957750216,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/crowd2.wav": {
+      "file": "pcm/crowd2.wav",
+      "source": "crowd2",
+      "frames": 96000,
+      "playback_pages": 24,
+      "sha256": "c63fa776a7a0fe4068845f1823963d9ae7b779f45d738a8a1df1cd03b80aecf7",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.056438747958,
+      "peak": 10568,
+      "seam_step": 0
+    },
+    "pcm/crowd3.wav": {
+      "file": "pcm/crowd3.wav",
+      "source": "crowd3",
+      "frames": 49128,
+      "playback_pages": 12,
+      "sha256": "c4ba6e199664b1b10de3d42dbb671682bf3268aedd8ca978ede8766bcf897169",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5866.838452007944,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/crush.wav": {
+      "file": "pcm/crush.wav",
+      "source": "crush",
+      "frames": 74315,
+      "playback_pages": 19,
+      "sha256": "f9354be4e6c62c832dab25ad6358dccabbe0c5fef6042051532dd53e72f06be4",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.058372242205,
+      "peak": 16953,
+      "seam_step": 0
+    },
+    "pcm/duck.wav": {
+      "file": "pcm/duck.wav",
+      "source": "duck",
+      "frames": 9474,
+      "playback_pages": 3,
+      "sha256": "fbeff6ef24065044d61e6a22b62ae6c6ce4f7701c14da39cb39998a1ead6db22",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.055745081767,
+      "peak": 14504,
+      "seam_step": 0
+    },
+    "pcm/eagle.wav": {
+      "file": "pcm/eagle.wav",
+      "source": "eagle",
+      "frames": 94605,
+      "playback_pages": 24,
+      "sha256": "0a794de1d8f398b9c4d63075e51fa70df48ef8009ce2050a9c7104eb659eede3",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059653806356,
+      "peak": 24108,
+      "seam_step": 0
+    },
+    "pcm/engine1.wav": {
+      "file": "pcm/engine1.wav",
+      "source": "engine1",
+      "frames": 69983,
+      "playback_pages": 18,
+      "sha256": "f782676a26c4cef59394f1e313d9824bce731d3b1f674c8efa56015d2dd6856f",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5320.074217224666,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "loops/engine1.wav": {
+      "file": "loops/engine1.wav",
+      "source": "engine1",
+      "frames": 16384,
+      "playback_pages": 4,
+      "sha256": "83132d9e21da855737f2cf9ab169e39058fb6e752e540bffb0ca56de87edc9e0",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 3932.0365931611695,
+      "peak": 22536,
+      "seam_step": 32
+    },
+    "pcm/enloopb2.wav": {
+      "file": "pcm/enloopb2.wav",
+      "source": "enloopb2",
+      "frames": 61565,
+      "playback_pages": 16,
+      "sha256": "dfc8c1a7a0abfce06d5376750492d9f45eea775487e7c8c8a2480065054e5d8f",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.056778812906,
+      "peak": 19048,
+      "seam_step": 0
+    },
+    "loops/enloopb2-idle.wav": {
+      "file": "loops/enloopb2-idle.wav",
+      "source": "enloopb2",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "68ed0fd2b659b4b879682090a5b17405961469548b705e024939d295907346f0",
+      "loop": true,
+      "pitch": 0.7,
+      "rms": 5898.063747906192,
+      "peak": 20190,
+      "seam_step": 32
+    },
+    "loops/enloopb2-cruise.wav": {
+      "file": "loops/enloopb2-cruise.wav",
+      "source": "enloopb2",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "7a541cda8fd18df47d94d2f06f3f8fc6364e9b19875c07f44a47771b64c6dfb9",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 5898.059416504316,
+      "peak": 20748,
+      "seam_step": 97
+    },
+    "loops/enloopb2-rev.wav": {
+      "file": "loops/enloopb2-rev.wav",
+      "source": "enloopb2",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "35211377d2d8d09ef2f15ba48991c5b226a87165691573b3aa4a094310963c16",
+      "loop": true,
+      "pitch": 1.35,
+      "rms": 5898.060864196272,
+      "peak": 19429,
+      "seam_step": 111
+    },
+    "pcm/enloopg3.wav": {
+      "file": "pcm/enloopg3.wav",
+      "source": "enloopg3",
+      "frames": 61440,
+      "playback_pages": 15,
+      "sha256": "253d6915e060400dd90394869087204b7c0c0f07c627135cf82abb9c9a37d712",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060185815443,
+      "peak": 14780,
+      "seam_step": 0
+    },
+    "loops/enloopg3-idle.wav": {
+      "file": "loops/enloopg3-idle.wav",
+      "source": "enloopg3",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "836a1d88368f8a82d112883b49ec39eb34a67f823f4cf4bba1a54e52e269dd14",
+      "loop": true,
+      "pitch": 0.7,
+      "rms": 5898.060311884489,
+      "peak": 13927,
+      "seam_step": 29
+    },
+    "loops/enloopg3-cruise.wav": {
+      "file": "loops/enloopg3-cruise.wav",
+      "source": "enloopg3",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "3b3e8dc8c96a9d6a0b0c440a9fa436b421e959e02d97087cc109e5d76fdf1ad4",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 5898.062589947771,
+      "peak": 14177,
+      "seam_step": 124
+    },
+    "loops/enloopg3-rev.wav": {
+      "file": "loops/enloopg3-rev.wav",
+      "source": "enloopg3",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "c705c146d2564254d02bec1904bbce35fe209df1bba7dadbdcc847cfdf975d08",
+      "loop": true,
+      "pitch": 1.35,
+      "rms": 5898.063943593257,
+      "peak": 14460,
+      "seam_step": 33
+    },
+    "pcm/enloops2.wav": {
+      "file": "pcm/enloops2.wav",
+      "source": "enloops2",
+      "frames": 61565,
+      "playback_pages": 16,
+      "sha256": "cedae351f33084c8ae069652a4d647bc16c91a62fec6bd18b6ac0c476d1bbf1e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061904757871,
+      "peak": 24794,
+      "seam_step": 0
+    },
+    "loops/enloops2-idle.wav": {
+      "file": "loops/enloops2-idle.wav",
+      "source": "enloops2",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "7aaa6075a6a5b3114bb05d6e16fe6d973b3b875b959cdf2aaa4f23a09b191507",
+      "loop": true,
+      "pitch": 0.7,
+      "rms": 5898.06068427998,
+      "peak": 18296,
+      "seam_step": 69
+    },
+    "loops/enloops2-cruise.wav": {
+      "file": "loops/enloops2-cruise.wav",
+      "source": "enloops2",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "0cb0bf442302cc3e2ba1215679f5827981321ed7285befa76885419a2b3ac2a6",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 5898.0604994585665,
+      "peak": 19761,
+      "seam_step": 151
+    },
+    "loops/enloops2-rev.wav": {
+      "file": "loops/enloops2-rev.wav",
+      "source": "enloops2",
+      "frames": 4096,
+      "playback_pages": 1,
+      "sha256": "8f6ffb7d595cb9799d8463683ba710ae361d4cbe2345ad003ac7dec007d96334",
+      "loop": true,
+      "pitch": 1.35,
+      "rms": 5898.063074394933,
+      "peak": 20247,
+      "seam_step": 108
+    },
+    "pcm/expldshl.wav": {
+      "file": "pcm/expldshl.wav",
+      "source": "expldshl",
+      "frames": 48971,
+      "playback_pages": 12,
+      "sha256": "cf1e2117862e9d00d1912d7a6b3fbf51858ddb1372bc2d7c5d77e129e06f110c",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.06045968243,
+      "peak": 20383,
+      "seam_step": 0
+    },
+    "pcm/fire1.wav": {
+      "file": "pcm/fire1.wav",
+      "source": "fire1",
+      "frames": 54427,
+      "playback_pages": 14,
+      "sha256": "3dddc4457395b8287d3d73b092ea66ccf1bd57b54d6221bfbd6da79f495adabb",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.05866701402,
+      "peak": 27931,
+      "seam_step": 0
+    },
+    "pcm/flap.wav": {
+      "file": "pcm/flap.wav",
+      "source": "flap",
+      "frames": 67501,
+      "playback_pages": 17,
+      "sha256": "5ff4333ca93e7d50afb2bb72e40ac227224a85967bfa8b468e58ae9bddd851c8",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4674.635508064483,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/foghorn.wav": {
+      "file": "pcm/foghorn.wav",
+      "source": "foghorn",
+      "frames": 69602,
+      "playback_pages": 17,
+      "sha256": "3a18810c5ad6955fa9f61d653495d481bb37dccc0a4b3fd14af530c757245e99",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.0595529816,
+      "peak": 18615,
+      "seam_step": 0
+    },
+    "pcm/frog.wav": {
+      "file": "pcm/frog.wav",
+      "source": "frog",
+      "frames": 47439,
+      "playback_pages": 12,
+      "sha256": "03800af7db206858482d672c4f8851b8f8e04a3a4b8b910bdd7c41b06b6d9e82",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060043085679,
+      "peak": 23948,
+      "seam_step": 0
+    },
+    "pcm/genrator.wav": {
+      "file": "pcm/genrator.wav",
+      "source": "genrator",
+      "frames": 75460,
+      "playback_pages": 19,
+      "sha256": "b5c676382f876959b8d2229070201addfbac7cb7c9a2fc106cf61a7d83dde642",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060216960004,
+      "peak": 12770,
+      "seam_step": 0
+    },
+    "pcm/ghost.wav": {
+      "file": "pcm/ghost.wav",
+      "source": "ghost",
+      "frames": 8869,
+      "playback_pages": 3,
+      "sha256": "bc6b50d23c0da18ac3ec34b5599704ee459417f070a65954290eb6ab6a8c43ea",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.063205393033,
+      "peak": 24080,
+      "seam_step": 0
+    },
+    "pcm/gobeep.wav": {
+      "file": "pcm/gobeep.wav",
+      "source": "gobeep",
+      "frames": 48000,
+      "playback_pages": 12,
+      "sha256": "de14112c5927a4207677ab78507b144a80815d4d5d2706a778a572e1f8639547",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.057389312603,
+      "peak": 18220,
+      "seam_step": 0
+    },
+    "pcm/gsel15.wav": {
+      "file": "pcm/gsel15.wav",
+      "source": "gsel15",
+      "frames": 18358,
+      "playback_pages": 5,
+      "sha256": "87e91384333d7237140e32dab863d47ccb705826a1bc3ff2b69d45c5e852b680",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4600.9420174664265,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/gustwind.wav": {
+      "file": "pcm/gustwind.wav",
+      "source": "gustwind",
+      "frames": 93852,
+      "playback_pages": 23,
+      "sha256": "53e0adb1a142c0f9abe170a51551611394566e7de7cb51c853c77f7866f961d4",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059606133543,
+      "peak": 29444,
+      "seam_step": 0
+    },
+    "pcm/homing.wav": {
+      "file": "pcm/homing.wav",
+      "source": "homing",
+      "frames": 92535,
+      "playback_pages": 23,
+      "sha256": "d610b85645ebc43c650f3da5acc6264f144aef3646a9e1cdd35e35abb61a9c69",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061509236481,
+      "peak": 28534,
+      "seam_step": 0
+    },
+    "pcm/horn1.wav": {
+      "file": "pcm/horn1.wav",
+      "source": "horn1",
+      "frames": 46864,
+      "playback_pages": 12,
+      "sha256": "32f87ff06cfda353c6e42c1d73acff1fff33f271f4172c4163eb7611f5f7312c",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.05956716973,
+      "peak": 18422,
+      "seam_step": 0
+    },
+    "pcm/horn2.wav": {
+      "file": "pcm/horn2.wav",
+      "source": "horn2",
+      "frames": 65278,
+      "playback_pages": 16,
+      "sha256": "462dcf8b56c8001036771efe69c6eaf05944d4454ccf75b8c26dfb7827316bda",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059148621769,
+      "peak": 23971,
+      "seam_step": 0
+    },
+    "pcm/horn3.wav": {
+      "file": "pcm/horn3.wav",
+      "source": "horn3",
+      "frames": 14594,
+      "playback_pages": 4,
+      "sha256": "5fa42080429929700cf2b6b64454f7c59a9c336e3d861d3ab69c1edb57f99352",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.054596018078,
+      "peak": 21642,
+      "seam_step": 0
+    },
+    "pcm/horn4.wav": {
+      "file": "pcm/horn4.wav",
+      "source": "horn4",
+      "frames": 32307,
+      "playback_pages": 8,
+      "sha256": "257ec2b7fb34a6957b50aff9e7675f321af070a1409e9cf509695db5e0fe05ba",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.0621842960645,
+      "peak": 19445,
+      "seam_step": 0
+    },
+    "pcm/horn5.wav": {
+      "file": "pcm/horn5.wav",
+      "source": "horn5",
+      "frames": 29972,
+      "playback_pages": 8,
+      "sha256": "4c3c6ef474e8eb4704d61a517a433f55ffd9db48b0ada499de9cf1b96cfc3116",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5794.863767272057,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/jjet3.wav": {
+      "file": "pcm/jjet3.wav",
+      "source": "jjet3",
+      "frames": 24000,
+      "playback_pages": 6,
+      "sha256": "172cb9cfeb3a75ddb3ba8ea20a9bc2cf72467342c2e8947ead4c85056abf3d2c",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059727998832,
+      "peak": 14078,
+      "seam_step": 0
+    },
+    "pcm/mining.wav": {
+      "file": "pcm/mining.wav",
+      "source": "mining",
+      "frames": 105594,
+      "playback_pages": 26,
+      "sha256": "1ddf1e280fe4de3af2dd0870573c0abbbb552577d93339298824d751a2903325",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4867.214809099404,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/motrbike.wav": {
+      "file": "pcm/motrbike.wav",
+      "source": "motrbike",
+      "frames": 49677,
+      "playback_pages": 13,
+      "sha256": "6b6af455345bae7d28fd53adeef902acbf8ea36e9ac0829f764d08862da2baae",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.05871767789,
+      "peak": 22002,
+      "seam_step": 0
+    },
+    "pcm/nuskid1.wav": {
+      "file": "pcm/nuskid1.wav",
+      "source": "nuskid1",
+      "frames": 24381,
+      "playback_pages": 6,
+      "sha256": "70296d97dc9dc449136eb3e41a6ec051891b3a368acd03fb2e073df34ce51658",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059567615381,
+      "peak": 12463,
+      "seam_step": 0
+    },
+    "loops/nuskid1.wav": {
+      "file": "loops/nuskid1.wav",
+      "source": "nuskid1",
+      "frames": 24576,
+      "playback_pages": 6,
+      "sha256": "e008934a62676ab86f65f3a71003bc12f4fd70ef48dae84cff21ffd449022031",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 3932.040459477426,
+      "peak": 8343,
+      "seam_step": 30
+    },
+    "pcm/nuwater1.wav": {
+      "file": "pcm/nuwater1.wav",
+      "source": "nuwater1",
+      "frames": 42082,
+      "playback_pages": 11,
+      "sha256": "550e3b1916153eb45e7423a0b0a809c375ad196d12270e9f98520eb268a09745",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4939.704265184752,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "loops/nuwater1.wav": {
+      "file": "loops/nuwater1.wav",
+      "source": "nuwater1",
+      "frames": 16384,
+      "playback_pages": 4,
+      "sha256": "49974f9207acd78dab43703b77a9c1a6e3acfee3adcedf2d27384e8eec59e607",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 3932.0401089040006,
+      "peak": 16363,
+      "seam_step": 27
+    },
+    "pcm/pickup10.wav": {
+      "file": "pcm/pickup10.wav",
+      "source": "pickup10",
+      "frames": 37530,
+      "playback_pages": 10,
+      "sha256": "fd47436bdd79942b763baaf8209da76e5beab918c14927a42653052f7f9ff3db",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 3357.3243551226324,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/pit.wav": {
+      "file": "pcm/pit.wav",
+      "source": "pit",
+      "frames": 127911,
+      "playback_pages": 32,
+      "sha256": "07c13fd205ba5c7d5d92cdc503874d1fd9ec9070774249a21ad10e511c1aa74e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 3040.4848292983406,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/plastic.wav": {
+      "file": "pcm/plastic.wav",
+      "source": "plastic",
+      "frames": 20581,
+      "playback_pages": 6,
+      "sha256": "7a4f24c0e079790d8e1a96cd92ecd103518dbb4b66d5b5d62b4421782c7ab895",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060118316285,
+      "peak": 24138,
+      "seam_step": 0
+    },
+    "pcm/prop2.wav": {
+      "file": "pcm/prop2.wav",
+      "source": "prop2",
+      "frames": 7983,
+      "playback_pages": 2,
+      "sha256": "1a0c04882a7535e77ab6672ec8090a365dd4ee75ac2899c8be8c945d56528ef2",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061924988655,
+      "peak": 17330,
+      "seam_step": 0
+    },
+    "pcm/quiksand.wav": {
+      "file": "pcm/quiksand.wav",
+      "source": "quiksand",
+      "frames": 112336,
+      "playback_pages": 28,
+      "sha256": "16bb33966621f5d4948f0ceab8c2c067051d74379039eec521f6e336bed662fc",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059221903764,
+      "peak": 25951,
+      "seam_step": 0
+    },
+    "pcm/revback.wav": {
+      "file": "pcm/revback.wav",
+      "source": "revback",
+      "frames": 14394,
+      "playback_pages": 4,
+      "sha256": "446c29be95104242d5717f8a203463c555b250a672bfacef35dc70c0ae5e27c4",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.053455892905,
+      "peak": 10578,
+      "seam_step": 0
+    },
+    "pcm/robcrash.wav": {
+      "file": "pcm/robcrash.wav",
+      "source": "robcrash",
+      "frames": 38113,
+      "playback_pages": 10,
+      "sha256": "a30e25e74404ecbdd9034dd604002365e69f03de8d4601a637e29ecf47b196f2",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.063349079126,
+      "peak": 19191,
+      "seam_step": 0
+    },
+    "pcm/rock.wav": {
+      "file": "pcm/rock.wav",
+      "source": "rock",
+      "frames": 84700,
+      "playback_pages": 21,
+      "sha256": "95730206bd8953a4dd97a0d49f90decadafcdfc1ff88a07d71dd7c5f6bfc08b5",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060946738375,
+      "peak": 26753,
+      "seam_step": 0
+    },
+    "pcm/rockfall.wav": {
+      "file": "pcm/rockfall.wav",
+      "source": "rockfall",
+      "frames": 43340,
+      "playback_pages": 11,
+      "sha256": "1b509eb30a8a8dd7ef7849283bf4bc4f8c24eb26d899fce20ba467e8047d1feb",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 3271.428669703076,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/sea.wav": {
+      "file": "pcm/sea.wav",
+      "source": "sea",
+      "frames": 121886,
+      "playback_pages": 30,
+      "sha256": "4dd3dd4c01030ebaee02942c50fd9b4baa16b9f8f187ad855a2a9e466db038ed",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4269.9994393270945,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/seagull.wav": {
+      "file": "pcm/seagull.wav",
+      "source": "seagull",
+      "frames": 45060,
+      "playback_pages": 12,
+      "sha256": "3a6949e58409986aefff16e7bbe9435fc14784495af145f6fa1daa0d70b318d4",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059265989661,
+      "peak": 28014,
+      "seam_step": 0
+    },
+    "pcm/select1.wav": {
+      "file": "pcm/select1.wav",
+      "source": "select1",
+      "frames": 23691,
+      "playback_pages": 6,
+      "sha256": "cb3b39e4cc17537c901e805a37b6918a5ebf136030a41bcc838904ef230d8ef4",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061003899099,
+      "peak": 20080,
+      "seam_step": 0
+    },
+    "pcm/select12.wav": {
+      "file": "pcm/select12.wav",
+      "source": "select12",
+      "frames": 19642,
+      "playback_pages": 5,
+      "sha256": "9dfaace00bbc138c1103598c91599fced88ac5a7950cd59dcb5f72e45392971e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.057438026218,
+      "peak": 19389,
+      "seam_step": 0
+    },
+    "pcm/select13.wav": {
+      "file": "pcm/select13.wav",
+      "source": "select13",
+      "frames": 19342,
+      "playback_pages": 5,
+      "sha256": "2ccc1dca4a6fea5cdaf2a02042eaa54c47f5398df7572024aebdd5b714d6419e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061920793808,
+      "peak": 22443,
+      "seam_step": 0
+    },
+    "pcm/select14.wav": {
+      "file": "pcm/select14.wav",
+      "source": "select14",
+      "frames": 16203,
+      "playback_pages": 4,
+      "sha256": "f0fbc0ff3b2a738f5560fcf79d5fc4cb2ed740ed86e188332dd9d0f367738f6b",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061099636817,
+      "peak": 20565,
+      "seam_step": 0
+    },
+    "pcm/select15.wav": {
+      "file": "pcm/select15.wav",
+      "source": "select15",
+      "frames": 18358,
+      "playback_pages": 5,
+      "sha256": "87e91384333d7237140e32dab863d47ccb705826a1bc3ff2b69d45c5e852b680",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4600.9420174664265,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/select7.wav": {
+      "file": "pcm/select7.wav",
+      "source": "select7",
+      "frames": 31108,
+      "playback_pages": 8,
+      "sha256": "3a33c560c9990c0f6bc3295396eb401bfc4957693385427b526eeb58b9c61c97",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 3834.37665250763,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/select8.wav": {
+      "file": "pcm/select8.wav",
+      "source": "select8",
+      "frames": 28905,
+      "playback_pages": 8,
+      "sha256": "9ca4c13e2ecf44e216b44cb888096bf971aa421a352873d0926a30566dc805e0",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.06085188376,
+      "peak": 28650,
+      "seam_step": 0
+    },
+    "pcm/select9.wav": {
+      "file": "pcm/select9.wav",
+      "source": "select9",
+      "frames": 19468,
+      "playback_pages": 5,
+      "sha256": "864b946a47c713978d50afd8c3a0318945b80987ac7f6a171932e97a68644cc0",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.057374260253,
+      "peak": 25382,
+      "seam_step": 0
+    },
+    "pcm/selfx2.wav": {
+      "file": "pcm/selfx2.wav",
+      "source": "selfx2",
+      "frames": 57664,
+      "playback_pages": 15,
+      "sha256": "da854b3ee2b2e971cf8b88f42f5f4ee64adb0fbb35fd161bd84688d5884303ab",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5333.832147599245,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/sheep.wav": {
+      "file": "pcm/sheep.wav",
+      "source": "sheep",
+      "frames": 28959,
+      "playback_pages": 8,
+      "sha256": "f70704de7a6e03c16c134af3457db96d75d4c57711f6d0c219784c1ac2b8affe",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061553939906,
+      "peak": 24511,
+      "seam_step": 0
+    },
+    "pcm/shell4-1.wav": {
+      "file": "pcm/shell4-1.wav",
+      "source": "shell4-1",
+      "frames": 74349,
+      "playback_pages": 19,
+      "sha256": "d2a674dc4bf437b834dfe9ca1cd0dc6363a4847e871d5f3b89b8e3ee41070843",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.058054722517,
+      "peak": 24144,
+      "seam_step": 0
+    },
+    "pcm/shield1.wav": {
+      "file": "pcm/shield1.wav",
+      "source": "shield1",
+      "frames": 58615,
+      "playback_pages": 15,
+      "sha256": "3245a28becf62ae46b892bb0eb44e011515f69ee343eaf77ddc014eb115774de",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060618515001,
+      "peak": 22029,
+      "seam_step": 0
+    },
+    "loops/shield1.wav": {
+      "file": "loops/shield1.wav",
+      "source": "shield1",
+      "frames": 16384,
+      "playback_pages": 4,
+      "sha256": "43833e485a6d4c4e1cd3bba4b49e65aa7f9015756da7539c3c19cab68406a1e4",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 3932.0397514514816,
+      "peak": 12993,
+      "seam_step": 27
+    },
+    "pcm/shpcreak.wav": {
+      "file": "pcm/shpcreak.wav",
+      "source": "shpcreak",
+      "frames": 88786,
+      "playback_pages": 22,
+      "sha256": "33a2004d577bded1c3a635779345444be04d91b0f3565b1d148f59eaa23d5269",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5253.090500842111,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/slider.wav": {
+      "file": "pcm/slider.wav",
+      "source": "slider",
+      "frames": 48000,
+      "playback_pages": 12,
+      "sha256": "78e125fb29c873dc7e179250e6909e50bb5406d39d434344693ec82140c709eb",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.06075292443,
+      "peak": 8348,
+      "seam_step": 0
+    },
+    "pcm/space.wav": {
+      "file": "pcm/space.wav",
+      "source": "space",
+      "frames": 47609,
+      "playback_pages": 12,
+      "sha256": "8075aea02fa97d40596159c136ae944643ea7653447142b01363a456506dd82d",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.05883930808,
+      "peak": 20250,
+      "seam_step": 0
+    },
+    "pcm/splash1.wav": {
+      "file": "pcm/splash1.wav",
+      "source": "splash1",
+      "frames": 62065,
+      "playback_pages": 16,
+      "sha256": "ae322fe8b2fc3ebc6b4420c3d0a458bda0da36cea9d51d5bc82d0e4c0ecc8deb",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5894.7253469842,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/stream1.wav": {
+      "file": "pcm/stream1.wav",
+      "source": "stream1",
+      "frames": 47219,
+      "playback_pages": 12,
+      "sha256": "3f1d54230aed71bc3453bd79d4f1939ef111373e5e46f17de7fa9b92e6af0673",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059953238093,
+      "peak": 28235,
+      "seam_step": 0
+    },
+    "pcm/strtbeep.wav": {
+      "file": "pcm/strtbeep.wav",
+      "source": "strtbeep",
+      "frames": 43107,
+      "playback_pages": 11,
+      "sha256": "c5dbd06eabe2688c83ff4d31dd25a90d383bb1a587442ad8605792aed64ae1a5",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060990983414,
+      "peak": 20291,
+      "seam_step": 0
+    },
+    "pcm/tankgrnd.wav": {
+      "file": "pcm/tankgrnd.wav",
+      "source": "tankgrnd",
+      "frames": 42064,
+      "playback_pages": 11,
+      "sha256": "b68d4d859e3040f6b53fefb6ec08c93a032379f5af5c8ccfac59640916f26c52",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.06174226069,
+      "peak": 27328,
+      "seam_step": 0
+    },
+    "pcm/thunder.wav": {
+      "file": "pcm/thunder.wav",
+      "source": "thunder",
+      "frames": 66375,
+      "playback_pages": 17,
+      "sha256": "f95c6fe69e40d3011c5eff9f284ae85af30788776bcae77bbca5d15256996b5e",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060032563359,
+      "peak": 13568,
+      "seam_step": 0
+    },
+    "pcm/toot.wav": {
+      "file": "pcm/toot.wav",
+      "source": "toot",
+      "frames": 70734,
+      "playback_pages": 18,
+      "sha256": "b601dcc5cfce1cb251fc5861f67df0482dfe26b9e8c3b997c32c36f36730f76b",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.061609634058,
+      "peak": 20740,
+      "seam_step": 0
+    },
+    "pcm/traffic.wav": {
+      "file": "pcm/traffic.wav",
+      "source": "traffic",
+      "frames": 162556,
+      "playback_pages": 40,
+      "sha256": "e36eaad6790510c4b162bd6f21498370abf56a064c0f8c83639f361414fc5137",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 4577.399931027557,
+      "peak": 29490,
+      "seam_step": 0
+    },
+    "pcm/turrloop.wav": {
+      "file": "pcm/turrloop.wav",
+      "source": "turrloop",
+      "frames": 16884,
+      "playback_pages": 5,
+      "sha256": "ce3fde964e1438c25a2538d1e11a2b9eae2a56c76bc1c36b25b42384621c1f27",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.057946841681,
+      "peak": 25081,
+      "seam_step": 0
+    },
+    "loops/turrloop.wav": {
+      "file": "loops/turrloop.wav",
+      "source": "turrloop",
+      "frames": 16384,
+      "playback_pages": 4,
+      "sha256": "59c1525fae416ab7b0083fb10f89a65174571e88d806bf16bc61ed7c9859742c",
+      "loop": true,
+      "pitch": 1.0,
+      "rms": 3276.700977725053,
+      "peak": 13897,
+      "seam_step": 29
+    },
+    "pcm/tv.wav": {
+      "file": "pcm/tv.wav",
+      "source": "tv",
+      "frames": 42426,
+      "playback_pages": 11,
+      "sha256": "6c8b7ff57a6a4a7713a565920544734f2086f77487f61e651b645692a5af91a7",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060953815253,
+      "peak": 14463,
+      "seam_step": 0
+    },
+    "pcm/ufo.wav": {
+      "file": "pcm/ufo.wav",
+      "source": "ufo",
+      "frames": 44467,
+      "playback_pages": 11,
+      "sha256": "0aac06bb22eaf5a9bf2654e90bced5539045b1f27bc8768a8822e3f694906dac",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060364642729,
+      "peak": 26438,
+      "seam_step": 0
+    },
+    "pcm/wood.wav": {
+      "file": "pcm/wood.wav",
+      "source": "wood",
+      "frames": 68182,
+      "playback_pages": 17,
+      "sha256": "80de753c056f7116466ff41b5f47fe34c260a75e0a8468dc50bcc840c83a7fbe",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.059683626578,
+      "peak": 28137,
+      "seam_step": 0
+    },
+    "pcm/wood2.wav": {
+      "file": "pcm/wood2.wav",
+      "source": "wood2",
+      "frames": 49550,
+      "playback_pages": 13,
+      "sha256": "58904ea2b09a0fda50c4eff38d97df18d6a34eae18041cfe04f2400837c09745",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 5898.060892799987,
+      "peak": 16797,
+      "seam_step": 0
+    },
+    "pcm/yacht1.wav": {
+      "file": "pcm/yacht1.wav",
+      "source": "yacht1",
+      "frames": 92820,
+      "playback_pages": 23,
+      "sha256": "d622817c649f8bc91fbadcf4d9673eeef7a490a8bd6b83eee6fd9f85ebb37450",
+      "loop": false,
+      "pitch": 1.0,
+      "rms": 3597.1980981399074,
+      "peak": 29490,
+      "seam_step": 0
+    }
+  }
+}

@@ -88,7 +88,8 @@ struct TickBinding {
 }
 
 fn tick_binding(ids: &entities::State, id: fix32) -> TickBinding {
-    if id.hi_bits() != 0 || id.lo_bits() >= ids.header[0u16]
+    if id.hi_bits() != 0
+        || id.lo_bits() >= ids.header[0u16]
         || ids.row_words != entities::PACKED_ROWS
     {
         return TickBinding { kind: 0, index: 0 };
@@ -96,7 +97,10 @@ fn tick_binding(ids: &entities::State, id: fix32) -> TickBinding {
     let word = id.lo_bits() * entities::PACKED_ROWS;
     let flags = ids.rows[word];
     let kind = if flags & 1 != 0 { (flags >> 2) & 7 } else { 0 };
-    TickBinding { kind, index: ids.rows[word + 1] }
+    TickBinding {
+        kind,
+        index: ids.rows[word + 1],
+    }
 }
 
 struct ParentContact {
@@ -123,9 +127,7 @@ fn parent_contact(
     let actor = &mut actors[selected];
     let class = fix32::load_words(actor.properties, 0);
     let mut status = integer::from_i16(-1);
-    if class >= fix32::zero()
-        && class < fix32::from_words(scene.header[4u16], 0)
-    {
+    if class >= fix32::zero() && class < fix32::from_words(scene.header[4u16], 0) {
         let saved = fix32::load_words(state.runtime.slot, 0);
         fix32::store_words(state.runtime.slot, 0, integer::from_i16(24));
         let method = scene.method(class.lo_bits(), 24);
@@ -138,11 +140,7 @@ fn parent_contact(
             let row = at(input.parent_data, (8 + selected * 26) as i16);
             let mut model = scene_meshes::empty_model();
             if row[2u16] != 65535 {
-                model = mesh_catalog::model(
-                    &state.models,
-                    row[2u16],
-                    input.catalog_scratch,
-                );
+                model = mesh_catalog::model(&state.models, row[2u16], input.catalog_scratch);
             }
             let result: Buf<u16, 2> = Buf::new([0; 2]);
             let nested: Buf<u16, 2> = Buf::new([0; 2]);
@@ -174,13 +172,7 @@ fn parent_contact(
                 dt: fix32::load_words(input.frame, 0),
                 sine: input.sine,
             };
-            status = scene_parent::hit(
-                scene,
-                state,
-                &mut scenery.grid,
-                actor,
-                &call,
-            );
+            status = scene_parent::hit(scene, state, &mut scenery.grid, actor, &call);
             if status == fix32::zero() {
                 fix32::store_words(state.runtime.slot, 0, saved);
             }
@@ -216,14 +208,7 @@ fn dispatch_scenery_hit(
     let components = &runtime.components[0u16];
     let selected = driving_parent_index(object);
     if scene_creation::component_kind(&player.weapons, object) == 2 {
-        weapon_mines::contact(
-            scene,
-            state,
-            scenery,
-            player,
-            data,
-            object,
-        )
+        weapon_mines::contact(scene, state, scenery, player, data, object)
     } else if pickup_index(pickups, object) != 65535 {
         let call = PickupContact {
             vehicle: v,
@@ -240,14 +225,7 @@ fn dispatch_scenery_hit(
         };
         pickup_contact(scene, state, scenery, components, pickups, &call)
     } else if selected == 65535 {
-        scenery_contact::method(
-            &v,
-            scene,
-            scenery,
-            components,
-            &mut state.runtime,
-            hit,
-        )
+        scenery_contact::method(&v, scene, scenery, components, &mut state.runtime, hit)
     } else {
         let contact = ParentContact {
             frame: data,
@@ -299,8 +277,7 @@ pub fn tick(
         let mut own = data[55u16];
         let mut far_opponent = false;
         if frame.ordered {
-            let progress =
-                lifecycle::prepare(&mut state.runtime.ticks, &mut pass);
+            let progress = lifecycle::prepare(&mut state.runtime.ticks, &mut pass);
             if progress == 0 {
                 break;
             }
@@ -319,7 +296,11 @@ pub fn tick(
                 }
                 spatial::select(&scenery.grid);
                 let mut status = fix32::zero();
-                let tick = ObjectTick { frame: data, entity, object };
+                let tick = ObjectTick {
+                    frame: data,
+                    entity,
+                    object,
+                };
                 let weapon = scene_creation::component_kind(&player.weapons, object);
                 if weapon != 0 {
                     status = weapon_world::tick(scene, state, scenery, player, &tick, weapon);
@@ -414,7 +395,8 @@ pub fn tick(
                         );
                     }
                     if DRIVING_HOST_REPLAY && decision[1u16] != 0 {
-                        state.map.seed = recorded_race::opponent_random(state.map.seed, decision[1u16]);
+                        state.map.seed =
+                            recorded_race::opponent_random(state.map.seed, decision[1u16]);
                     }
                     recorded_race::next(&actors[own], decision);
                     if fix32::load_words(player.fields, own * 30 + 26) != fix32::zero()
@@ -431,11 +413,12 @@ pub fn tick(
                 let mut driver = finish_driver::opponent(player, state.slots[0u16], own, record);
                 driver.tank_profile = c.spring;
                 driver.rank = finish_driver::update_rank(state, player, own);
-                let status = finish_driver::before_driver(
-                    scene, state, scenery, player, complete, &driver,
-                );
+                let status =
+                    finish_driver::before_driver(scene, state, scenery, player, complete, &driver);
                 if status < fix32::zero() {
-                    unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                    unsafe {
+                        addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
+                    }
                     halt(0x7fb1);
                 }
                 far_opponent = status != fix32::zero();
@@ -452,7 +435,9 @@ pub fn tick(
                     let status =
                         finish_driver::after_rail_driver(state, scenery, player, &driver, active);
                     if status != fix32::zero() {
-                        unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                        unsafe {
+                            addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
+                        }
                         halt(0x7fb2);
                     }
                     fix32::store_words(state.runtime.slot, 0, saved_slot);
@@ -504,7 +489,8 @@ pub fn tick(
             let mut status = fix32::zero();
             if DRIVING_LIVE_INPUT && DRIVING_LIVE_OPPONENTS {
                 let driver = finish_driver::Driver::finish(own, data);
-                status = finish_driver::before_driver(scene, state, scenery, player, complete, &driver);
+                status =
+                    finish_driver::before_driver(scene, state, scenery, player, complete, &driver);
             } else {
                 status = finish_driver::before(scene, state, scenery, player, complete, data);
             }
@@ -557,6 +543,9 @@ pub fn tick(
                 }
                 halt(0x7f58);
             }
+        }
+        if RACE_AUDIO && own == state.slots[0u16] {
+            race_audio::input(data);
         }
         if !far_finish && !far_opponent {
             updated_pickups |= 1u16 << own;
@@ -617,6 +606,13 @@ pub fn tick(
                         scene,
                         &state.lifetime.identities,
                     );
+                    if RACE_AUDIO && own == state.slots[0u16] {
+                        race_audio::prepare(
+                            fix32::load_words(runtime.prefixes[own].core, 4),
+                            fix32::load_words(runtime.prefixes[own].spin, 0),
+                            fix32::load_words(runtime.prefixes[own].spin, 14),
+                        );
+                    }
                     if complete.enabled {
                         car_runtime::publish_prefix(
                             &actors[own],
@@ -709,7 +705,11 @@ pub fn tick(
                     let mut hit = object_query::hit_zero();
                     let mut status = scenery_contact::query(&v, scenery, components, &mut hit);
                     if status == integer::from_i16(1) {
-                        let step = SceneryImpact { frame: data, own, sine: c.sine };
+                        let step = SceneryImpact {
+                            frame: data,
+                            own,
+                            sine: c.sine,
+                        };
                         status = dispatch_scenery_hit(runtime, scene, scenery, v, &hit, &step);
                     }
                     if status != fix32::zero() {
@@ -840,6 +840,15 @@ pub fn tick(
                     mode: fix32::load_words(data, 2),
                 };
                 let status = ground_response::step(&mut response, impacts, effects);
+                if RACE_AUDIO && own == state.slots[0u16] {
+                    race_audio::contact(actor_aux, fix32::load_words(car.motion, 26));
+                } else if RACE_RATE_AUDIO {
+                    race_audio::contact_at(
+                        actor_aux,
+                        fix32::load_words(car.motion, 26),
+                        at(car.motion, 18),
+                    );
+                }
                 if status != 0 {
                     unsafe {
                         addr_of(&DRIVING_FIELD).write(0, status);
@@ -902,11 +911,15 @@ pub fn tick(
                     }
                     driving::finish(car, data);
                 }
+                if RACE_RATE_AUDIO && own != state.slots[0u16] {
+                    race_audio::nearby(own, car.drive, car.motion);
+                }
             }
         }
         if finishing {
             let driver = finish_driver::Driver::finish(own, data);
-            let status = finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
+            let status =
+                finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
             if status != fix32::zero() {
                 unsafe {
                     addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
@@ -920,9 +933,12 @@ pub fn tick(
         if frame.ordered {
             if DRIVING_LIVE_OPPONENTS && own != state.slots[0u16] {
                 let driver = finish_driver::opponent(player, state.slots[0u16], own, data);
-                let status = finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
+                let status =
+                    finish_driver::after_driver(scene, state, scenery, player, complete, &driver);
                 if status != fix32::zero() {
-                    unsafe { addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits()); }
+                    unsafe {
+                        addr_of(&DRIVING_FIELD).write(0, (-status).lo_bits());
+                    }
                     halt(0x7fb2);
                 }
             }
@@ -937,7 +953,8 @@ pub fn tick(
                         if data[55u16] != own {
                             halt(0x7f62);
                         }
-                        state.map.seed = recorded_race::opponent_random(state.map.seed, draws & 255);
+                        state.map.seed =
+                            recorded_race::opponent_random(state.map.seed, draws & 255);
                         let status =
                             player_world::prepare(scene, state, scenery, complete, player, data);
                         if status != fix32::zero() {
@@ -1072,8 +1089,7 @@ fn drain(
             if changed_object != 65535 {
                 spatial::select(&world.grid);
                 if pickup_index(pickups, changed_object) != 65535 {
-                    let status =
-                        destroy_pickup(scene, state, world, components, pickups, event.id);
+                    let status = destroy_pickup(scene, state, world, components, pickups, event.id);
                     if status != fix32::zero() {
                         return status;
                     }

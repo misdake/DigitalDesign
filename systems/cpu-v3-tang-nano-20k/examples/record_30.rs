@@ -49,7 +49,29 @@ fn record() {
             .with_functional_gpu();
     assert_eq!(CpuV3SystemSim::framebuffer_dimensions(), (400, 240));
     assert!(frames > 0, "frame count must be positive");
+    // Discard scene initialization and align capture to the first displayed frame.
+    let mut loaded = false;
+    for refresh in 0..240 {
+        let outcome = sim
+            .run(if refresh == 0 { 100_000_000 } else { 2_000_000 })
+            .unwrap();
+        assert!(
+            sim.waiting_for_vblank(),
+            "initialization did not wait: {outcome:?}"
+        );
+        sim.audio_refresh();
+        sim.advance_host_time(Duration::from_nanos(16_666_667));
+        if sim.advance_vblank() {
+            loaded = true;
+            eprintln!("scene ready after {} initialization refreshes", refresh + 1);
+            break;
+        }
+    }
+    assert!(loaded, "no displayed frame within initialization bound");
     let mut video = BufWriter::new(fs::File::create_new(format!("{prefix}.rgb")).unwrap());
+    let mut pages =
+        BufWriter::new(fs::File::create_new(format!("{prefix}.audio-pages.csv")).unwrap());
+    writeln!(pages, "frame,refresh,engine,weapon,impact,feedback").unwrap();
     let mut audio = Recorder::open(Some(Path::new(&format!("{prefix}.wav")))).unwrap();
     let mut keys = 0u16;
     let mut lx = 128;
@@ -65,18 +87,28 @@ fn record() {
             left: [lx, 128],
         }));
         for tick in 0..if every_refresh { 1 } else { 2 } {
-            sim.run(2_000_000).unwrap();
+            let outcome = sim.run(2_000_000).unwrap();
             assert!(
                 sim.gpu().last_error().is_none(),
                 "GPU at {f} {:?}",
                 sim.gpu().last_error()
             );
-            assert!(sim.waiting_for_vblank(), "no wait {f} {tick}");
+            assert!(sim.waiting_for_vblank(), "no wait {f} {tick}: {outcome:?}");
             audio.write(&sim.audio_refresh()).unwrap();
             sim.advance_host_time(Duration::from_nanos(16_666_667));
-            let shown = sim.advance_vblank();
-            if !every_refresh {
-                assert_eq!(shown, tick == 1, "unexpected presentation at {f} {tick}");
+            sim.advance_vblank();
+            if let Some(active) = sim
+                .cpu()
+                .device::<cpu_v3_tang_nano_20k::DisplayDevice>(3)
+                .unwrap()
+                .pcm_pages()
+            {
+                writeln!(
+                    pages,
+                    "{f},{tick},{},{},{},{}",
+                    active[0], active[1], active[2], active[3]
+                )
+                .unwrap();
             }
         }
         rgb.clear();
@@ -90,5 +122,6 @@ fn record() {
     }
     assert!(events.next().is_none(), "unused input");
     video.flush().unwrap();
+    pages.flush().unwrap();
     audio.finish().unwrap();
 }
