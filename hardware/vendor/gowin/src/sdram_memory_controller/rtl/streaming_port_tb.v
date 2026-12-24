@@ -19,11 +19,11 @@ always @(posedge clk)begin
    if(requests<2)begin
     if(controller_write||controller_words!=8||controller_address!=(21'h400+requests*8))$fatal(1,"read descriptor");
     if(controller_request_continuation!=(requests==1))$fatal(1,"successor proof");
-   end else if(!controller_write||controller_words!=1||controller_write_mask!=12)$fatal(1,"scalar descriptor");
+   end else if(!controller_write||controller_words!=1||controller_write_mask!=(requests==2?12:3))$fatal(1,"scalar descriptor");
    requests=requests+1;
   end
   if(controller_write_data_valid&&controller_write_data_ready)begin
-   if(controller_write_data!==64'h1234)$fatal(1,"scalar payload");writes=writes+1;
+   if((writes==0 && controller_write_data[15:0]!==16'h1234) || (writes==1 && controller_write_data[31:16]!==16'h5678))$fatal(1,"scalar payload");writes=writes+1;
   end
   if(cpu_response_valid&&cpu_response_ready)begin
    if(cpu_error)$fatal(1,"unexpected endpoint error");
@@ -54,7 +54,10 @@ initial begin
  @(negedge clk);controller_write_done=0;
  repeat(3)begin @(negedge clk);if(!cpu_response_valid||!cpu_response_last||cpu_read_data!=0)$fatal(1,"held write terminal");end
  cpu_response_ready=1;wait(terms==3);@(negedge clk);
- if(requests!=3||reads!=8||writes!=1)$fatal(1,"endpoint conservation");
+ cpu_write_data=16'h5678;offer(22'h41);wait(writes==2);
+ @(negedge clk);controller_write_done=1;
+ @(negedge clk);controller_write_done=0;wait(terms==4);@(negedge clk);
+ if(requests!=4||reads!=8||writes!=2)$fatal(1,"endpoint conservation");
  $display("early=1 read_words=%0d terminals=%0d",reads,terms);$display("DIGITAL_DESIGN_PASS");$finish;
 end
 endmodule

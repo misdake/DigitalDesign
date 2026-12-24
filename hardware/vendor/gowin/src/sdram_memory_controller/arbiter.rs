@@ -405,19 +405,22 @@ impl Module for CpuV3MemoryArbiter {
             selected,
         );
 
-        let selected_address = mux8_w(
-            &[
-                const_wires::<22>(0),
-                input.display_address,
-                input.instruction_address,
-                input.data_address,
-                input.dma_address,
-                input.gpu_ro_address,
-                input.gpu_fb_r_address,
-                input.gpu_fb_w_address,
-            ],
-            selected,
-        );
+        // Reuse the decoded grant. Suppress the address when no request is
+        // offered, without another 22-bit mux after a seven-way selection.
+        let mut memory_address = const_wires::<22>(0);
+        for (grant, address) in [
+            (selected_display, input.display_address),
+            (selected_instruction, input.instruction_address),
+            (selected_data, input.data_address),
+            (selected_dma, input.dma_address),
+            (selected_gpu_ro, input.gpu_ro_address),
+            (selected_gpu_fb_r, input.gpu_fb_r_address),
+            (selected_gpu_fb_w, input.gpu_fb_w_address),
+        ] {
+            memory_address =
+                memory_address | mux2_w(const_wires::<22>(0), address, requesting & grant);
+        }
+
         // Choose each payload source once. Address-acceptance and held-owner
         // qualification uses the active owner, never the next descriptor mode.
         // Shared gating across the 64-bit lane avoids two
@@ -500,7 +503,7 @@ impl Module for CpuV3MemoryArbiter {
             memory_request_valid: requesting,
             memory_write: requesting & selected_write,
             memory_line: requesting & selected_line,
-            memory_address: mux2_w(const_wires::<22>(0), selected_address, requesting),
+            memory_address,
             memory_line_count_minus_1: mux2_w(const_wires::<2>(0), selected_line_count, requesting),
             memory_write_data,
             memory_response_ready,

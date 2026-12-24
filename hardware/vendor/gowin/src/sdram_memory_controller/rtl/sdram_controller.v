@@ -290,13 +290,20 @@ module SdramController #(
         dq_oe_n_pins <= {32{dq_oe_n_next}};
     end
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-    reg address_write;
-    reg [10:0] address_next;
+    // Preserve command priority in the select bits, outside the address data path.
+    localparam [7:0] ADDR_ZERO = 8'h01;
+    localparam [7:0] ADDR_ALL = 8'h02;
+    localparam [7:0] ADDR_MODE = 8'h04;
+    localparam [7:0] ADDR_FIRST_ROW = 8'h08;
+    localparam [7:0] ADDR_SAVED_ROW = 8'h10;
+    localparam [7:0] ADDR_COLUMN = 8'h20;
+    localparam [7:0] ADDR_PREP_ROW = 8'h40;
+    localparam [7:0] ADDR_CHAIN = 8'h80;
+    reg [7:0] address_source;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
     always @(posedge clk) begin
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-        address_write = 0;
-        address_next = 0;
+        address_source = 0;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
         command <= 7;
         done <= 0;
@@ -361,13 +368,13 @@ module SdramController #(
                 O_sdram_ba <= prep_address[20:19];
                 if (prep_open) begin
                     command <= 2;
-                    address_write = 1; address_next = 0;
+                    address_source = ADDR_ZERO;
                     row_valid[prep_address[20:19]] <= 0;
                     prep_rp <= {RP_WIDTH{RP_CYCLES > 1}};
                     prep_open <= 0;
                 end else begin
                     command <= 3;
-                    address_write = 1; address_next = prep_address[18:8];
+                    address_source = ADDR_PREP_ROW;
                     row_valid[prep_address[20:19]] <= 1;
                     row[prep_address[20:19]] <= prep_address[18:8];
                     prep_wait <= {RCD_WIDTH{RCD_CYCLES > 1}};
@@ -385,7 +392,7 @@ module SdramController #(
             ST_INIT_PRECHARGE: begin
                 command <= 2;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = 11'h400;
+                address_source = ADDR_ALL;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= 11'h400;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -412,7 +419,7 @@ module SdramController #(
                 command <= 0;
                 O_sdram_ba <= 0;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = CAS * 16 + 7;
+                address_source = ADDR_MODE;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= CAS * 16 + 7;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -433,7 +440,7 @@ module SdramController #(
                 if (row_valid != 0) begin
                     command <= 2;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                    address_write = 1; address_next = 11'h400;
+                    address_source = ADDR_ALL;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                     O_sdram_addr <= 11'h400;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -461,7 +468,7 @@ module SdramController #(
                     else begin
                         command <= 2;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                        address_write = 1; address_next = 0;
+                        address_source = ADDR_ZERO;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                         O_sdram_addr <= 0;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -473,7 +480,7 @@ module SdramController #(
                 end else begin
                     command <= 3;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                    address_write = 1; address_next = mapped_address[18:8];
+                    address_source = ADDR_FIRST_ROW;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                     O_sdram_addr <= mapped_address[18:8];
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -494,7 +501,7 @@ module SdramController #(
             ST_ACTIVATE: begin
                 command <= 3;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = saved_address[18:8];
+                address_source = ADDR_SAVED_ROW;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= saved_address[18:8];
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -510,7 +517,7 @@ module SdramController #(
                 command <= 4;
                 O_sdram_ba <= saved_address[20:19];
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = {3'b0, saved_address[7:0]};
+                address_source = ADDR_COLUMN;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= {3'b0, saved_address[7:0]};
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -594,7 +601,7 @@ module SdramController #(
                 end else begin
                     command <= 2;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                    address_write = 1; address_next = 0;
+                    address_source = ADDR_ZERO;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                     O_sdram_addr <= 0;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -608,7 +615,7 @@ module SdramController #(
                 read_prepare_window <= saved_words > 1;
                 command <= 5;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = {3'b0, saved_address[7:0]};
+                address_source = ADDR_COLUMN;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= {3'b0, saved_address[7:0]};
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -672,7 +679,7 @@ module SdramController #(
                     end else begin
                         command <= 2;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                        address_write = 1; address_next = 0;
+                        address_source = ADDR_ZERO;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                         O_sdram_addr <= 0;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -697,7 +704,7 @@ module SdramController #(
                 else begin
                     command <= 2;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                    address_write = 1; address_next = 0;
+                    address_source = ADDR_ZERO;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                     O_sdram_addr <= 0;
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -709,7 +716,7 @@ module SdramController #(
             end else begin
                 command <= 3;
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = saved_address[18:8];
+                address_source = ADDR_SAVED_ROW;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= saved_address[18:8];
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -724,7 +731,7 @@ module SdramController #(
         if (column_candidate) begin
             O_sdram_ba <= mapped_next_address[20:19];
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-            address_write = 1; address_next = {3'b0, mapped_next_address[7:0]};
+            address_source = ADDR_CHAIN;
 `else // GOWIN_SDRAM_SHARED_PREPARE
             O_sdram_addr <= {3'b0, mapped_next_address[7:0]};
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -736,7 +743,7 @@ module SdramController #(
             if (!CONTINUE) begin
                 O_sdram_ba <= mapped_next_address[20:19];
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-                address_write = 1; address_next = {3'b0, mapped_next_address[7:0]};
+                address_source = ADDR_CHAIN;
 `else // GOWIN_SDRAM_SHARED_PREPARE
                 O_sdram_addr <= {3'b0, mapped_next_address[7:0]};
 `endif // GOWIN_SDRAM_SHARED_PREPARE
@@ -751,7 +758,14 @@ module SdramController #(
             read_chain_pending <= 1;
         end
 `ifdef GOWIN_SDRAM_SHARED_PREPARE
-        if (address_write) O_sdram_addr <= address_next;
+        if (|address_source)
+            O_sdram_addr <= ({11{address_source[1]}} & 11'h400)
+                          | ({11{address_source[2]}} & (CAS * 16 + 7))
+                          | ({11{address_source[3]}} & mapped_address[18:8])
+                          | ({11{address_source[4]}} & saved_address[18:8])
+                          | ({11{address_source[5]}} & {3'b0, saved_address[7:0]})
+                          | ({11{address_source[6]}} & prep_address[18:8])
+                          | ({11{address_source[7]}} & {3'b0, mapped_next_address[7:0]});
 `endif // GOWIN_SDRAM_SHARED_PREPARE
         // Reset wins over every state transition and aborts all ownership.
         if (reset) begin

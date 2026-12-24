@@ -39,8 +39,9 @@ module SharedSdramPort(
  wire tx_slot=next_feed?!head[0]:head[0];
  wire[4:0]tx_words=!ql[tx_slot]?5'd1:({1'b0,qlen[tx_slot],2'd0}+5'd4);
  assign controller_write_data_valid=used!=0&&forwarded!=0&&qw[tx_slot]&&!supplied[tx_slot]&&!reset;
- wire[31:0]scalar_word=qa[tx_slot][0]?{scalar_payload,16'd0}:{16'd0,scalar_payload};
- assign controller_write_data=ql[tx_slot]?cpu_write_data:{32'd0,scalar_word};
+ // A scalar consumes one 32-bit word. DQM selects its only live half,
+ // so the payload can drive both halves and the unused upper word is free.
+ assign controller_write_data={cpu_write_data[63:32],ql[tx_slot]?cpu_write_data[31:0]:{2{scalar_payload}}};
  wire feed=controller_write_data_valid&&controller_write_data_ready;
  assign cpu_write_data_ready=feed&&ql[tx_slot];
  wire retire=cpu_response_valid&&cpu_response_last&&cpu_response_ready;
@@ -61,8 +62,10 @@ module SharedSdramPort(
    // held response owns the old value; invalid-cycle data has no lifetime.
    // This keeps return-valid off the 64 payload-register enables.
    if(!cpu_response_valid||cpu_response_ready)
-    cpu_read_data<=ql[rx[0]]?controller_read_data:
-     {48'd0,(qa[rx[0]][0]?controller_read_data[31:16]:controller_read_data[15:0])};
+    // Scalar consumers observe only the low 16 bits. Keep all other
+    // lanes wired through for line reads.
+    cpu_read_data<={controller_read_data[63:16],
+     (!ql[rx[0]] && qa[rx[0]][0])?controller_read_data[31:16]:controller_read_data[15:0]};
    if(feed)begin
     if({1'b0,tx_beat}==tx_words-1'b1)begin supplied[tx_slot]<=1;tx_beat<=0;end
     else tx_beat<=tx_beat+1'b1;
