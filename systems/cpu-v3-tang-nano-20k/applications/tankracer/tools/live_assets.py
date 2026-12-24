@@ -383,10 +383,15 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         compact_textures[0] = 0
         pending = [(compact[first], count, compact_textures[texture], *args)
                    for first, count, texture, *args in pending]
-        for symbol in symbols:
+        # Only classify model surfaces. Sprite effects add their own materials below.
+        cutout_materials = set()
+        for material, symbol in enumerate(symbols, 1):
             texture = resources[symbol]
-            assets.texture(symbol, read(symbol), texture['size'], texture['pixel_format'],
+            payload = read(symbol)
+            assets.texture(symbol, payload, texture['size'], texture['pixel_format'],
                            mipmaps=texture['mipmaps'])
+            if dynamic_assets.is_mask_texture(texture, payload):
+                cutout_materials.add(material)
         player_first = len(model_rows) // 10 if player_models else 65535
         remap = []
         for model, points in zip(player_models, player_mesh_vertices or (), strict=True):
@@ -523,7 +528,8 @@ def build(assets, directory, prop_rows, player_aerial=None, player_mesh_vertices
         model_count = len(model_rows) // 10
         packed = b''.join(struct.pack('<8H', *row) for row in pending)
         model_rows, draws = dynamic_assets.phase_layout(
-            model_rows, packed, model_count, len(symbols) + 1, len(relocations))
+            model_rows, packed, model_count, len(symbols) + 1, len(relocations),
+            cutout_materials=cutout_materials)
         model_rows = live_track_assets.keep_phase_zero(model_rows, first_track)
         model_count = len(model_rows) // 16
         meshlet_count = len(relocations)

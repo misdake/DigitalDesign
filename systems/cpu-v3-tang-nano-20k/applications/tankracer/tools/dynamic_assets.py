@@ -55,7 +55,17 @@ def depth_tint_run(rows, meshlet_count):
     return all(left != right for left, right in zip(half_colors, half_colors[1:]))
 
 
-def phase_layout(models, draws, model_count, material_count, meshlet_count=None):
+def binary_base_alpha(payload, size):
+    # Native levels run smallest first. Filtered mip edges may have fractional alpha.
+    base = payload[-max(512, size * size * 2):]
+    return all((pixel & 15) in (0, 15) for pixel, in struct.iter_unpack('<H', base))
+
+
+def is_mask_texture(texture, payload):
+    return texture['pixel_format'] == 'Rgba4444' and binary_base_alpha(payload, texture['size'])
+
+
+def phase_layout(models, draws, model_count, material_count, meshlet_count=None, *, cutout_materials=()):
     if len(models) != model_count * 10 or len(draws) % 16:
         raise ValueError('invalid native draw and model layout')
     batches = tuple(struct.iter_unpack('<8H', draws))
@@ -65,15 +75,19 @@ def phase_layout(models, draws, model_count, material_count, meshlet_count=None)
         if first + count > len(batches):
             raise ValueError('model draw range exceeds its table')
         phases = [[], [], []]
+        source_mask = 0
         for batch in batches[first:first + count]:
             if batch[2] >= material_count:
                 raise ValueError('native draw uses an invalid material index')
             phase = batch[5]
             if phase >= len(phases):
                 raise ValueError('invalid native draw phase')
+            source_mask |= 1 << phase
+            # Cutouts still blend at filtered edges, but solid texels write depth.
+            if phase == 2 and batch[2] in cutout_materials and batch[4] >> 8 == 255:
+                phase = 1
             phases[phase].append(batch[:5])
-        actual_mask = sum(1 << phase for phase, entries in enumerate(phases) if entries)
-        if actual_mask != mask:
+        if source_mask != mask:
             raise ValueError('model draw phase mask disagrees with its batches')
         start = len(packed_draws) // 10
         if (start + count) * 5 > 65535:
@@ -180,8 +194,11 @@ def build(assets, path, camera_data, frame_count, scale):
             instances, kept = select_ambient(package, scene, payloads, ambient)
             info.update(maximum_frame_instances=instances, prepared_instances=kept,
                         frame_bytes=sum(len(payloads[symbol]) for symbol in blocks))
+        cutout_materials = {i for i, symbol in enumerate(textures, 1)
+                            if is_mask_texture(layouts[symbol], payloads[symbol])}
         payloads['DYN_MODELS'], payloads['DYN_DRAWS'] = phase_layout(
-            payloads['DYN_MODELS'], payloads['DYN_DRAWS'], scene['model_count'], len(textures) + 1)
+            payloads['DYN_MODELS'], payloads['DYN_DRAWS'], scene['model_count'], len(textures) + 1,
+            cutout_materials=cutout_materials)
         extra = (f'pub const DYNAMIC_ENABLED:u16=1;\n'
                  f'pub const DYN_FIXED_FRAME:u16={frame};\n'
                  f'pub const DYN_INSTANCES:u16={instances};\n'

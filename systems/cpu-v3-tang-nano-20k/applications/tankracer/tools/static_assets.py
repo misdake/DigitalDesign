@@ -282,9 +282,7 @@ def read_materials(assets, package, materials):
                 else:
                     assets.texture(symbol, payload, size, pixel_format, mipmaps)
                     native_storage[storage_key] = symbol
-                base = payload[-max(512, size * size * 2):]
-                binary_alpha[key] = rgba and all((value[0] & 15) in (0, 15)
-                                                 for value in struct.iter_unpack('<H', base))
+                binary_alpha[key] = rgba and dynamic_assets.binary_base_alpha(payload, size)
             elif encoding == "image":
                 from PIL import Image
                 with Image.open(io.BytesIO(payload)) as image:

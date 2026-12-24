@@ -85,6 +85,15 @@ class Capture:
         assert meshlets > 0 and len(sector_pointers) == meshlets
 
 class NativeAssets(unittest.TestCase):
+    def test_live_cutout_requires_solid_tint_and_mask_texture(self):
+        model = struct.pack('<5H', 0, 4, 5, 64, 256)
+        draws = b''.join(struct.pack('<8H', i, 1, texture, 65535, ba, phase, 0, 0)
+                         for i, (texture, ba, phase) in enumerate((
+                             (1, 0x80ff, 2), (1, 0xffff, 2), (2, 0xffff, 2), (1, 0xffff, 0))))
+        rows, packed = phase_layout(model, draws, 1, 3, cutout_materials={1})
+        self.assertEqual(words(rows)[3:6], [1, 1, 2])
+        self.assertEqual(words(packed)[::5], [3, 1, 0, 2])
+
     def test_live_tint_run_flag_requires_distinct_half_colors(self):
         model = struct.pack('<5H', 0, 2, 1, 64, 256)
         first = (0, 1, 0, 0x0202, 0xff02, 0, 0, 0)
@@ -529,14 +538,15 @@ class NativeAssets(unittest.TestCase):
         native = dict(captured.rows)
         placed = words(native['LIVE_PLACED_MODELS'])
         self.assertTrue(all(placed[row] == 65535 for row in prop_rows))
-        # The lap-two telephone booth uses the ordinary alpha publisher.
+        # The lap-two telephone booth has holes, not a translucent surface.
         phone = placed[225]
         self.assertNotEqual(phone, 65535)
         models = words(native['DYN_MODELS'])
         model = models[phone * 8:phone * 8 + 8]
-        self.assertEqual(list(model[3:6]), [0, 0, 1])
+        self.assertEqual(list(model[3:6]), [0, 1, 0])
         self.assertEqual(model[7], 4800)
         for rows, counts in (((75, 76), [6, 0, 0]), ((77,), [6, 0, 0]),
+                             ((124, 220), [1, 3, 0]),  # ROLLS body and glass share a cutout texture.
                              ((208, 212), [0, 5, 0]), ((217, 230), [0, 10, 0])):
             placed_model = placed[rows[0]]
             self.assertNotEqual(placed_model, 65535)
@@ -641,6 +651,22 @@ class NativeAssets(unittest.TestCase):
                 packed = tuple(struct.iter_unpack('<5H', native['DYN_DRAWS']))
                 old_models = struct.iter_unpack('<5H', package.read('assets/dyn_models.bin'))
                 old_draws = tuple(struct.iter_unpack('<8H', package.read('assets/dyn_draws.bin')))
+                # In these two archives all fully tinted textured alpha draws
+                # are masks. Check the asset assumption independently of the packer.
+                masks = {d[2] for d in old_draws if d[5] == 2 and d[2] and d[4] >> 8 == 255}
+                resources = {r['symbol']: r for r in linked}
+                for material in masks:
+                    symbol = manifest['textures'][material - 1]
+                    texture = resources[symbol]
+                    self.assertEqual(texture['pixel_format'], 'Rgba4444')
+                    base = native[symbol][-2 * texture['size'] ** 2:]
+                    self.assertEqual({byte & 15 for byte in base[::2]}, {0, 15})
+
+                def expected_phase(draw):
+                    if draw[5] == 2 and draw[2] in masks and draw[4] >> 8 == 255:
+                        return 1
+                    return draw[5]
+
                 new_models = struct.iter_unpack('<8H', native['DYN_MODELS'])
                 for old, new in zip(old_models, new_models, strict=True):
                     first, count, _, radius, distance = old
@@ -650,7 +676,7 @@ class NativeAssets(unittest.TestCase):
                     for phase, (word, length) in enumerate(zip((w0, w1, w2), (c0, c1, c2), strict=True)):
                         self.assertEqual(word % 5, 0)
                         start = word // 5
-                        original = tuple(d[:5] for d in old_draws[first:first + count] if d[5] == phase)
+                        original = tuple(d[:5] for d in old_draws[first:first + count] if expected_phase(d) == phase)
                         self.assertEqual(packed[start:start + length], original)
             self.assertEqual(info['frames'],manifest['frame_count'])
             self.assertLessEqual(info['maximum_frame_instances'],512)
