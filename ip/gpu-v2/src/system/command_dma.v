@@ -33,9 +33,16 @@ module gpu_command_dma(
 );
 
  // Two logical jobs; issuing their last request does not retire their storage.
- reg[17:0]js[0:1];reg[6:0]jd[0:1];reg[1:0]jz[0:1];reg[3:0]jl[0:1];
- reg jm[0:1],jpage[0:1],jh[0:1];reg[1:0]put=0,issued=0,retired=0;
+ reg[17:0]js[0:1];reg[6:0]jd[0:1];reg[1:0]jz[0:1];reg[2:0]jl[0:1];
+ reg jm[0:1],jpage[0:1];reg[1:0]put=0,issued=0,retired=0;
  wire[1:0]jobs=put-retired;
+ // Only the issuing mesh advances. Freeze both descriptors until retirement.
+ // Step 0 is the header; steps 1..8 address payload blocks 0..7.
+ reg[3:0]step=0;
+ wire[2:0]block_index=step[2:0]-1'b1;
+ wire head=issued[0];
+ wire[17:0]base=js[head];
+ wire[15:0]page=base[17:2]+{12'd0,step};
  reg offer=0,offer_cache=0,offer_last=0;reg[17:0]oa;reg[8:0]od;reg[1:0]oc;
  // Only return metadata is queued. Every 64-bit word writes its final RAM row.
  reg[6:0]next_destination;reg rk[0:1],rl[0:1];reg[1:0]rp=0,rh=0;reg[8:0]cursor=0;
@@ -58,7 +65,7 @@ module gpu_command_dma(
  wire return_we=returns!=0&&response_valid&&!`GPU_V2_DMA_ERROR&&!`GPU_V2_DMA_BAD&&!fault&&!stop;
  // Retired, not issued, names the job owning this beat. CP fetches can
  // interleave with both jobs and never target the program store.
- wire program_return=!rk[rh[0]]&&!jm[retired[0]]&&jh[retired[0]];
+ wire program_return=!rk[rh[0]]&&!jm[retired[0]]&&jz[retired[0]]==3;
  assign program_we=return_we&&program_return;
  assign dma_we=return_we&&!program_return;
 `else
@@ -68,23 +75,16 @@ module gpu_command_dma(
  assign idle=!offer&&returns==0&&jobs==0;
  always @(posedge clk)begin
   if(reset)begin
-   put<=0;issued<=0;retired<=0;rp<=0;rh<=0;offer<=0;cursor<=0;`GPU_V2_DMA_CLEAR
+   step<=0;put<=0;issued<=0;retired<=0;rp<=0;rh<=0;offer<=0;cursor<=0;`GPU_V2_DMA_CLEAR
    work_done<=0;mesh_begin<=0;mesh_done<=0;mesh_begin_slot<=0;mesh_done_slot<=0;
    local_done<=0;local_span<=0;cache_done<=0;cache_done_bank<=0;
    js[0]<=0;js[1]<=0;jd[0]<=0;jd[1]<=0;jm[0]<=0;jm[1]<=0;jpage[0]<=0;jpage[1]<=0;
   end else begin
    work_done<=0;mesh_begin<=0;mesh_done<=0;local_done<=0;cache_done<=0;
    if(accept_work)begin
-    js[put[0]]<=work_source[21:4];jd[put[0]]<=work_mesh?{6'b100000,work_slot}:work_destination;
+    js[put[0]]<=work_source[21:4];jd[put[0]]<=work_destination;
     jm[put[0]]<=work_mesh;jpage[put[0]]<=work_slot;
-`ifdef GPU_V2_CONTROL_UPLOAD
-    // Mesh jobs use this bit for the pending header. Local jobs
-    // never advance it and can carry their program destination here.
-    jh[put[0]]<=work_mesh||work_size==3;
-`else
-    jh[put[0]]<=work_mesh;
-`endif
-    jz[put[0]]<=work_size;jl[put[0]]<={1'b0,work_blocks}+1'b1;put<=put+1'b1;
+    jz[put[0]]<=work_size;jl[put[0]]<=work_blocks;put<=put+1'b1;
     if(work_mesh)begin mesh_begin<=1;mesh_begin_slot<=work_slot;end
    end
    if(build)begin
@@ -92,20 +92,23 @@ module gpu_command_dma(
      offer<=1;offer_cache<=1;offer_last<=0;oa<=cache_source[21:4];oc<=3;
      od<=cache_source[0]?9'd464:{4'b1111,cache_bank,4'd0};
     end else if(issued!=put)begin
-     offer<=1;offer_cache<=0;oa<=js[issued[0]];od<={jd[issued[0]],2'd0};
-     oc<=jm[issued[0]]?(jh[issued[0]]?2'd0:2'd3):{jz[issued[0]][1],|jz[issued[0]]};
-     offer_last<=!jm[issued[0]]||(!jh[issued[0]]&&jl[issued[0]]==1);
+     offer<=1;offer_cache<=0;oa<={page,base[1:0]};
+     if(jm[head])begin
+      od<=step==0?{6'b100000,jpage[head],2'b00}:{1'b0,jpage[head],block_index,4'b0000};
+      oc<=step==0?2'd0:2'd3;
+      offer_last<=step!=0&&block_index==jl[head];
+     end else begin
+      od<={jd[head],2'd0};
+      oc<={jz[head][1],|jz[head]};
+      offer_last<=1;
+     end
     end
    end
    if(take)begin
     offer<=0;if(returns!=0)next_destination<=od[8:2];rk[rp[0]]<=offer_cache;rl[rp[0]]<=offer_last;rp<=rp+1'b1;
     if(!offer_cache)begin
-     if(jm[issued[0]])begin
-      js[issued[0]]<=js[issued[0]]+18'd4;
-      if(jh[issued[0]])begin jh[issued[0]]<=0;jd[issued[0]]<={1'b0,jpage[issued[0]],5'd0};end
-      else begin jd[issued[0]]<=jd[issued[0]]+7'd4;jl[issued[0]]<=jl[issued[0]]-1'b1;end
-     end
-     if(offer_last)issued<=issued+1'b1;
+     if(offer_last)begin issued<=issued+1'b1;step<=0;end
+     else step<=step+1'b1;
     end
    end
 `ifdef GPU_V2_CONTROL_UPLOAD
@@ -131,7 +134,7 @@ module gpu_command_dma(
      end
     end
    end
-   if((stop||fault)&&!offer&&returns==0)begin retired<=put;issued<=put;end
+   if((stop||fault)&&!offer&&returns==0)begin retired<=put;issued<=put;step<=0;end
   end
  end
 `ifndef SYNTHESIS

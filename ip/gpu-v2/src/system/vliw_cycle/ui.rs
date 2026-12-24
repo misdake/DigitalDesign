@@ -7,6 +7,7 @@ pub struct Input {
     pub ce: bool,
     pub start: bool,
     pub stop: bool,
+    /// Held descriptor Q until the last initial grid DMA is accepted.
     pub grid_base: u16,
     pub atlas_base: u8,
     pub first_cell: u16,
@@ -55,7 +56,8 @@ pub struct State {
     pub get: bool,
     pub loader: bool,
     pub task_tile: [u16; 2],
-    pub ids: [u16; 2],
+    pub covered_sides: [u8; 2],
+    pub ids_busy: bool,
     pub load_part: u8,
     pub phase: u8,
     pub overlay: bool,
@@ -81,7 +83,7 @@ struct Evaluation {
     output: Output,
     can_scan: bool,
     last_pair: bool,
-    selected_ids: u16,
+    present: u8,
     push: bool,
     scan_step: bool,
     pixel_read: bool,
@@ -99,24 +101,14 @@ impl Engine {
         let can_scan = s.initialized && !s.scan_done;
         let first_pair = s.scan == (i.first_cell & 1023) >> 1;
         let last_pair = s.scan == (i.last_cell & 1023) >> 1;
-        let selected_ids = (if last_pair && i.last_cell & 1 == 0 {
-            0xff00
-        } else {
-            s.window & 0xff00
-        }) | (if first_pair && i.first_cell & 1 != 0 {
-            0xff
-        } else {
-            s.window & 255
-        });
+        let left = (!first_pair || i.first_cell & 1 == 0) && s.window & 255 != 255;
+        let right = (!last_pair || i.last_cell & 1 != 0) && s.window >> 8 != 255;
+        let present = u8::from(left) | u8::from(right) << 1;
         let scan_step =
             i.ce && s.active && !i.stop && can_scan && s.pair_valid && !s.valid[usize::from(s.put)];
-        let push = scan_step && selected_ids != 0xffff;
-        let scan_read = can_scan && !s.pair_valid && !s.q_valid && !s.overlay;
-        let covered = if s.pixel & 2 != 0 {
-            s.ids[usize::from(s.get)] >> 8 != 255
-        } else {
-            s.ids[usize::from(s.get)] & 255 != 255
-        };
+        let push = scan_step && present != 0;
+        let scan_read = !s.ids_busy && can_scan && !s.pair_valid && !s.q_valid && !s.overlay;
+        let covered = s.covered_sides[usize::from(s.get)] & (1 << (s.pixel >> 1 & 1)) != 0;
         let pixel_read = s.overlay && s.pixel < 32 && covered;
         let cp_read = s.active && !i.stop && (pixel_read || scan_read);
         let read_take = i.ce && cp_read && i.cp_ready;
@@ -125,12 +117,9 @@ impl Engine {
             && s.valid[usize::from(s.loader)]
             && !s.loaded[usize::from(s.loader)]
             && s.load_part < 4;
-        let char_id = if s.load_part & 2 != 0 {
-            s.ids[usize::from(s.loader)] >> 8
-        } else {
-            s.ids[usize::from(s.loader)] & 255
-        };
-        let skip_part = atlas_work && char_id == 255;
+        let side = s.load_part >> 1 & 1;
+        let char_id = (s.window >> (side * 8)) & 255;
+        let skip_part = atlas_work && s.covered_sides[usize::from(s.loader)] & (1 << side) == 0;
         let work_valid = s.active && !i.stop && (init_work || atlas_work && !skip_part);
         let overlay_done = !s.overlay && !(s.q_valid && s.q_pixel);
         let output = Output {
@@ -148,7 +137,7 @@ impl Engine {
             },
             work_valid,
             work_source: if init_work {
-                u32::from(s.window.wrapping_add(s.init_sector.into())) << 6
+                u32::from(i.grid_base.wrapping_add(s.init_sector.into())) << 6
             } else {
                 u32::from(s.atlas) << 15 | u32::from(char_id) << 7 | u32::from(s.load_part & 1) << 6
             },
@@ -170,7 +159,7 @@ impl Engine {
             output,
             can_scan,
             last_pair,
-            selected_ids,
+            present,
             push,
             scan_step,
             pixel_read,
@@ -239,7 +228,8 @@ impl Engine {
                     n.valid[p] = true;
                     n.loaded[p] = false;
                     n.task_tile[p] = u16::from(s.tile_column) << 4 | u16::from(s.tile_row);
-                    n.ids[p] = e.selected_ids;
+                    n.covered_sides[p] = e.present;
+                    n.ids_busy = true;
                     n.put = !s.put;
                 }
             }
@@ -257,6 +247,11 @@ impl Engine {
                 }
                 if e.atlas_work && (e.skip_part || e.work_take) {
                     n.load_part = (s.load_part + 1) & 7;
+                    // The DMA queue owns the address once accepted. The glyph
+                    // buffers still belong to their tasks through writeback.
+                    if s.load_part == 3 {
+                        n.ids_busy = false;
+                    }
                 }
                 if s.load_part == 4 && i.dma_idle {
                     n.loaded[usize::from(s.loader)] = true;
@@ -328,7 +323,7 @@ impl Engine {
         if i.start {
             n.active = true;
             n.done = false;
-            n.window = i.grid_base;
+            n.ids_busy = false;
             n.atlas = i.atlas_base & 127;
             n.init_sector = ((i.first_cell & 1023) >> 7) as u8;
             n.initialized = false;

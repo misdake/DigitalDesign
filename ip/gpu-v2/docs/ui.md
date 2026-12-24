@@ -39,17 +39,14 @@ layout is unchanged. For example, `Command::ui_grid_range(276, 1, 4)` draws
 cells1,2,3 using the descriptor at local qword276.
 
 The grid allocation and alignment remain unchanged. Only the selected bytes
-need meaningful IDs for a range call: DMA reads the intersecting128-byte grid
-sectors into their original scratchpad positions, and the checker starts at the
-first selected pair. It reads that pair's qword and selects one of its four
-fixed16-bit slices into a single pair register. Later pairs may reread the same
-qword; there is no64-bit shifting window or window-remaining counter. The pair
-register also holds the grid DMA base before scanning starts. Edge masks force out-of-range IDs to FF,
-including either half of a shared tile; they cause no atlas read or pixel write.
-No variable shift, packed-grid relocation or per-row address conversion is used.
-Compared with retaining eight IDs at once, a complete empty-grid scan pays562
-additional enabled edges for281 extra synchronous reads. Atlas traffic and
-framebuffer writes retain their schedules; their stalls can hide these reads.
+need meaningful IDs for a range call. DMA reads the intersecting 128-byte grid
+sectors into their original scratchpad positions. The checker starts at the
+first selected pair. Each pair occupies a fixed 16-bit slice of a 64-bit read.
+An edge mask excludes either neighbor outside the range, even when the grid
+contains a valid ID there. Excluded cells cause no atlas read or pixel write.
+Compared with retaining eight IDs at once, a complete empty-grid scan pays 562
+additional enabled edges for 281 extra synchronous reads. Atlas traffic and
+framebuffer writes can hide these reads.
 
 The driver explicitly WAITs for all rendering and data DMA, then FLUSHes the
 framebuffer cache before UI_GRID. The command is serial and completes only
@@ -94,20 +91,24 @@ encoding retain the formats above.
 
 ## Storage and pipeline
 
-The input scratchpad is reused without extra BSRAM: page0 holds the768-byte
-grid, while page1 holds two512-byte char-pair buffers. Two ordered task slots
-hold `{tile_index9,left_ID8,right_ID8}` and validity/readiness; each slot retains
-its associated buffer until the task's final write terminal. Initialization's
-grid-base field shares the later 16-bit ID-pair register because their lifetimes
-do not overlap.
+Scratchpad page 0 holds the 768-byte grid. Page 1 holds two 512-byte glyph
+buffers. Each ordered task owns one buffer until its final framebuffer write
+retires. It stores a 9-bit physical tile address, a two-bit coverage mask
+(left and right), and validity/readiness flags. No extra BSRAM is needed.
 
-The checker retains one 16-bit ID pair, selected from a synchronous 64-bit read
-by a fixed slice indexed by `scan[1:0]`. An enabled `scan_step` consumes the pair
-when the next task slot is free and clears `pair_valid`; the next pair needs
-another read, which can reread the same qword. FF/FF pairs produce no task or
-framebuffer traffic. The two tasks cover the current and next tile. Atlas reads
-use the existing command DMA: two128-byte bursts per non-FF char, directly into
-the selected task's final buffer. If the next task is already queued or is
+During grid DMA, the command port holds the descriptor output supplying
+the grid base. The first scratchpad read waits until grid DMA completes.
+The checker selects one ID pair using `scan[1:0]`. An enabled `scan_step`
+consumes the pair when a task slot is free. Empty or fully masked pairs
+produce no task or framebuffer traffic.
+
+A nonempty pair stays in the single 16-bit window while the loader issues
+two 128-byte bursts per covered character. The loader skips uncovered halves.
+Once the fourth burst is accepted or skipped, `ids_busy` clears. The next
+pair can then be read while outstanding transfers finish. Pixel overlay uses
+only the task's coverage mask and its buffer, so it never needs the old IDs.
+
+If the next task is already queued or is
 being pushed by the checker, its atlas loading finishes before the current
 background read starts. This groups atlas and framebuffer reads into separate
 same-master runs rather than alternating them through the shared arbiter.

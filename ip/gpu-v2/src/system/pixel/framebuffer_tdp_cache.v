@@ -224,7 +224,8 @@ reg[1:0]compare_bank;
  always @*begin
   free_found=0;dirty_found=0;any_dirty=0;free_line=0;dirty_line=0;
   for(k=0;k<8;k=k+1)begin
-   if(!pinned[k]&&!tvalid[k]&&!free_found)begin free_found=1;free_line=k;end
+   // Pinned lines are necessarily valid until their last color write.
+   if(!tvalid[k]&&!free_found)begin free_found=1;free_line=k;end
    if(dirc[k]||dird[k])begin
     any_dirty=1;if(!pinned[k]&&!dirty_found)begin dirty_found=1;dirty_line=k;end
    end
@@ -267,7 +268,7 @@ reg[1:0]compare_bank;
    case({hint_pop,hint_push})
     2'b01:begin if(hint_count==0)hint0<=prefetch_tile;else hint1<=prefetch_tile;hint_count<=hint_count+1'b1;end
     2'b10:begin hint0<=hint1;hint_count<=hint_count-1'b1;end
-    2'b11:begin if(hint_count==1)hint0<=prefetch_tile;else begin hint0<=hint1;hint1<=prefetch_tile;end end
+    2'b11:begin hint0<=prefetch_tile; end
     default:begin end
    endcase
   end
@@ -458,6 +459,7 @@ source_rgba<=row_data;
   end
   if(hint_start&&(pinned[spec_line]||(!PREFETCH_DIRTY&&(dirc[spec_line]||dird[spec_line]))))$fatal(1,"unsafe speculative victim");
   if(hint_count>2)$fatal(1,"hint queue overflow");
+  for(ti=0;ti<8;ti=ti+1)if(pinned[ti]&&!tvalid[ti])$fatal(1,"invalid pinned line");
   if(pin_count>2||pinned[select_line])$fatal(1,"three-candidate victim proof violated");
   if(leaf_ce&&cal[0]!==shade_phase)$fatal(1,"TDP/common shared DSP phase mismatch");
   if(depth_pending&&color_pending)$fatal(1,"overlapping fixed result slots");

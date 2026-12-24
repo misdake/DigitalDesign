@@ -119,6 +119,20 @@ result writes use the ordinary Vertex ports and backpressure. The mode bit adds
 no executed slots to normal Mesh or T32. `billboard_program.py --check` verifies
 both the portable words and the native BSRAM INIT fields.
 
+## Shared geometry data paths
+
+Vertex and triangle instructions use the same 32-bit unpack adder. Vertex
+positions add a shifted component to the origin. Negation feeds the inverted
+word, zero and carry-in one. Other unpack modes pass the selected word plus
+zero. The triangle core selects both MAC B and C, including sign extension,
+clear and alignment correction. The frontend only selects the active stage.
+
+Only vertex emits write the position RAM, and only triangle instructions issue
+its reads. Wire those ports directly to the vertex packer and triangle address
+generator. Only the export RAM needs to select between vertex attributes and
+triangle coefficients. Sharing its write bus with the position RAM would put
+the triangle MAC on a timing path to a write port it never enables.
+
 ## Shared bounded-F16 triangle calendar
 
 T's62 ROM slots compose reads, arithmetic issue, previous-result capture and

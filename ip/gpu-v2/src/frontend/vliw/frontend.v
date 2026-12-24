@@ -206,12 +206,11 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  .matrix_we(matrix_write),.matrix_index(control[67:63]),.matrix_data(matrix_data),
  .le(source_take||(step&&!t32_active&&l_src!=0)),.re(source_take||(step&&!t32_active&&!work_en&&r_src!=0)),
  .work_re(work_read),.work_ra(work_ra),.work_we(step&&(t32_active?t32_we:work_we)),.la(sp_la),.ra(sp_ra),.work_wa(work_wa),.work_data(t32_active?t32_wd:emit_data),.lq(lq),.rq(rq));
- wire [35:0] left=swap?rq:lq;wire [35:0] right=(swap&&!triangle_mode)?lq:rq;
+ wire [35:0] left=swap?rq:lq;wire [35:0] right=swap?lq:rq;
  reg [31:0] origin_x,origin_y,origin_z;reg [4:0] quant_shift;reg normal18;
  reg [31:0] unpacked;reg [2:0] unpack_kind;reg [1:0] phase;reg [31:0] origin;
  wire [9:0] component=unpacked[9:0];
  always @*case(phase)0:origin=origin_x;1:origin=origin_y;default:origin=origin_z;endcase
- wire [31:0] position=origin+({22'd0,component}<<quant_shift);
  wire [31:0] normal={{15{component[9]}},component,7'd0};
  // The remaining prefix taps belong to the unchanged V bounds prologue.
  wire[15:0]positive_over,negative_over;genvar pr;
@@ -220,9 +219,11 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
   assign negative_over[pr]=!(&unpacked[30:17+pr]);
  end endgenerate
  assign positive_over[15:14]=0;assign negative_over[15:14]=0;
- wire [31:0] negated=-$signed(unpacked);
- reg [31:0] unp_value;
- always @*case(unpack_kind)1:unp_value=position;2:unp_value=normal;4:unp_value=unpacked;5:unp_value=negated;default:unp_value=unpacked;endcase
+ wire negate=unpack_kind==5;
+ wire [31:0] operand=unpack_kind==2?normal:unpacked;
+ wire [31:0] sum_l=unpack_kind==1?origin:(operand^{32{negate}});
+ wire [31:0] sum_r=unpack_kind==1?({22'd0,component}<<quant_shift):32'd0;
+ wire [31:0] unp_value=sum_l+sum_r+{31'd0,negate};
  wire raw_bound_front=!acc[47]&&(|acc[46:16]);
  wire bound_left=acc[53]&&!(&acc[52:32]);
  wire bound_right=!acc[53]&&((|acc[52:33])||(acc[32]&&(|acc[31:0])));
@@ -235,7 +236,7 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
  // Matrix response products seed half an output-Q8 ulp through the existing
  // clear mux. Only bit23 differs from the ordinary zero seed.
  wire [53:0] acc_input=acc_clear?{30'd0,(matrix_active&&control[70]),23'd0}:acc;wire [53:0] acc_next;
- shared_mac mac(.clk(clk),.reset(reset),.en(ce&&step&&(t32_active?t32_mul:mul_en)),.a(t32_constant?t32_a:mac_value),.b(t32_active&&control[3]?t32_b:((triangle_mode)?{{6{rq[29]}},rq[29:0]}:right)),.c(t32_active&&control[70]?t32_c:acc_input),.y(acc_next));
+ shared_mac mac(.clk(clk),.reset(reset),.en(ce&&step&&(t32_active?t32_mul:mul_en)),.a(t32_constant?t32_a:mac_value),.b(t32_active?t32_b:right),.c(t32_active?t32_c:acc_input),.y(acc_next));
  wire [17:0] normal16_pack={{2{pack_value[17]}},pack_value[17:2]};
  wire [17:0] packed_normal=normal18?pack_value[17:0]:normal16_pack;
  // Preserve the original normal16 low-two-bit discard before S12F10 RNE.
@@ -290,7 +291,7 @@ module shared_frontend #(parameter RESULT_COMPACT=0,parameter SP_COMPACT=0,param
   {fetch_index[3:0],read_slot} : {1'b1,fetch_index[0],export_epoch,attribute_ref};
  rp_results_split results(.clk(clk),.reset(reset),.ce(ce),
   .position_we(vwrite&&vfield<3),.export_we((vwrite&&vfield>=3)||(step&&t32_out)),
-  .position_wa({vfield[1:0],vid}),.export_wa(export_wa),.wd(t32_active?t32_data[35:0]:emit_data),.position_re(core_read),.position_ra(t32_active?t32_paddr:{1'b0,u_off[1:0],refs[5:0]}),
+  .position_wa({vfield[1:0],vid}),.export_wa(export_wa),.position_data(emit_data),.export_data(t32_active?t32_data[35:0]:emit_data),.position_re(core_read),.position_ra(t32_paddr),
   .export_re(export_read),.export_ra(export_addr),.position_q(pq),.export_q(export_q));
  // Coefficient high words have the same item address and synchronous read edge.
  iz_ram18 coefficient_high(clk,reset,ce,step&&t32_out,coefficient_wa,t32_data[53:36],

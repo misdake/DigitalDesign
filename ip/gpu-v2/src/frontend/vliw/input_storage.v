@@ -2,11 +2,11 @@
 // at {1,attribute,epoch,vertex}; T coefficients occupy rows below 256.
 // 每bank独立1W1R，Vertex与T原写地址和数据保持；读沿之后各Q独立保持。
 module rp_results_split(input clk,reset,ce,
- input position_we,export_we,input[7:0]position_wa,input[8:0]export_wa,input[35:0]wd,
+ input position_we,export_we,input[7:0]position_wa,input[8:0]export_wa,input[35:0]position_data,export_data,
  input position_re,input[8:0]position_ra,input export_re,input[8:0]export_ra,
  output[35:0]position_q,export_q);
- iz_ram36 positions(clk,reset,ce,position_we,{1'b0,position_wa},wd,position_re,position_ra,position_q);
- iz_ram36 exported(clk,reset,ce,export_we,export_wa,wd,export_re,export_ra,export_q);
+ iz_ram36 positions(clk,reset,ce,position_we,{1'b0,position_wa},position_data,position_re,position_ra,position_q);
+ iz_ram36 exported(clk,reset,ce,export_we,export_wa,export_data,export_re,export_ra,export_q);
 `ifndef SYNTHESIS
  always @(posedge clk)if(ce&&!reset)begin
   if(position_we&&position_wa[7:6]>=3)$fatal(1,"position write outside planes 0..2");

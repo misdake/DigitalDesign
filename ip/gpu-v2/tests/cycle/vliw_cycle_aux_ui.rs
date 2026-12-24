@@ -62,6 +62,7 @@ fn fields(e: &Engine, i: Input) -> Vec<Pin> {
         ("obs_initialized", s.initialized),
         ("obs_scan_done", s.scan_done),
         ("obs_pair_valid", s.pair_valid),
+        ("obs_ids_busy", s.ids_busy),
         ("obs_put", s.put),
         ("obs_get", s.get),
         ("obs_loader", s.loader),
@@ -100,8 +101,8 @@ fn fields(e: &Engine, i: Input) -> Vec<Pin> {
         ("obs_q_word", 5, s.q_word.into()),
         ("obs_task0", 9, s.task_tile[0].into()),
         ("obs_task1", 9, s.task_tile[1].into()),
-        ("obs_ids0", 16, s.ids[0].into()),
-        ("obs_ids1", 16, s.ids[1].into()),
+        ("obs_coverage0", 2, s.covered_sides[0].into()),
+        ("obs_coverage1", 2, s.covered_sides[1].into()),
     ] {
         add(n, w, v, true);
     }
@@ -130,8 +131,8 @@ fn source(p: &[Pin]) -> String {
         let path = match n {
             "task0" => "task_tile[0]",
             "task1" => "task_tile[1]",
-            "ids0" => "ids[0]",
-            "ids1" => "ids[1]",
+            "coverage0" => "covered_sides[0]",
+            "coverage1" => "covered_sides[1]",
             _ => n,
         };
         writeln!(s, "assign {}=dut.{path};", f.name).unwrap();
@@ -150,9 +151,12 @@ fn run(case: usize, abort: bool, double_start: bool) -> (Vec<Vec<Pin>>, Option<&
     };
     let mut grid = [255u8; 768];
     if case == 0 {
+        // Occupied neighbors outside the range must never reach the atlas loader.
+        grid[126] = 42;
         grid[127] = 1;
         grid[128] = 2;
         grid[130] = 3;
+        grid[131] = 43;
     }
     if case == 1 {
         grid[749] = 4;
@@ -164,7 +168,8 @@ fn run(case: usize, abort: bool, double_start: bool) -> (Vec<Vec<Pin>>, Option<&
         .collect();
     let mut e = Engine::default();
     let mut ram = [0u64; 512];
-    let mut q = 0;
+    // The descriptor and all subsequent grid/glyph reads share the same Q.
+    let mut q = (7u64 << 16) | 0x1234;
     let mut dma: Option<(u32, usize, usize)> = None;
     let mut terminals = std::collections::VecDeque::<(usize, bool)>::new();
     let mut rows = Vec::new();
@@ -191,8 +196,8 @@ fn run(case: usize, abort: bool, double_start: bool) -> (Vec<Vec<Pin>>, Option<&
             ce: !done && wall % 13 != 3 && wall % 13 != 4,
             start: wall == 1 || double_start && wall == 2,
             stop,
-            grid_base: 0x1234,
-            atlas_base: 7,
+            grid_base: q as u16,
+            atlas_base: (q >> 16) as u8 & 127,
             first_cell: first,
             last_cell: last,
             cp_ready: wall % 7 != 2,
@@ -224,9 +229,14 @@ fn run(case: usize, abort: bool, double_start: bool) -> (Vec<Vec<Pin>>, Option<&
         if i.ce && o.cp_read && i.cp_ready {
             q = ram[usize::from(o.cp_address)];
             if o.cp_address >= 128 {
-                let slot = usize::from((o.cp_address >> 6) & 1);
+                // Use the original grid as the oracle, independent of the
+                // current loader window and physical ping-pong slot.
                 let side = (o.cp_address >> 5) & 1;
-                let id = (e.state.ids[slot] >> (side * 8)) & 255;
+                let pair = (o.tile & 15) * 25 + (o.tile >> 4);
+                let cell = pair * 2 + side;
+                assert!((first..=last).contains(&cell));
+                let id = grid[usize::from(cell)];
+                assert_ne!(id, 255);
                 let a = (7 << 16)
                     + u32::from(id) * 256
                     + u32::from((o.cp_address >> 4) & 1) * 128
@@ -251,6 +261,10 @@ fn run(case: usize, abort: bool, double_start: bool) -> (Vec<Vec<Pin>>, Option<&
             }
         }
         if i.ce && o.work_valid && i.work_ready {
+            let sector = (first >> 7) + dma_count;
+            if sector <= last >> 7 {
+                assert_eq!(o.work_source, (0x1234 + u32::from(sector)) << 6);
+            }
             dma_count += 1;
             dma = Some((o.work_source * 2, usize::from(o.work_destination) * 4, 0));
         }
@@ -298,8 +312,10 @@ fn run(case: usize, abort: bool, double_start: bool) -> (Vec<Vec<Pin>>, Option<&
     )
 }
 fn root() -> std::path::PathBuf {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/gpu-cycle-aux")
+    let p = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("gpu-cycle-aux")
         .join(format!(
             "ui-{}",
             std::time::SystemTime::now()
@@ -345,6 +361,11 @@ fn ui_engine_matches_production_and_detects_ownership_mutations() {
             "atlas_q_address",
             "{1'b1,get,side,overlay_half,pixel[4:2],pixel[0]}",
             "{1'b0,get,side,overlay_half,pixel[4:2],pixel[0]}",
+        ),
+        (
+            "overwrite_unissued_glyphs",
+            "scan_read=!ids_busy&&can_scan",
+            "scan_read=can_scan",
         ),
         (
             "early_task_release",

@@ -20,7 +20,8 @@ module gpu_ui_grid(
  wire convert=active&&!initialized&&!pair_valid&&!stop;
  wire divide_step=convert&&scan>=9'd25;
  reg[1:0]valid,loaded;reg put,get,loader;
- reg[8:0]task_tile[0:1];reg[15:0]ids[0:1];
+ // IDs expire at atlas issue. Only the tile and coverage survive until writeback.
+ reg[8:0]task_tile[0:1];reg[1:0]covered_sides[0:1];reg ids_busy;
  reg[2:0]load_part;
  localparam WAIT_TASK=0,READ0=1,READ0_WAIT=2,READ1_WAIT=4,
   OVER0=5,WRITE0=6,WRITE0_WAIT=7;
@@ -30,14 +31,13 @@ module gpu_ui_grid(
  wire can_scan=initialized&&!scan_done;
  wire first_pair=scan==first_cell[9:1];
  wire last_pair=scan==last_cell[9:1];
- wire[15:0]selected_ids={
-  (last_pair&&!last_cell[0])?8'hff:window[15:8],
-  (first_pair&&first_cell[0])?8'hff:window[7:0]};
- wire push=ce&&active&&!stop&&can_scan&&pair_valid&&!valid[put]&&selected_ids!=16'hffff;
+ wire[1:0]present={(!last_pair||last_cell[0])&&window[15:8]!=8'hff,
+                   (!first_pair||!first_cell[0])&&window[7:0]!=8'hff};
  wire scan_step=ce&&active&&!stop&&can_scan&&pair_valid&&!valid[put];
- wire scan_read=can_scan&&!pair_valid&&!q_valid&&!overlay;
+ wire push=scan_step&&(|present);
+ wire scan_read=!ids_busy&&can_scan&&!pair_valid&&!q_valid&&!overlay;
  wire side=pixel[1];
- wire covered=side?(ids[get][15:8]!=8'hff):(ids[get][7:0]!=8'hff);
+ wire covered=covered_sides[get][side];
  wire pixel_read=overlay&&pixel<32&&covered;
  wire read_take=ce&&cp_re&&cp_ready;
  assign cp_re=active&&!stop&&(pixel_read||scan_read);
@@ -46,11 +46,11 @@ module gpu_ui_grid(
  assign pixel_half=q_half;assign pixel_word=q_word;assign pixels=cp_q;
  wire init_work=!initialized&&init_sector!=7;
  wire atlas_work=initialized&&valid[loader]&&!loaded[loader]&&load_part<4;
- wire[7:0]char_id=load_part[1]?ids[loader][15:8]:ids[loader][7:0];
- wire skip_part=atlas_work&&char_id==8'hff;
+ wire[7:0]char_id=load_part[1]?window[15:8]:window[7:0];
+ wire skip_part=atlas_work&&!covered_sides[loader][load_part[1]];
  assign work_valid=active&&!stop&&(init_work||(atlas_work&&!skip_part));
- // The initial grid base dies before scanning starts; reuse window's low16.
- assign work_source=init_work?{window[15:0]+{13'd0,init_sector},6'd0}:{atlas,char_id,load_part[0],6'd0};
+ // Descriptor Q is held until scanning starts, after grid DMA.
+ assign work_source=init_work?{grid_base+{13'd0,init_sector},6'd0}:{atlas,char_id,load_part[0],6'd0};
  assign work_destination=init_work?{2'd0,init_sector,2'd0}:{2'b01,loader,load_part[1:0],2'd0};
  wire work_take=ce&&work_valid&&work_ready;
  assign tile=task_tile[get];
@@ -65,7 +65,7 @@ module gpu_ui_grid(
    scan<=0;tile_column<=0;tile_row<=0;window<=0;pair_valid<=0;valid<=0;loaded<=0;put<=0;get<=0;loader<=0;
    load_part<=0;state<=WAIT_TASK;overlay<=0;overlay_half<=0;pixel<=0;
    q_valid<=0;q_pixel<=0;q_half<=0;q_word<=0;
-   task_tile[0]<=0;task_tile[1]<=0;ids[0]<=0;ids[1]<=0;
+   task_tile[0]<=0;task_tile[1]<=0;covered_sides[0]<=0;covered_sides[1]<=0;ids_busy<=0;
   end else begin
    if(ce)begin
     q_valid<=read_take;q_pixel<=pixel_read;
@@ -89,7 +89,10 @@ module gpu_ui_grid(
      else tile_column<=tile_column+1'b1;
      pair_valid<=0;
      if(last_pair)scan_done<=1;
-     if(push)begin valid[put]<=1;loaded[put]<=0;task_tile[put]<={tile_column,tile_row};ids[put]<=selected_ids;put<=!put;end
+     if(push)begin
+      valid[put]<=1;loaded[put]<=0;task_tile[put]<={tile_column,tile_row};
+      covered_sides[put]<=present;ids_busy<=1;put<=!put;
+     end
     end
     if(active)begin
      if(work_take&&init_work)begin
@@ -97,7 +100,10 @@ module gpu_ui_grid(
       else init_sector<=init_sector+1'b1;
      end
      if(!initialized&&!init_work&&dma_idle&&pair_valid)begin initialized<=1;pair_valid<=0;end
-     if(atlas_work&&(skip_part||work_take))load_part<=load_part+1'b1;
+     if(atlas_work&&(skip_part||work_take))begin
+      load_part<=load_part+1'b1;
+      if(load_part==3)ids_busy<=0;
+     end
      if(load_part==4&&dma_idle)begin loaded[loader]<=1;loader<=!loader;load_part<=0;end
      if(overlay&&pixel<32&&(!covered||read_take))pixel<=pixel+1'b1;
      if(overlay&&pixel==32)overlay<=0;
@@ -123,7 +129,7 @@ module gpu_ui_grid(
    endcase
    if(active&&stop&&dma_idle&&cmd_ready)begin active<=0;done<=1;overlay<=0;q_valid<=0;end
    if(start)begin
-    active<=1;done<=0;window[15:0]<=grid_base;atlas<=atlas_base;init_sector<=first_cell[9:7];initialized<=0;
+    active<=1;done<=0;ids_busy<=0;atlas<=atlas_base;init_sector<=first_cell[9:7];initialized<=0;
     scan<=first_cell[9:1];tile_row<=0;scan_done<=0;pair_valid<=0;valid<=0;loaded<=0;put<=0;get<=0;loader<=0;
     load_part<=0;state<=WAIT_TASK;overlay<=0;q_valid<=0;
    end
