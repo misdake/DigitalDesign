@@ -1116,6 +1116,27 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
         assert_eq!(injected, fault.is_some());
         let expected = if fault.is_some() { 0xf800 } else { 0x07e0 };
         assert_eq!(markers, vec![expected; 3], "latched status: {fault:?}");
+
+        // Fast-forwarding VBlank can skip the wait loops that pump the UART.
+        // Match the marker to each reported frame, including the final drain.
+        let uart = &sim
+            .cpu()
+            .device::<boot::SystemControlDevice>(boot::SYSTEM_CONTROL_DEVICE)
+            .unwrap()
+            .uart;
+        let marker_status = if fault.is_some() { 0x05 } else { 0x03 };
+        let (packets, partial) = uart.as_chunks::<11>();
+        assert!(partial.is_empty());
+        let mut previous = 0;
+        for packet in packets {
+            assert_eq!(&packet[..5], b"DDGD\x03");
+            let frame = u16::from_le_bytes([packet[6], packet[7]]);
+            assert!(frame > previous);
+            assert_eq!(packet[5], if frame <= 24 { 0x01 } else { marker_status });
+            assert_eq!(packet[4..].iter().fold(0, |a, b| a ^ b), 0);
+            previous = frame;
+        }
+        assert_eq!(previous, 27);
     }
 }
 

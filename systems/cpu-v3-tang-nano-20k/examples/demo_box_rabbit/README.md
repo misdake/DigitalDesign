@@ -156,7 +156,10 @@ Only successful presentation promotes that locked interval to the next display.
 The demo sets its final UI object and draws only the visible glyph range
 `[52,52+glyphs)`, initializing only intersecting packed words. Each frame's
 3D redraw removes old text. Descriptor reuse and button visibility remain.
-DDGD telemetry version3 reports a successfully presented frame's locked rendering
+
+### UART status
+
+DDGD telemetry version 3 reports a successfully presented frame's locked rendering
 interval in raw microseconds. Immediately after present returns, the next loop
 reads input before preparing that report. Bytes are sent nonblocking, one at a
 time, only while GPU/present remains pending. An unusually short frame or slow
@@ -164,10 +167,25 @@ UART preserves an in-flight complete packet and may omit a success report; the
 reported frame count makes omissions observable. Error reporting drains the
 previous packet and reliably sends the error before halting. Bounded test exit
 may drain remaining reports. There is no report wait between present return and
-the next input read. Packet length/checksum/status/completed count are unchanged;65535 denotes
-an overrange interval and is not a valid displayed duration. The2000ms
-polling budgets and20ms button debounce retain the independent millisecond
+the next input read.
+
+Each packet contains `DDGD`, version 3, status, a little-endian 16-bit completed
+frame count, a little-endian 16-bit duration, and the XOR of bytes 4 through 9.
+Check status bit 7 for a timeout before reading the marker bits.
+
+| Status at byte 5 | Meaning |
+| --- | --- |
+| `0x01` | Frame presented during the first 24 checks or with verification disabled |
+| `0x03` | Frame presented with a green marker, all startup checks passed |
+| `0x05` | Frame presented with a red marker, at least one startup check failed |
+
+Each subsequent report repeats the marker, so a late listener can read the
+result. Check that the frame count advances to detect a freeze.
+A duration of 65535 denotes an overrange interval. The 2000 ms
+polling budgets and 20 ms button debounce retain the independent millisecond
 clock. No full scene or image comparison is required for timer validation.
+
+### Asset layout
 
 | Allocation | Physical byte base | Contents |
 | --- | --- | --- |

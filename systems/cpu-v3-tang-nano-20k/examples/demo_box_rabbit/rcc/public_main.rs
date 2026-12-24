@@ -50,6 +50,11 @@ static REPORT: DemoReport = DemoReport {
     bytes: Buf::new([0; 11]),
     cursor: 0,
 };
+// DDGD v3 bit 0 confirms presentation. The other bits describe the
+// marker actually included in this frame, including after frame wrap.
+const PRESENTED: u16 = 1;
+const MARKER_GREEN: u16 = 2;
+const MARKER_RED: u16 = 4;
 fn demo_report_queue(status: u16, frame: u16, us: u16) {
     REPORT.bytes[0u16] = 68;
     REPORT.bytes[1u16] = 68;
@@ -361,6 +366,7 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
     let mut frame: u16 = 0;
     let mut checked_frames: u16 = 0;
     let mut timing_failed = false;
+    let mut report_status = PRESENTED;
     let mut slice_start: u16 = 0;
     let mut observed: u16 = 65535;
     let mut completed = false;
@@ -370,7 +376,7 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
         gamepad_capture();
         let input = gamepad_take_frame();
         if completed && REPORT.cursor == 11 {
-            demo_report_queue(1, frame, observed);
+            demo_report_queue(report_status, frame, observed);
         }
         dev_send(SYSTEM_CONTROL_DEVICE, SYSCTL_LED, frame & 31);
         dev_send(7, 1, DemoPhase::FrameStart as u16);
@@ -477,8 +483,10 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
             let show_status = verify && !checking;
             if show_status {
                 let mut glyph: u8 = 253;
+                report_status = PRESENTED | MARKER_GREEN;
                 if timing_failed {
                     glyph = 254;
+                    report_status = PRESENTED | MARKER_RED;
                 }
                 grid.write_glyph(48, 14, glyph);
                 grid.write_glyph(49, 14, glyph);
@@ -534,7 +542,7 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
     static_buffer.reset();
     demo_report_drain();
     if completed {
-        demo_report_queue(1, frame, observed);
+        demo_report_queue(report_status, frame, observed);
         demo_report_drain();
     }
     halt(0x600d);
