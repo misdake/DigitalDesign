@@ -99,7 +99,7 @@ fn vehicle_detail(car: &driving::Car, view: &Mat3x4) -> VehicleDetail {
         return VehicleDetail::Hidden;
     }
     // Match the particle cutoff. At 256 px focal length one source unit
-    // covers fewer than four pixels here. Keep the two silhouette parts.
+    // covers fewer than four pixels here. Keep both tracks at their base phase.
     if z >= fix!(65) * fix32::from_words(MAP_SCALE_LO, MAP_SCALE_HI) {
         return VehicleDetail::Distant;
     }
@@ -380,9 +380,14 @@ impl Renderer {
                 let effects = car.effects.as_ptr();
                 self.models.publish_vehicle_part(body, parts[0u16] | styling, view);
                 self.models.publish_vehicle_part(car.effects, parts[1u16] | styling, view);
-                if detail != VehicleDetail::Distant || shell {
+                let right = unsafe { car.tracks.as_ptr().add(24).as_u16_array() };
+                if detail == VehicleDetail::Distant && !shell {
+                    // Phase zero is the base draw. Inactive cars already have
+                    // rigid track transforms, so no suspension or patch work.
+                    self.models.publish_vehicle_part(car.tracks, parts[3u16] | styling, view);
+                    self.models.publish_vehicle_part(right, parts[4u16] | styling, view);
+                } else {
                     let gun = unsafe { effects.add(24).as_u16_array() };
-                    let right = unsafe { car.tracks.as_ptr().add(24).as_u16_array() };
                     let attachment0 = unsafe { effects.add(48).as_u16_array() };
                     let attachment1 = unsafe { effects.add(72).as_u16_array() };
                     self.models.publish_vehicle_part(gun, parts[2u16] | styling, view);
