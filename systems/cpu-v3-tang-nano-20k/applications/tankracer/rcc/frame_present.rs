@@ -49,5 +49,10 @@ impl FramePresent {
         let now = self.display.frame_index();
         crate::vblank_stats::record(now - self.last_flip, crate::race_timing::VBLANKS);
         self.last_flip = now;
+        // One byte per completed present. At 30 FPS successive display indices
+        // normally differ by two modulo 256. Never wait for a busy transmitter.
+        if dev_recv(SYSTEM_CONTROL_DEVICE, SYSCTL_UART_STATUS) & 1 == 0 {
+            dev_send(SYSTEM_CONTROL_DEVICE, SYSCTL_UART_TX_DATA, now & 255);
+        }
     }
 }
