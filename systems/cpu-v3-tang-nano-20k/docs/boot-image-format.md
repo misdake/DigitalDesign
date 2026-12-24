@@ -181,10 +181,16 @@ tracked by producer inputs.
 
 ## Transfers and completion
 
-The loader reads the signature and one 8-byte command at a time, waiting for
-each SPI transaction's done before interpretation. COPY performs one continuous
-SPI read of its payload. A byte is consumed exactly once on valid/ready.
-ZERO bypasses Flash and selects a constant zero word.
+The fitted board sends one SPI READ (03h) at byte `0x100000`. CS remains
+asserted until END or failure. The loader requests the four signature bytes,
+each eight-byte command and each COPY payload in order. Before reading a record
+the reader deducts its entire length from the 7 MiB Flash budget, in 16-bit
+words. Odd lengths and requests beyond the budget fail before the first byte.
+ZERO needs only its command and writes constant zero words.
+
+The loader accepts one byte on each valid/ready handshake. SCK pauses low
+between bytes while the loader processes a command or waits for memory.
+No speculative Flash read crosses a record boundary.
 
 Both operations use the existing arbiter DMA narrow write client. The loader
 holds one 16-bit word, never issues a successor before the current response,
@@ -192,8 +198,10 @@ and advances its target and remaining count only on a successful response.
 Counter contents after entering FAILED are unspecified; an error response never
 authorizes a subsequent write, command or completion publication.
 No additional arbiter owner, phase mux, FIFO, 32-byte buffer or burst writer
-is added. SPI done and the final write response are independent; both must
-complete COPY. Per-transaction SPI done state is cleared at each new start.
+is added. On the board, accepting a byte completes its serial transfer.
+The loader counts bytes and waits for the final memory response before
+reading the next command. Its standalone test also covers delayed completion
+from a transaction-oriented Flash peer.
 
 ~~~mermaid
 flowchart LR
@@ -251,9 +259,8 @@ The default fitted SPI divider remains 2: nominal 13.5-MHz active SCK from the
 SCK and byte transfer pause under backpressure. This does not imply a factor
 of two improvement in whole-boot latency.
 
-The SPI half-period counter is sized from its specialization rather than
-reserving 32 bits: the default divider 2 requires one bit. Its terminal
-comparison, SCK edges, backpressure and final-byte completion are unchanged.
+A seven-bit counter times the 32 command/address bits and reuses its low
+bits for each data byte. The faster setting advances twice as far per cycle.
 
 Protocol simulation uses a 6.5-ns Flash output-delay reference without board
 or FPGA I/O delay. It is not physical timing qualification for an unidentified

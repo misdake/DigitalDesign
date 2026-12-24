@@ -1,25 +1,21 @@
 # Raw SD SPI device and CPU driver
 
-This is an opt-in load-time prototype. `hardware::SdSpiDevice` implements a
+`hardware::SdSpiDevice` implements a
 Device1 serial register interface and `rcc/sd_raw.rs` implements raw SDSC, SDHC and SDXC
 sector access in CPU software. There is no filesystem,
 SDRAM DMA, interrupt, streaming scheduler or hardware SD-command state machine.
 
 ## Build selection
 
-Enable `sd-spi` on the **board** to include the shifter and route the four
-card pins. The default board leaves Device1 unassigned. Only run the driver
-on a board built with this feature. Export a project with:
+The default board includes `sd-spi`, writable geometry and packed loop audio.
+Export the complete board with the following command.
 
 ```powershell
-cargo run --release -p cpu-v3-tang-nano-20k --features sd-spi --bin cpu-v3-system -- target/sd-board
+cargo run --release -p cpu-v3-tang-nano-20k --bin cpu-v3-system -- target/sd-board
 ```
 
-For the full geometry and audio configuration, enable all three features:
-
-```powershell
-cargo run --release -p cpu-v3-tang-nano-20k --features sd-spi,geometry-control-upload,packed-loop-audio --bin cpu-v3-system -- target/sd-board-full
-```
+For a board without card pins, use `--no-default-features --features geometry-control-upload,packed-loop-audio`.
+This leaves Device 1 unassigned. Only use the driver with a matching SD-capable bitstream.
 
 Recheck timing, rendering, audio and card I/O for each new bitstream. A green rendering marker alone does not test packed audio.
 

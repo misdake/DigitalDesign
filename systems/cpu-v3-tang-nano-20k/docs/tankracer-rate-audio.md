@@ -1,9 +1,9 @@
 # Tank Racer packed-loop audio
 
 Select `--rate-audio engine-sequence` for a live 30 FPS build with a
-variable-speed engine and shield, plus the fixed start sequence. Enable
-`geometry-control-upload,packed-loop-audio` in the simulator. Use matching
-gateware on the board. Without a rate profile the game uses PCM16.
+variable-speed engine and shield, plus the fixed start sequence. The system defaults to
+`geometry-control-upload,packed-loop-audio` for RTL, SIM and EMU. An older
+PCM-only bitstream will misinterpret paired samples as PCM16. Without a rate profile the game uses PCM16.
 
 ## Hardware contract
 
@@ -168,7 +168,8 @@ contact priority, start pause/resume and phase-reset transitions with fixed boun
 Pinned RTL consumes actual packed engine/shield/start bytes under step changes,
 wrap, step zero, backpressure, gain/clipping and ordinary mode transitions.
 
-The `packed-loop-audio` feature adds decoding and persistent phase to the actual
+The `packed-loop-audio` feature selects the two rate lanes in the exported RTL
+and adds decoding and persistent phase to the
 functional Display used by SIM and EMU. Audio peeks are pure; `advance_frame`
 advances phase. Unit tests retain legacy PCM behavior and verify independent
 rate lanes and reset/preserve rules. The ignored host parity test accepts

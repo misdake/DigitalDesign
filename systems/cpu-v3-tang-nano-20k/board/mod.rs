@@ -1,4 +1,5 @@
 // Production board composition, shared by the normal CLI and qualification entry.
+mod flash_stream;
 use askama::Template;
 use cpu_v3::{CpuV3Core, CpuV3DataCache, CpuV3InstructionCache, CpuV3InstructionFetchQueue};
 use cpu_v3_tang_nano_20k::display::ACTIVE_DISPLAY_CONFIG;
@@ -10,9 +11,10 @@ use digital_design_circuit::CircuitWires;
 use digital_design_hardware::{Hardware, HardwareIdentity, Module, VerilogDependency};
 use digital_design_hardware_gowin::sdram_memory_controller::StreamingSdramPort;
 use digital_design_hardware_gowin::{
-    ErasedSpiFlashImage, GowinModuleProject, ResourceCountExpectation, SpiFlashReader, TangNano20K,
-    TangNano20KBootHdmiStreamDs2Inputs, TangNano20KBootHdmiStreamDs2Outputs, TangNano20KVideoMode,
+    GowinModuleProject, ResourceCountExpectation, TangNano20K, TangNano20KBootHdmiStreamDs2Inputs,
+    TangNano20KBootHdmiStreamDs2Outputs, TangNano20KVideoMode,
 };
+use flash_stream::BootFlashStream;
 use std::cell::{Cell, RefCell};
 #[derive(Template)]
 #[template(path = "top.v", escape = "none")]
@@ -29,7 +31,6 @@ const SPI_HALF_PERIOD: u64 = match option_env!("CPU_V3_SPI_HALF_PERIOD") {
         (bytes[0] - b'0') as u64
     }
 };
-type FittedFlashReader = SpiFlashReader<ErasedSpiFlashImage, 8_388_608, SPI_HALF_PERIOD>;
 type SystemControl = SystemControlDevice<469, 54000>;
 thread_local! {static TEST_IMAGE:RefCell<Option<(Vec<u8>,bool,u16)>>=const{RefCell::new(None)};}
 thread_local! {static TEST_ERROR_CODE:Cell<u8>=const{Cell::new(1)};}
@@ -77,6 +78,7 @@ impl Module for CpuV3System {
                 "__ARBITER__",
                 CpuV3MemoryArbiter::verilog_identity().module_name(),
             ),
+            ("__SPI_HALF_PERIOD__", SPI_HALF_PERIOD.to_string()),
             ("__DS2__", DualShock2::verilog_identity().module_name()),
             ("__SD_SPI__", SdSpiDevice::verilog_identity().module_name()),
             ("__GPU__", CpuV3Gpu::verilog_identity().module_name()),
@@ -90,7 +92,7 @@ impl Module for CpuV3System {
             ),
             (
                 "__FLASH_READER__",
-                FittedFlashReader::verilog_identity().module_name(),
+                BootFlashStream::verilog_identity().module_name(),
             ),
             (
                 "__SHARED_SDRAM_PORT__",
@@ -116,7 +118,7 @@ impl Module for CpuV3System {
             VerilogDependency::new::<DualShock2>("u_ds2"),
             VerilogDependency::new::<SystemControl>("u_sysctl"),
             VerilogDependency::new::<SingleBootLoader>("u_boot_loader"),
-            VerilogDependency::new::<FittedFlashReader>("u_flash"),
+            VerilogDependency::new::<BootFlashStream>("u_flash"),
             VerilogDependency::new::<StreamingSdramPort>("u_shared_sdram_port"),
             VerilogDependency::new::<FramebufferHdmi>("u_display"),
         ];

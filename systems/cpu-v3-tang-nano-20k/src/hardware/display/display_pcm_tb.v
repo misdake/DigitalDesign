@@ -67,6 +67,28 @@ initial begin
    end
    if(status[2]!==(pass==2))$fatal(1,"boundary queue mismatch %d",pass);
  end
+__PACKED_TEST__
+`ifdef CHECK_PACKED_LOOP
+ // The first block of an ordinary page cannot distinguish a packed table.
+ // Check two different windows beyond page zero, with the consumer stalled.
+ reset=1;step;reset=0;
+ send(6,4096+24);send(6,1024+19);send(6,2048+20);send(6,4096+3072+88);
+ dut.phase0=27'h3570000;dut.phase3=27'h6a10000;
+ send(7,1);
+ for(v=0;v<4;v=v+1)begin
+   case(v)
+     0: expect_addr=(24<<12)+(11'h357<<4);
+     1: expect_addr=19<<12;
+     2: expect_addr=20<<12;
+     3: expect_addr=(88<<12)+(11'h6a1<<4);
+   endcase
+   while(!req)step;
+   repeat(2)begin step;if(addr!==expect_addr)$fatal(1,"packed window %d: %h",v,addr);end
+   ready=1;step;ready=0;
+   for(j=0;j<4;j=j+1)begin valid=1;last=j==3;step;valid=0;last=0;end
+ end
+ if(dut.packed_mode!==2'b11)$fatal(1,"packed flags");
+`endif
  send(6,55);
  reset=1;step;reset=0;init_pages(11);
  while(!req)step;

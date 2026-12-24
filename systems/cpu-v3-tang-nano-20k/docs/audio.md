@@ -5,7 +5,12 @@ mixes it and inserts HDMI data islands in horizontal blanking. Software supplies
 physical page numbers and left/right gains. A static loop needs no CPU work after
 startup. A stream needs one pointer update per voice per 85.33 ms.
 
-## Prepare a clip
+The default board, SIM and EMU also support [variable-speed loops](tankracer-rate-audio.md)
+on voices 0 and 3. These use a 64 KiB table of signed 8-bit endpoint pairs
+aligned to eight pages. PCM16 remains available on all four voices. On a
+build without `packed-loop-audio`, leave bit 12 of Display.6 clear.
+
+## Prepare a PCM16 clip
 
 Convert to 48,000 signed little-endian 16-bit samples per second, one channel,
 without a file header. Place the bytes in SDRAM on an 8192-byte boundary. Pad the
@@ -26,9 +31,10 @@ reserved bits to zero. Voice numbers range from 0 to 3.
 | Access | Encoding | Effect |
 | --- | --- | --- |
 | Write 5 | voice [15:12], right [11:6], left [5:0] | Update one gain pair through a shared mailbox. Busy writes are dropped. |
-| Write 6 | reserved [15:12], voice [11:10], page [9:0] | Set the initial address before start or queue one replacement after start. Full slots ignore writes. |
+| Write 5 | 4 or 5 [15:12], step [11:0] | Set Q0.13 step for voice 0 or 3 respectively. Shares the gain mailbox. |
+| Write 6 | reserved [15:13], packed [12], voice [11:10], page [9:0] | Set the initial address before start or queue one replacement after start. Full slots ignore writes. |
 | Write 7 | 1 by convention | Any write starts the reader. Writing zero also starts it. Only reset restores initial addressing. |
-| Read 7 | block [15:8], reserved [7:6], queued [5:2], underrun [1], gain busy [0] | Bit 2 corresponds to voice 0. The DMA block counter leads playback. |
+| Read 7 | block [15:8], reserved [7:6], queued [5:2], underrun [1], mailbox busy [0] | Bit 2 corresponds to voice 0. The DMA block counter leads playback. |
 
 The following RCC example assumes the loader has placed music at byte address
 0x020000 and a zero page at 0x3f0000. Even muted voices need valid addresses.

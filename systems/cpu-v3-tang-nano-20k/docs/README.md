@@ -4,9 +4,13 @@ These documents describe the fitted CPU V3 system. Reusable ISA and processor-IP
 the [`ip/cpu-v3` documentation](../../../ip/cpu-v3/docs/README.md). Gowin primitive references
 live in [`hardware/vendor/gowin/doc`](../../../hardware/vendor/gowin/doc/README.md).
 
+The default board includes writable geometry programs, two variable-speed
+audio voices and an SD SPI port. The host simulator does not mount a card by default.
+Use `--no-default-features` only when deliberately building a reduced system.
+
 ## Documents
 
-- [Raw SD SPI device](sd-card.md) covers the optional `sd-spi` Device1 shifter, CPU-driven SDSC/SDHC/SDXC sector reads and writes and model boundary.
+- [Raw SD SPI device](sd-card.md) covers the `sd-spi` Device1 shifter, CPU-driven SDSC/SDHC/SDXC sector reads and writes and model boundary.
 
 - [HDMI audio](audio.md) covers PCM assets, Display commands, scheduling and the hardware data path.
 - [Tank Racer rate preparation](tankracer-rate-audio.md) covers opt-in packed-loop profiles, playback semantics, functional SIM/EMU support and pending hardware qualification.

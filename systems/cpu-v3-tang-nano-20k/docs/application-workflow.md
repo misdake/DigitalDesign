@@ -113,8 +113,8 @@ Tank Racer replays a layout for [20 FPS](../applications/tankracer/layout-20fps.
 [30 FPS with PCM16](../applications/tankracer/layout-30fps.json) or
 [30 FPS with the packed engine and countdown](../applications/tankracer/layout-30fps-engine-sequence.json).
 Use live input and the same audio profile for baseline, training and replay.
-For the packed layout select `--rate-audio engine-sequence` and enable
-`geometry-control-upload,packed-loop-audio` in the simulator. See
+For the packed layout select `--rate-audio engine-sequence` and keep the default
+`geometry-control-upload,packed-loop-audio` features in simulator and board builds. See
 [packed-loop audio](tankracer-rate-audio.md) for the memory and playback contract.
 Layouts move complete functions without padding. GPU debug builds skip this pass.
 

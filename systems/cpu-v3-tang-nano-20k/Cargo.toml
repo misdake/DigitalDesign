@@ -21,6 +21,7 @@ askama = { version = "0.14", default-features = false, features = ["config", "de
 minifb = { version = "0.24", optional = true }
 
 [features]
+default = ["geometry-control-upload", "packed-loop-audio", "sd-spi"]
 sd-spi = ["digital-design-hardware-gowin/sd-spi"]
 packed-loop-audio = []
 geometry-control-upload = ["gpu-v2/geometry-control-upload"]

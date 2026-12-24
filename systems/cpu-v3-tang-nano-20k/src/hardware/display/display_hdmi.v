@@ -87,22 +87,41 @@ reg[1:0] psync=0,async_ack=0;
 (* syn_ramstyle="distributed_ram" *) reg[11:0] volume[0:15];
 
 reg missed=0;reg [1:0] missed_sync=0;
-// Display.6 before enable sets initial page. After enable queues replacement: {reserved[3:0], voice[1:0], physical_page[9:0]}.
+// Display.6 queues {reserved[2:0], packed_loop, voice[1:0], physical_page[9:0]}.
 // Only inactive entries are writable. Four independent queues share one LUT RAM.
-(* syn_ramstyle="distributed_ram" *) reg [9:0] pages[0:15];
+(* syn_ramstyle="distributed_ram" *) reg [10:0] pages[0:15];
 reg [3:0] active_page=0, queued=0;
 wire [1:0] writer=device_write_data[11:10];
 wire enqueue=base_we && enabled && !queued[writer];
 wire [3:0] new_entries=enqueue ? (4'b0001 << writer) : 4'b0000;
-wire [9:0] pcm_page=pages[{1'b0,active_page[voice],voice}];
+`ifdef CPU_V3_PACKED_LOOP_AUDIO
+wire [10:0] active_addr=pages[{1'b0,active_page[voice],voice}];
+wire [9:0] pcm_page=active_addr[9:0];
+// Loop pages are aligned to 8 pages. The consumer freezes both phase
+// pointers before release_bank and until loaded crosses back.
+reg [26:0] phase0=0,phase3=0;
+reg [1:0] packed_mode=0;
+wire rate_mode=active_addr[10] && (voice==0 || voice==3);
+wire [10:0] read_window=voice[0]?phase3[26:16]:phase0[26:16];
+wire [21:0] pcm_addr={pcm_page[9:3],rate_mode?read_window:{pcm_page[2:0],block_no},4'b0};
+wire pcm_end=aburst&&memory_data_valid&&memory_last&&beat_index==3&&!memory_error;
+always @(posedge clk) begin
+ if(reset) packed_mode<=0;
+ else if(pcm_end)begin
+   if(voice==0)packed_mode[0]<=rate_mode;
+   if(voice==3)packed_mode[1]<=rate_mode;
+ end
+end
+`else
+wire [9:0] pcm_page=pages[{1'b0,active_page[voice],voice}][9:0];
 wire [21:0] pcm_addr={pcm_page,block_no,4'b0};
 wire pcm_end=aburst&&memory_data_valid&&memory_last&&beat_index==3&&!memory_error;
-
+`endif
 // Publish queued entries only after the entire final quartet has returned.
 // A simultaneous new write stays pending for the following wrap.
 wire page_end=pcm_end && voice==3 && (&block_no);
 always @(posedge clk) begin
-  if(base_we && !queued[writer]) pages[{1'b0,enabled ^ active_page[writer],writer}]<=device_write_data[9:0];
+  if(base_we && !queued[writer]) pages[{1'b0,enabled ^ active_page[writer],writer}]<={device_write_data[12],device_write_data[9:0]};
   if(reset) begin
     queued<=0;
     active_page<=0;
@@ -348,6 +367,57 @@ reg mixing=0;
 
 // 4 voices x 6 bit planes, L0 R0 L1 R1 begin at H=20/52/84/116.
 wire [3:0] lane={2'b0,h_count[1:0]};
+`ifdef CPU_V3_PACKED_LOOP_AUDIO
+// 16 overlapping pairs per burst, stride 8. An unsigned Q0.13
+// step below 0.5 keeps the last index below 8 + 15/2.
+// H4/12 and 44/76 issue four extra reads in the mixer gaps.
+// Each contains the two signed 8-bit endpoints of one linear segment.
+wire prep=h_count==4||h_count==12||h_count==44||h_count==76;
+wire which=h_count==12||h_count==76;
+wire [11:0] coeff=volume[prep?{3'b010,which}:lane];
+wire [26:0] phase=phase0;
+wire [26:0] advanced=phase0+coeff;
+reg first0=0,first3=0;
+wire [3:0] offset={phase[16]^(which?first3:first0),phase[15:13]};
+wire [8:0] sound_read={5'b11001,prep?{{2{which}},offset[3:2]}:{lane[1:0],pair_idx[2:1]}};
+wire reading=h_count<144;
+reg [1:0] half;
+reg special_read;
+wire [31:0] samples=(special_read?half[1]:pair_bank)?line_read_data_b:line_read_data_a;
+reg [11:0] vol;
+reg [2:0] digit;
+reg [1:0] part;
+wire [15:0] endpoints=(special_read?half[0]:part[1])?samples[31:16]:samples[15:0];
+reg [6:0] fraction;
+reg [15:0] hold_pair;
+
+reg [14:0] mix0=0,mix3=0,delayed;
+wire signed [7:0] point=fraction[0]?hold_pair[15:8]:hold_pair[7:0];
+wire signed [18:0] sum_next;
+wire [14:0] interpolated=sum_next[15:1];
+always @(posedge pixel_clock)begin
+ special_read<=prep;
+ if(prep)begin half<=offset[1:0];fraction<=phase[12:6];end
+ else if(!special_read)fraction<=fraction>>1;
+ if(special_read)hold_pair<=endpoints;
+ if(h_count==12||h_count==52)delayed<=interpolated;
+ if(h_count==20||h_count==84)mix0<=delayed;
+ if(h_count==20||h_count==84)mix3<=interpolated;
+ if(pixel_reset)begin phase0<=0;phase3<=0;first0<=0;first3<=0;end
+ else if(mixing)begin
+   if(prep)begin
+     phase0<=phase3;
+     phase3<=packed_mode[which]?advanced:0;
+   end
+   if(h_count==150 && pair_idx==7)begin first0<=phase0[16]; first3<=phase3[16];end
+ end
+end
+wire [15:0] ordinary=endpoints;
+wire use0=h_count[1:0]==1 && packed_mode[0];
+wire use3=h_count[1:0]==0 && packed_mode[1];
+wire [15:0] samp=({16{use0}} & {mix0,1'b0}) | ({16{use3}} & {mix3,1'b0})
+               | ({16{!(use0||use3)}} & ordinary);
+`else
 wire [8:0] sound_read={5'b11001,lane[1:0],pair_idx[2:1]};
 wire reading=h_count<144;
 wire [31:0] samples=pair_bank?line_read_data_b:line_read_data_a;
@@ -355,10 +425,23 @@ reg [11:0] vol;
 reg [2:0] digit;
 reg [1:0] part;
 wire [15:0] samp=part[1]?samples[31:16]:samples[15:0];
+wire [11:0] coeff=volume[lane];
+`endif
 wire [5:0] gain=part[0]?vol[11:6]:vol[5:0];
 wire signed [18:0] prod=gain[digit]?{{3{samp[15]}},samp}:19'd0;
 reg signed [18:0] sum;
+`ifdef CPU_V3_PACKED_LOOP_AUDIO
+// The otherwise idle mixer adder interpolates one signed pair in seven steps.
+wire interp_time=(h_count<=20 || (h_count[4:0]>=13 && h_count[4:0]<=20));
+wire signed [18:0] input_a=(special_read||h_count[4:0]==21)?19'sd0:
+   (interp_time||h_count[1:0]==1)?$signed({sum[18],sum[18:1]}):sum;
+wire signed [18:0] input_b=special_read?{{3{endpoints[7]}},endpoints[7:0],8'd0}:
+    interp_time?{{4{point[7]}},point,7'd0}:prod;
+assign sum_next=input_a+input_b;
+wire signed [18:0] next_sum=sum_next;
+`else
 wire signed [18:0] next_sum=(h_count[4:0]==21 ? 19'sd0 : h_count[1:0]==1 ? $signed({sum[18],sum[18:1]}) : sum)+prod;
+`endif
 wire overflow=!( (&next_sum[18:16]) || !(|next_sum[18:16]) );
 reg [17:0] left_pcm,right_pcm;
 wire [17:0] packet=h_count[4]?right_pcm:left_pcm;
@@ -453,7 +536,7 @@ always @(posedge pixel_clock) begin
        if(primed&&due&&!ready_pcm) missed<=1;
        slot_due<=due;
     end
-    vol<=volume[lane];
+    vol<=coeff;
     digit<=h_count[4:2]-3'd5;
     part<=h_count[6:5]-(!h_count[4]);
     sum<=next_sum;
@@ -473,7 +556,8 @@ always @(posedge pixel_clock) begin
 end
 
 // Pixel source and palette lookup.
-wire [31:0] source_pair = pair_bank ? line_read_data_b : line_read_data_a;
+// Endpoint selection only overrides the shared bank mux during horizontal blanking.
+wire [31:0] source_pair = samples;
 wire [5:0] source_r0 = {source_pair[15:11],source_pair[15]};
 wire [5:0] source_r1 = {source_pair[31:27],source_pair[31]};
 wire [5:0] raw_g0 = raw_pair[10:5], raw_g1 = raw_pair[26:21];

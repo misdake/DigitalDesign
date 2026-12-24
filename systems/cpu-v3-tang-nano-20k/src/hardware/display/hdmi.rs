@@ -79,15 +79,18 @@ impl Module for FramebufferHdmi {
 }
 
 fn verilog_source_for(config: &DisplayConfig) -> Option<String> {
-    Some(
-        include_str!("display_hdmi.v")
-            .replace("__TMDS_PRECODE_BITS__", &TMDS_PRECODE_BITS.to_string())
-            .replace("__DISPLAY_CONFIG__", &config.verilog_localparams())
-            .replace(
-                "__LINE_BUFFER__",
-                &DisplayLineBuffer::verilog_identity().module_name(),
-            ),
-    )
+    let source = include_str!("display_hdmi.v")
+        .replace("__TMDS_PRECODE_BITS__", &TMDS_PRECODE_BITS.to_string())
+        .replace("__DISPLAY_CONFIG__", &config.verilog_localparams())
+        .replace(
+            "__LINE_BUFFER__",
+            &DisplayLineBuffer::verilog_identity().module_name(),
+        );
+    Some(if cfg!(feature = "packed-loop-audio") {
+        format!("`define CPU_V3_PACKED_LOOP_AUDIO\n{source}\n`undef CPU_V3_PACKED_LOOP_AUDIO\n")
+    } else {
+        source
+    })
 }
 
 fn verilog_testbench_for(config: &DisplayConfig) -> Option<String> {
@@ -131,6 +134,15 @@ mod tests {
         };
         assert_eq!(amount(ResourceKind::Bsram18K), 2);
         assert_eq!(amount(ResourceKind::SsramBit), 0);
+    }
+
+    #[test]
+    fn exported_audio_matches_the_display_model() {
+        let source = verilog_source_for(&ACTIVE_DISPLAY_CONFIG).unwrap();
+        assert_eq!(
+            source.starts_with("`define CPU_V3_PACKED_LOOP_AUDIO"),
+            cfg!(feature = "packed-loop-audio")
+        );
     }
 
     #[test]
@@ -215,7 +227,14 @@ mod tests {
                 .map(|s| s.replace("FramebufferHdmi", "FramebufferHdmiPcm"))
         }
         fn verilog_testbench() -> Option<String> {
-            Some(include_str!("display_pcm_tb.v").to_string())
+            Some(include_str!("display_pcm_tb.v").replace(
+                "__PACKED_TEST__",
+                if cfg!(feature = "packed-loop-audio") {
+                    "`define CHECK_PACKED_LOOP"
+                } else {
+                    ""
+                },
+            ))
         }
         fn verilog_dependencies() -> Vec<VerilogDependency> {
             FramebufferHdmi::verilog_dependencies()
