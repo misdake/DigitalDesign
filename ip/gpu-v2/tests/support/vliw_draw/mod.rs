@@ -77,7 +77,7 @@ pub fn run(case: Case) -> Run {
         code[1] = Command::dma_local(0x11000, 368, 128).unwrap().0;
         code[5] = Command::set_scene().0;
         code[6] = Command::set_material(332).unwrap().0;
-        code[10] = Command::draw_world_billboard(1, true).unwrap().0;
+        code[10] = Command::draw_world_meshlet(1).unwrap().0;
     }
     match case.bad {
         Some("missing_stored") => code[3] = 0,
@@ -219,7 +219,7 @@ pub fn run(case: Case) -> Run {
                 );
             } else {
                 assert_eq!(o.bindings.code, 12);
-                assert!(o.bindings.world_transform && o.bindings.billboard_vertical);
+                assert!(o.bindings.world_transform);
                 response = 0;
             }
             assert_eq!((o.bindings.color_base, o.bindings.depth_base), (2048, 2560));
@@ -350,7 +350,6 @@ pub fn fields(e: &Edge) -> Vec<Pin> {
     pin!("depth_base", 14, c.depth_base, true);
     pin!("mesh_color", 32, c.mesh_color, true);
     pin!("world_transform", 1, c.world_transform, true);
-    pin!("billboard_vertical", 1, c.billboard_vertical, true);
     pin!("specular", 24, c.specular, true);
     pin!("depth_func", 3, c.depth_func, true);
     pin!("depth_write", 1, c.depth_write, true);

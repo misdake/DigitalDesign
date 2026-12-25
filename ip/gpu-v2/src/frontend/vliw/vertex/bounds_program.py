@@ -11,8 +11,8 @@ FIELDS = dict(emit=(38, 2), cfg_we=(14, 1), l=(0, 2), r=(2, 2), u=(4, 5), cfgoff
               workwe=(54, 1), workaddr=(55, 6))
 
 
-def program(bootstrap, *, layout=None, resume=7):
-    rows = list(bootstrap)
+def program(*, layout=range(256, 294), resume=7):
+    rows = []
 
     def emit(**fields):
         if 'up' in fields:
@@ -30,28 +30,19 @@ def program(bootstrap, *, layout=None, resume=7):
 
     # Range taps2/7/12 check signed20 coefficients, signed25 origins and
     # signed30 translation. Only these scalar taps feed the safety latch.
-    if layout:
-        # Interleave range tests with loading Z/shift and X/Y. cfg_off is
-        # a word offset; the scratchpad consumes bit 1, not bit 0.
-        emit(r=1, u=21)
-        emit(l=3, r=3, cfgoff=2, swap=1, up=3)
-        emit(swap=1, cfg=3, write=1, cfg_we=1)
-        emit(l=3, r=3, up=3, cfg=2, cfg_we=1)
-        emit(up=3, check=1, target=2, cfg_we=1)
-    else:
-        for dimension in range(3):
-            emit(l=3, r=3, cfgoff=dimension >> 1)
-            emit(up=3, swap=dimension & 1)
-            emit(check=1, target=2)
+    # Interleave range tests with loading Z/shift and X/Y. cfg_off is
+    # a word offset; the scratchpad consumes bit 1, not bit 0.
+    emit(r=1, u=21)
+    emit(l=3, r=3, cfgoff=2, swap=1, up=3)
+    emit(swap=1, cfg=3, write=1, cfg_we=1)
+    emit(l=3, r=3, up=3, cfg=2, cfg_we=1)
+    emit(up=3, check=1, target=2, cfg_we=1)
 
     def dot(row, minimum=0, prepare_negative_z=False):
-        if not layout:
-            emit(l=1, r=1, u=row,
-                 **(dict(pack=6, rfpack=10) if prepare_negative_z else {}))
-        elif row:
+        if row:
             emit(l=1, r=1, u=row, swap=1, up=3, cfg=1, cfg_we=1, check=1, target=2)
         emit(up=1, corner=1, cfg=0, minimum=minimum, l=1, r=1, u=row+1,
-             **(dict(check=1, target=2) if layout and row else {}))
+             **(dict(check=1, target=2) if row else {}))
         # The old right Q supplies Y on this edge. Do not also read the
         # work row being written; only the independent left read is needed.
         emit(write=1, dst=1, up=1, corner=1, cfg=1, minimum=minimum, swap=1,
@@ -69,47 +60,23 @@ def program(bootstrap, *, layout=None, resume=7):
              **(dict(write=1, dst=11) if prepare_negative_z else {}))
         emit(acc=2, mul=1, mac=3, swap=1, l=1, r=1, u=row+3)
         emit(acc=2, mul=1, mac=0, u=row+3)
-        emit(acc=2, up=3, swap=1, **(dict(r=1, u=21) if layout and not row else {}))
-        if not layout:
-            emit(check=1, target=4)
+        emit(acc=2, up=3, swap=1, **(dict(r=1, u=21) if not row else {}))
 
-    def decision(kind=0, last=False, **fields):
-        emit(flow=7, cfg=kind, minimum=int(last),
-             target=7 if last else 256+len(rows)+1, **fields)
-
-    def add_z(kind):
-        emit(r=1, u=21)
-        emit(mul=1, mac=11 if kind == 2 else 10, u=21)
-        emit(acc=2)
-        decision(kind, last=kind == 2)
-
-    if layout:
-        # The check and the next row's first read share the same edge.
-        dot(8)
-        emit(check=1, target=4, write=2, dst=10)
-        emit(flow=7, target=layout[len(rows)+1], l=1, r=1, pack=6, rfpack=10)
-        dot(0, prepare_negative_z=True)
-        emit(mul=1, mac=10, u=21, check=1, target=4)
-        emit(acc=2)
-        emit(flow=7, target=layout[len(rows)+1], l=1, r=1, cfg=1)
-        dot(0, minimum=1)
-        emit(mul=1, mac=11, u=21, check=1, target=4)
-        emit(acc=2, swap=1, up=2)
-        emit(flow=7, cfg=2, minimum=1, target=resume, write=1, dst=9)
-        assert len(rows) == len(layout) == 38
-        return rows
-
+    # The check and the next row's first read share the same edge.
     dot(8)
-    decision(write=2, dst=10)
+    emit(check=1, target=4, write=2, dst=10)
+    emit(flow=7, target=layout[len(rows)+1], l=1, r=1, pack=6, rfpack=10)
     dot(0, prepare_negative_z=True)
-    add_z(1)
+    emit(mul=1, mac=10, u=21, check=1, target=4)
+    emit(acc=2)
+    emit(flow=7, target=layout[len(rows)+1], l=1, r=1, cfg=1)
     dot(0, minimum=1)
-    add_z(2)
-    # The prologue runs alongside original V control. It must never emit V,
-    # advance the vertex input or execute the V loop/end operations.
+    emit(mul=1, mac=11, u=21, check=1, target=4)
+    emit(acc=2, swap=1, up=2)
+    emit(flow=7, cfg=2, minimum=1, target=resume, write=1, dst=9)
     assert all((w >> 38) & 3 == 0 and (w >> 40) & 7 in (0, 7)
                and w & 3 != 2 and (w >> 2) & 3 != 2 for w in rows)
-    assert len(rows) == 55
+    assert len(rows) == len(layout) == 38
     return rows
 
 
@@ -128,7 +95,7 @@ def render(source):
     # selection must preserve that zero-phase contract. T forces phase zero.
     assert all((w >> 15) & 3 == 0 for w in images[0][:128]
                if ((w >> 12) & 3) or ((w >> 50) & 1))
-    rows = program(images[0][:7])
+    rows = program()
     images[0][256:320] = rows+[0]*(64-len(rows))
 
     def portable(match):
@@ -163,4 +130,4 @@ if __name__ == '__main__':
         assert result == source, 'Run bounds_program.py to regenerate both ROM views'
     else:
         path.write_text(result)
-    print('Bounds ROM: 55 words at256..310; V/T words unchanged')
+    print('Bounds ROM: 38 words at 256..293; V/T words unchanged')

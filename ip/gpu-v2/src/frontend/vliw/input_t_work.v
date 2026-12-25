@@ -2,7 +2,7 @@
 // Two input BSRAM banks serve DMA; a private16x36 RAM16 pool serves T.
 module rs_static_scratchpad #(parameter COMPACT=1)(input clk,reset,dma_we,input[9:0]dma_addr,
  input[63:0]dma_data,input le,re,work_re,work_we,input[8:0]la,ra,input[3:0]work_ra,work_wa,input[35:0]work_data,
- input matrix_we,input[4:0]matrix_index,input[31:0]matrix_data,
+ input store_we,input[9:0]store_index,input[31:0]store_data,
 `ifdef GPU_V2_COMMAND_PORTS
  output[35:0]source_rq,
 `endif
@@ -11,14 +11,14 @@ module rs_static_scratchpad #(parameter COMPACT=1)(input clk,reset,dma_we,input[
  wire[35:0]dr={{4{dma_data[63]}},dma_data[63:32]};
  wire[35:0]source_q,work_q;
  reg read_work;reg[3:0]work_address;
-// DMA responses cannot wait. The frontend holds a matrix store on a DMA
+// DMA responses cannot wait. The frontend holds a GP store on a DMA
  // edge, so both banks share one write address and retain their existing ports.
- wire[8:0]write_address=dma_we?dma_addr[8:0]:{5'b10110,matrix_index[4:1]};
- wire[35:0]matrix_word={{4{matrix_data[31]}},matrix_data};
- iz_ram36 left_input(clk,reset,1'b1,dma_we||(matrix_we&&!matrix_index[0]),write_address,
-  dma_we?dl:matrix_word,le,la,lq);
- iz_ram36 right_input(clk,reset,1'b1,dma_we||(matrix_we&&matrix_index[0]),write_address,
-  dma_we?dr:matrix_word,re,ra,source_q);
+ wire[8:0]write_address=dma_we?dma_addr[8:0]:store_index[9:1];
+ wire[35:0]store_word={{4{store_data[31]}},store_data};
+ iz_ram36 left_input(clk,reset,1'b1,dma_we||(store_we&&!store_index[0]),write_address,
+  dma_we?dl:store_word,le,la,lq);
+ iz_ram36 right_input(clk,reset,1'b1,dma_we||(store_we&&store_index[0]),write_address,
+  dma_we?dr:store_word,re,ra,source_q);
  iz_params_async #(.WIDTH(36)) triangle_work(clk,reset,1'b1,work_we,work_wa,work_data,work_address,work_q);
  always @(posedge clk)begin
   if(reset)begin read_work<=0;work_address<=0;end
@@ -40,7 +40,9 @@ module rs_static_scratchpad #(parameter COMPACT=1)(input clk,reset,dma_we,input[
  always @(posedge clk)begin
   if(reset)known<=0;
   else begin
-   if(dma_we&&matrix_we)$fatal(1,"matrix and DMA share the input write port");
+   if(dma_we&&store_we)$fatal(1,"GP and DMA share the input write port");
+   if(store_we&&((!store_index[0]&&le&&la==store_index[9:1])||
+                (store_index[0]&&re&&ra==store_index[9:1])))$fatal(1,"GP store/read collision");
    if(re&&work_re)$fatal(1,"right operand requested from both memories");
    if(work_re&&!known[work_ra])$fatal(1,"uninitialized work slot");
    if(work_re&&work_we&&work_ra==work_wa)$fatal(1,"work slot collision");

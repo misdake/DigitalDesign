@@ -7,7 +7,7 @@ module gpu_v2_vliw_three_port(
  input[13:0]color_base,depth_base,
 `endif
 `ifdef GPU_V2_COMMAND_PORTS
- input[31:0]mesh_color,input world_transform,billboard_vertical,
+ input[31:0]mesh_color,input world_transform,
  output prepared_light_we,prepared_light_select,output[8:0]prepared_light_data,
 `endif
 
@@ -128,7 +128,7 @@ blend,draw_rebind,
  gpu_v2_vliw_frontend front(
 `ifdef GPU_V2_COMMAND_PORTS
 .mesh_color(mesh_color),.quad_color(quad_color),.world_transform(world_transform),
- .billboard_vertical(billboard_vertical),
+
  .prepared_light_we(prepared_light_we),.prepared_light_select(prepared_light_select),.prepared_light_data(prepared_light_data),
 `endif
 

@@ -115,6 +115,13 @@ fn image(clear: bool) -> (Vec<u16>, [DeviceSubmission; 2]) {
                 .unwrap(),
             );
             cb.push(Command::memcpy(272).unwrap());
+            // All four lanes include even and odd payloads. Neither the UI
+            // alpha bit nor the render tile swizzle may affect a raw store.
+            for k in 0..4 {
+                cb.push(Command::dma_local(0x60000 + 128 * k, 384 + 16 * k as u16, 128).unwrap());
+            }
+            cb.push(Command::wait(true, true));
+            cb.push(Command::dma_store(384, 0x80000).unwrap());
         }
         cb.push(Command::END);
         let image = cb.image().unwrap();
@@ -266,6 +273,7 @@ fn run(clear: bool, abort: u8, capture: bool) -> Vec<Edge> {
                     if job == 0 { 131 } else { 750 },
                 );
                 expected.copy_within(0x50000 / 2..0x50000 / 2 + 768, 0x7ffa00 / 2);
+                expected.copy_within(0x60000 / 2..0x60000 / 2 + 256, 0x80000 / 2);
             }
             if let Some((a, (got, want))) = native
                 .backing()
@@ -332,7 +340,7 @@ fn run(clear: bool, abort: u8, capture: bool) -> Vec<Edge> {
                         0
                     }
                 );
-                assert_eq!(serial_requests, if clear { 0 } else { 48 });
+                assert_eq!(serial_requests, if clear { 0 } else { 56 });
                 println!("AUX_NATIVE clear={clear} walls={} native={} setup_us={setup_us} step_us={} write_accepts={} RSS=unmeasured",wall+1,native.native_cycles(),step.elapsed().as_micros(),native.write_accepts);
                 return rows;
             }

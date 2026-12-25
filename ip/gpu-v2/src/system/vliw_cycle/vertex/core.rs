@@ -5,7 +5,7 @@ use super::{Export, Triangle};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 // Reconstruct the logical fields used by the existing arithmetic model.
-// The compact schedule reserves PC 128..191 for T and 192..255 / 448..511 for M.
+// The compact schedule reserves PC 128..191 for T. All other PCs use the same V fields.
 #[cfg(feature = "geometry-control-upload")]
 fn unpack_control(pc: u16, word: u64) -> u128 {
     let w = u128::from(word);
@@ -13,20 +13,11 @@ fn unpack_control(pc: u16, word: u64) -> u128 {
     if (128..192).contains(&pc) {
         return high
             | (w & ((1 << 43) - 1))
-            | (w & (1 << 50))
+            | (w & (3 << 50))
             | (w & (0x3ff << 53))
             | (((w >> 43) & 127) << 63);
     }
-    let v = high | (w & ((1 << 55) - 1)) | (w & (3 << 61)) | (((w >> 60) & 1) << 71);
-    let work = w & (15 << 55);
-    if (192..256).contains(&pc) || pc >= 448 {
-        (v & !(1 << 34))
-            | (((w >> 34) & 1) << 68)
-            | (((w >> 55) & 31) << 63)
-            | if w & (3 << 53) != 0 { work } else { 0 }
-    } else {
-        v | work
-    }
+    high | (w & ((1 << 60) - 1)) | (w & (3 << 61)) | (((w >> 60) & 1) << 71)
 }
 
 fn rom() -> &'static [u128; 512] {
@@ -138,9 +129,7 @@ pub struct CoreInput {
     pub reset: bool,
     pub ce: bool,
     pub start_v: bool,
-    pub vertex_billboard: bool,
     pub world_transform: bool,
-    pub billboard_vertical: bool,
     #[cfg(feature = "geometry-control-upload")]
     pub world_reuse: bool,
     #[cfg(feature = "geometry-control-upload")]
@@ -165,6 +154,7 @@ pub struct CoreInput {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CoreOutput {
+    pub scratch_store: Option<(u16, u32)>,
     pub prepared_light: Option<(bool, u16)>,
     pub busy: bool,
     pub done_v: bool,
@@ -215,6 +205,7 @@ pub struct Registers {
     pub remaining: u8,
     pub uniform_base: u8,
     pub config_base: u16,
+    pub address: u16,
     pub vertex_pointer: u16,
     pub emit_pointer: u16,
     pub vertex_id: u8,
@@ -248,6 +239,7 @@ impl Default for Registers {
             remaining: 0,
             uniform_base: 0,
             config_base: 0,
+            address: 0,
             vertex_pointer: 0,
             emit_pointer: 0,
             vertex_id: 0,
@@ -325,11 +317,7 @@ impl CoreInput {
         if let Some(entry) = self.vertex_entry {
             return entry;
         }
-        if self.vertex_billboard {
-            320
-        } else {
-            256
-        }
+        256
     }
 }
 impl Core {
@@ -436,20 +424,24 @@ impl Core {
                     },
                     54,
                 )
-            } else if c.field("acc_op") == 1 {
-                Bits::new(
-                    if !self.regs.triangle_mode && self.regs.pc & 192 == 192 && c.bit(70) {
-                        1 << 23
-                    } else {
-                        0
-                    },
-                    54,
-                )
+            } else if c.field("acc_op") & 1 != 0 {
+                Bits::new(if c.field("acc_op") == 3 { 1 << 23 } else { 0 }, 54)
             } else {
                 self.regs.acc
             },
         )
     }
+    // Same thresholds as the three culling planes. The first uses the
+    // signed Q16.16 writeback window, the side planes use the full ACC.
+    fn predicate(c: Ins, acc: u64) -> bool {
+        match c.field("cfg_idx") {
+            0 => signed(acc >> 16, 32) <= 0,
+            1 => signed(acc, 54) < -(1 << 32),
+            2 => signed(acc, 54) > 1 << 32,
+            _ => false,
+        }
+    }
+
     fn comb(&self, i: CoreInput) -> Comb {
         let r = &self.regs;
         let c = Ins(r.control);
@@ -457,13 +449,13 @@ impl Core {
         let rr = c.field("r_src");
         let emit = c.field("emit");
         let vertex_emit = !r.triangle_mode && emit != 0 && !(r.field == 3 && emit == 1);
-        let matrix_active = !r.triangle_mode && r.pc & 192 == 192;
-        let matrix_store = matrix_active && c.bit(62);
+        let vertex_store = !r.triangle_mode && c.bit(59);
+        let row = crate::system::scratch::resolve_row(r.address, r.config_base & 2 != 0);
         let step = i.ce
             && r.busy
             && !i.reset
             && (!vertex_emit || i.output_ready)
-            && !(matrix_store && i.dma_write);
+            && !(vertex_store && i.dma_write);
         let source_ready =
             !r.busy && !i.reset && !i.start_v && !i.start_t && i.source_address & 512 == 0;
         let source_take = i.ce && i.source_read && source_ready;
@@ -471,14 +463,15 @@ impl Core {
         let work_addr = c.field("work_addr") as u16 & 15;
         let address = |src| match src {
             1 => {
-                (u16::from(if c.bit(61) { 23 } else { r.uniform_base }) << 4)
+                (u16::from(if c.bit(61) {
+                    (c.target() & 31) as u8
+                } else {
+                    r.uniform_base
+                }) << 4)
                     | u16::from(c.field("u_off") >> 1)
             }
             #[cfg(feature = "geometry-control-upload")]
-            3 if c.bit(62) => crate::system::scratch::resolve_row(
-                r.acc.slice(16, 9).value as u16,
-                r.config_base & 2 != 0,
-            ),
+            3 if c.bit(62) => row,
             3 => (r.config_base << 1) | u16::from(c.field("cfg_off") >> 1),
             _ => r.vertex_pointer >> 1,
         };
@@ -540,14 +533,14 @@ impl Core {
             .comb(i.reset, i.ce, i.packet_ready, i.word_ready);
         let rf_write = match c.field("rf_wsrc") {
             1 => unpacked,
-            3 => Bits::new(
-                match c.field("cfg_idx") {
-                    0 => (-399i32) as u32,
-                    1 => (-239i32) as u32,
-                    _ => 512,
-                } as u64,
-                32,
-            ),
+            3 => {
+                let lo = if r.triangle_mode { 63 } else { 43 };
+                let imm = ((c.0 >> lo) & 15)
+                    | ((c.0 >> 55 & 15) << 4)
+                    | ((c.0 >> 15 & 3) << 8)
+                    | ((c.0 >> 51 & 1) << 10);
+                Bits::new(signed(imm as u64, 11) as u32 as u64, 32)
+            }
             _ => r.acc.slice(16, 32),
         };
         let packed_normal = if pack.is_known(32) {
@@ -570,25 +563,29 @@ impl Core {
             2 if r.remaining == 1 => next_pc = c.target(),
             4 => next_pc = r.pc,
             #[cfg(feature = "geometry-control-upload")]
+            5 if c.bit(71) => {
+                if Self::predicate(c, r.acc.value) {
+                    next_pc = c.target();
+                }
+            }
+            #[cfg(feature = "geometry-control-upload")]
             5 if i.vertex_entry.is_some_and(|entry| entry & 16 != 0) => next_pc = c.target(),
             _ => {}
         }
         if r.triangle_mode {
             next_pc = t.next_pc;
-        } else if matrix_active && c.bit(71) {
+        } else if flow == 6 {
             next_pc = i.vertex_resume();
-        }
-        if matrix_active && c.bit(68) && i.vertex_billboard {
-            next_pc = c.target() | (u16::from(i.billboard_vertical) << 4);
         }
         let write = step && vertex_emit;
         Comb {
             o: CoreOutput {
-                prepared_light: (step
-                    && matrix_store
-                    && !i.vertex_billboard
-                    && ((r.control >> 66) & 3) == 3)
-                    .then_some((c.bit(63), r.acc.slice(24, 9).value as u16)),
+                scratch_store: (step && vertex_store).then_some((
+                    row * 2 + u16::from(c.bit(34)),
+                    r.acc.slice(16, 32).value as u32,
+                )),
+                prepared_light: (step && vertex_store && c.bit(71))
+                    .then_some((c.bit(34), r.acc.slice(24, 9).value as u16)),
                 busy: r.busy,
                 done_v: r.done_v,
                 done_t: r.done_t,
@@ -640,9 +637,9 @@ impl Core {
                 dma_write: i.dma_write && !i.reset && i.dma_address & 512 == 0,
                 dma_address: i.dma_address,
                 dma_data: i.dma_data,
-                matrix_write: step && matrix_store,
-                matrix_index: ((r.control >> 63) & 31) as u8,
-                matrix_data: r.acc.slice(16, 32),
+                store_write: step && vertex_store,
+                store_index: row * 2 + u16::from(c.bit(34)),
+                store_data: r.acc.slice(16, 32),
                 left_read: source_take || step && !r.triangle_mode && l != 0,
                 right_read: source_take || step && !r.triangle_mode && !work_read && rr != 0,
                 left_address: if source_take { i.source_address } else { la },
@@ -843,7 +840,7 @@ impl Core {
                 n.busy = i.vertex_count & 127 != 0;
                 n.done_v = i.vertex_count & 127 == 0;
                 n.pc = vertex_start;
-                n.bounds_safe = !i.vertex_billboard;
+                n.bounds_safe = true;
                 n.remaining = i.vertex_count & 127;
                 n.uniform_base = i.uniform_base & 63;
                 n.config_base = i.config_base & 511;
@@ -870,43 +867,28 @@ impl Core {
                 }
             } else if x.step {
                 n.pc = x.next_pc;
-                if r.pc & 192 == 192 && c.bit(71) {
-                    n.uniform_base = 22;
+                if !r.triangle_mode && c.field("flow") == 6 {
+                    n.uniform_base = (c.target() & 31) as u8;
                 }
-                if r.pc & 384 == 256 {
-                    // Once disabled (in particular for billboards), this AND
-                    // cannot observe an otherwise unused bounds operand.
-                    if c.bit(51) && r.bounds_safe {
-                        let value = r.unpacked.get(32, "bounds eligibility operand")?;
-                        let over = |k: u32| {
-                            if value & (1 << 31) != 0 {
-                                value >> (17 + k) != mask(32 - (17 + k))
-                            } else {
-                                value >> (17 + k) != 0
-                            }
-                        };
-                        n.bounds_safe = r.bounds_safe
-                            && r.quant_shift <= 14
-                            && !(c.bit(43) && over(2)
-                                || c.bit(44) && over(7)
-                                || c.bit(45) && over(12));
+                {
+                    if c.field("flow") == 5 && c.bit(71) && c.field("cfg_idx") < 3 {
+                        r.acc.get(54, "conditional jump")?;
                     }
-                    let reject = if c.field("flow") == 7 && r.bounds_safe && c.field("cfg_idx") < 3
+                    if c.field("flow") == 0 && c.bit(51) && c.field("rf_wsrc") != 3 && r.bounds_safe
                     {
-                        let acc = r.acc.get(54, "bounds predicate")?;
-                        match c.field("cfg_idx") {
-                            0 => !(acc & (1 << 47) == 0 && (acc & mask(47)) >> 16 != 0),
-                            1 => acc & (1 << 53) != 0 && ((acc >> 32) & mask(21)) != mask(21),
-                            _ => {
-                                acc & (1 << 53) == 0
-                                    && (acc >> 33 != 0
-                                        || acc & (1 << 32) != 0 && acc & mask(32) != 0)
-                            }
-                        }
-                    } else {
-                        false
-                    };
-                    if c.field("flow") == 7 && reject {
+                        let value = r.unpacked.get(32, "bounds eligibility operand")?;
+                        let value = signed(value, 32);
+                        let fits = |bits| signed(value as u64, bits) == value;
+                        n.bounds_safe = r.quant_shift <= 14
+                            && (!c.bit(43) || fits(20))
+                            && (!c.bit(44) || fits(25))
+                            && (!c.bit(45) || fits(30));
+                    }
+                    let reject = c.field("flow") == 7
+                        && r.bounds_safe
+                        && c.field("cfg_idx") < 3
+                        && Self::predicate(c, r.acc.get(54, "bounds predicate")?);
+                    if reject {
                         n.busy = false;
                         n.done_v = true;
                     }
@@ -982,6 +964,11 @@ impl Core {
                     }
                 }
                 match c.field("pack_op") {
+                    5 | 7 if !r.triangle_mode => {
+                        let shift = if c.bit(36) { 16 } else { 0 };
+                        let base = x.pack_value.slice(shift, 9).get(9, "address base")?;
+                        n.address = (base as u16 + u16::from(c.field("work_addr") & 15)) & 511;
+                    }
                     1 => n.packed = Bits::concat(Bits::new(0, 22), x.pack_value, 32),
                     2 => n.packed = Bits::concat(Bits::new(0, 42), x.normal12, 12),
                     3 => n.packed.set(12, 12, x.normal12),
@@ -1063,7 +1050,7 @@ mod tests {
             core.regs.config_base = 129 + slot * 2;
             for row in 0..512 {
                 core.regs.control = unpack_control(0, (1 << 62) | 15);
-                core.regs.acc = Bits::new(((row as u64 | 0x600) << 16) | 0xffff, 54);
+                core.regs.address = row;
                 let ports = core.comb(input).ports;
                 let expected = if row < 256 {
                     slot * 128 + row % 128
@@ -1115,7 +1102,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(core.fetch_control(511), 31 << 63);
+        assert_eq!(core.fetch_control(511), 31 << 55);
         assert_eq!(initial.fetch_control(511), 0);
         for start in [true, false] {
             core.clock(CoreInput {
@@ -1132,18 +1119,17 @@ mod tests {
     #[cfg(feature = "geometry-control-upload")]
     #[test]
     fn cb_entry_is_per_draw_and_world_returns_to_it() {
-        for (billboard, entry, resume) in [
-            (false, None, 256),
-            (true, None, 320),
-            (true, Some(0), 0),
-            (false, Some(336), 336),
+        for (entry, resume) in [
+            (None, 256),
+            (Some(320), 320),
+            (Some(0), 0),
+            (Some(336), 336),
         ] {
             let mut core = Core::with_triangles();
             let mut i = CoreInput {
                 ce: true,
                 start_v: true,
                 vertex_count: 1,
-                vertex_billboard: billboard,
                 vertex_entry: entry,
                 ..Default::default()
             };
@@ -1163,12 +1149,37 @@ mod tests {
 
     #[cfg(feature = "geometry-control-upload")]
     #[test]
+    fn branch_uses_the_existing_predicates() {
+        for (selector, value, taken) in [
+            (0, -1_i64, true),
+            (0, 65535, true),
+            (0, 65536, false),
+            (1, -(1 << 32), false),
+            (1, -(1 << 32) - 1, true),
+            (2, 1 << 32, false),
+            (2, (1 << 32) + 1, true),
+        ] {
+            let mut core = Core::with_triangles();
+            core.regs.busy = true;
+            core.regs.acc = Bits::new(value as u64 & mask(54), 54);
+            let input = CoreInput {
+                ce: true,
+                ..Default::default()
+            };
+            core.regs.pc = 31;
+            core.regs.control = (5 << 40) | (1 << 71) | (61 << 43) | (selector << 15);
+            assert_eq!(core.comb(input).next_pc, if taken { 61 } else { 32 });
+        }
+    }
+
+    #[cfg(feature = "geometry-control-upload")]
+    #[test]
     fn resident_reuse_preserves_entry_and_flow_five_selects_the_odd_page() {
         for entry in [None, Some(0), Some(256), Some(304)] {
             let mut core = Core::with_triangles();
-            // PC448 is a matrix finish, not a normal vertex branch.
+            // The reuse entry resumes the selected program with U22.
             let mut image = [0u8; 4096];
-            image[448 * 8..449 * 8].copy_from_slice(&(1u64 << 60).to_le_bytes());
+            image[448 * 8..449 * 8].copy_from_slice(&(6u64 << 40 | 22 << 43).to_le_bytes());
             core.restore_program(&image);
             let mut input = CoreInput {
                 ce: true,

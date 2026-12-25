@@ -20,6 +20,8 @@ pub struct Output {
     pub ui_start: bool,
     pub ui_first: u16,
     pub ui_last: u16,
+    pub store_valid: bool,
+    pub store_word: u8,
     pub copy_active: bool,
     pub copy_request: bool,
     pub copy_write: bool,
@@ -47,7 +49,11 @@ impl Auxiliary {
         let page = ((u32::from(base) >> 7) + (sector >> 9)) & 127;
         let copy_active = matches!(
             phase,
-            Phase::CopyAddress | Phase::CopyRequest | Phase::CopyWait
+            Phase::StoreRead
+                | Phase::StoreWrite
+                | Phase::CopyAddress
+                | Phase::CopyRequest
+                | Phase::CopyWait
         );
         Output {
             clear_active: matches!(phase, Phase::ClearRequest | Phase::ClearWait),
@@ -65,6 +71,8 @@ impl Auxiliary {
             } else {
                 749
             },
+            store_valid: i.ce && !o.stop && phase == Phase::StoreWrite,
+            store_word: (command & 63) as u8,
             copy_active,
             copy_request: !o.stop && phase == Phase::CopyRequest,
             copy_write: p.draw.as_ref().unwrap().object_index & 2 != 0,
@@ -105,6 +113,15 @@ impl Auxiliary {
                         && d.target_valid,
                     "CP UI drain contract",
                 )?,
+                13 => check(
+                    p.command & 0x0f80_003f == 0
+                        && (p.command & 448) != 448
+                        && p.all_fence
+                        && p.stored
+                        && i.render_idle
+                        && !i.work_busy,
+                    "CP DMA_STORE contract",
+                )?,
                 12 => check(
                     object && p.all_fence && p.stored && i.render_idle && !i.work_busy,
                     "CP MEMCPY drain contract",
@@ -130,7 +147,7 @@ impl Auxiliary {
         if a.clear_active && i.auxiliary.clear_complete {
             check(i.auxiliary.clear_ok, "CP CLEAR memory response")?;
         }
-        if a.copy_active {
+        if a.copy_active && op == 12 {
             check(
                 self.descriptor_guard == Some(i.ram_q),
                 "CP MEMCPY descriptor Q changed",
@@ -206,7 +223,9 @@ impl Auxiliary {
             } else if index & 2 == 0 {
                 n.draw.as_mut().unwrap().object_index = 2;
                 n.phase = Phase::CopyAddress;
-            } else if u64::from(p.command >> 17 & 2047) == (i.ram_q >> 28 & 2047) {
+            } else if p.command >> 28 == 13
+                || u64::from(p.command >> 17 & 2047) == (i.ram_q >> 28 & 2047)
+            {
                 n.phase = Phase::CopyDone;
             } else {
                 n.command = (p.command & !(2047 << 17)) | ((((p.command >> 17) + 1) & 2047) << 17);

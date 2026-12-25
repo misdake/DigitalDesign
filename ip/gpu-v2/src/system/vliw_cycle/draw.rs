@@ -148,7 +148,6 @@ impl Gpu {
                         slot: p.draw_slot,
                         mesh_color: c.mesh_color,
                         world_transform: c.world_transform,
-                        billboard_vertical: c.billboard_vertical,
                         #[cfg(feature = "geometry-control-upload")]
                         world_reuse: c.world_reuse,
                         #[cfg(feature = "geometry-control-upload")]
@@ -196,9 +195,17 @@ impl Gpu {
                         tile: ui.tile,
                         copy: a.copy_active,
                         copy_address: a.copy_address,
-                        pixel_valid: ui.pixel_valid,
-                        pixel_half: ui.pixel_half,
-                        pixel_word: ui.pixel_word,
+                        pixel_valid: ui.pixel_valid || a.store_valid,
+                        pixel_half: if a.copy_active {
+                            a.store_word & 32 != 0
+                        } else {
+                            ui.pixel_half
+                        },
+                        pixel_word: if a.copy_active {
+                            a.store_word & 31
+                        } else {
+                            ui.pixel_word
+                        },
                         pixels: super::vertex::Bits::new(ui.pixels, 64),
                     },
                     reset: i.reset,

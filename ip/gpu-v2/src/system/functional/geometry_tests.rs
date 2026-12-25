@@ -60,7 +60,7 @@ fn resident_matrix_writeback_uses_the_f16_window_after_the_complete_dot() {
 }
 
 #[test]
-fn billboard_metadata_selects_two_projected_offsets() {
+fn camera_offsets_use_the_screen_plane() {
     let header = [1, 2 << 8 | 20, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0];
     let payload = [0, 0, 0x03f8u16, 0x0004, 0x3210, 0x7654, 0, 0];
     let mesh = Meshlet::decode(&header, &payload).unwrap();
@@ -68,9 +68,9 @@ fn billboard_metadata_selects_two_projected_offsets() {
     for i in [0, 5, 10, 21, 24, 27] {
         uniform[i] = 65536;
     }
-    uniform[28] = (-32768i32) as u32;
+
     let vertex = mesh.transform(&uniform).unwrap()[0];
-    assert_eq!(vertex.position, [-1024, 32768, 131584]);
+    assert_eq!(vertex.position, [-1024, 32768, 131072]);
     assert_eq!(vertex.normal, [0; 3]);
     assert_eq!(vertex.attribute, 0x7654_3210);
 }

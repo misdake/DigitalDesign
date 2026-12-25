@@ -103,7 +103,7 @@ def pose(valley, frame):
         return round(1024 * (c * x - s * y)), round(1024 * (s * x + c * y))
 
     u = [0] * 32
-    u[1:4] = 65536, 4 * 65536, 1
+    u[1:3] = 65536, 4 * 65536
     u[11], u[13], u[15] = round(c * 65536), round(-s * 65536), round(s * 65536)
     u[5], u[7] = rot(0, -north)
     u[22] = -1

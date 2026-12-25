@@ -80,6 +80,8 @@ pub enum Phase {
     TableLoad = 23,
     TableRead = 24,
     TableLatch = 25,
+    StoreRead = 26,
+    StoreWrite = 27,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessorInput {
@@ -225,9 +227,12 @@ impl Processor {
             busy: self.busy,
             stop,
             ram_read: !stop
-                && (self.phase == Phase::TableRead
+                && (self.phase == Phase::StoreRead
+                    || self.phase == Phase::TableRead
                     || self.phase == Phase::Fetch && self.cache_pages & (1 << (self.pc >> 5)) != 0),
-            ram_address: if self.phase == Phase::TableRead {
+            ram_address: if self.phase == Phase::StoreRead {
+                (self.command & 511) as u16
+            } else if self.phase == Phase::TableRead {
                 super::super::scratch::SEGMENTS | u16::from((self.segment_cursor & 31) >> 1)
             } else {
                 super::super::scratch::COMMANDS
@@ -363,9 +368,9 @@ impl Processor {
                             || self.stored && self.all_fence && !i.work_busy),
                     "CP END contract",
                 )?,
-                13 | 14 => check(false, "CP opcode contract")?,
+                14 => check(false, "CP opcode contract")?,
                 1 | 2 | 3 | 5 | 6 | 9 | 10 if self.draw.is_some() => {}
-                8 | 11 | 12 if self.auxiliary.is_some() => {}
+                8 | 11 | 12 | 13 if self.auxiliary.is_some() => {}
                 op => return Err(Error::UnsupportedOpcode(op as u8)),
             }
         }
@@ -437,6 +442,15 @@ impl Processor {
             };
         } else if i.ce && !o.stop {
             match self.phase {
+                Phase::StoreRead if i.ram_ready => n.phase = Phase::StoreWrite,
+                Phase::StoreWrite => {
+                    n.command = (self.command & !63) | ((self.command + 1) & 63);
+                    n.phase = if self.command & 63 == 63 {
+                        Phase::CopyRequest
+                    } else {
+                        Phase::StoreRead
+                    };
+                }
                 Phase::TableRead if i.ram_ready => n.phase = Phase::TableLatch,
                 Phase::TableLatch => {
                     let descriptor = if self.segment_cursor & 1 != 0 {
@@ -494,6 +508,14 @@ impl Processor {
                         a.clear_flight = 0;
                         a.clear_offer = false;
                         n.phase = Phase::ClearRequest;
+                    }
+                    13 => {
+                        if i.dma_idle {
+                            n.draw.as_mut().unwrap().object_index = 2;
+                            n.auxiliary.as_mut().unwrap().copy_address =
+                                super::vertex::Bits::new(u64::from(self.command >> 9 & 16383), 14);
+                            n.phase = Phase::StoreRead;
+                        }
                     }
                     11 | 12 => {
                         if i.dma_idle {
@@ -573,7 +595,9 @@ impl Processor {
         }
         if self.busy && i.abort {
             n.failed = true;
-            if !o.auxiliary.clear_active && !o.auxiliary.copy_active {
+            if !o.auxiliary.clear_active && !o.auxiliary.copy_active
+                || matches!(self.phase, Phase::StoreRead | Phase::StoreWrite)
+            {
                 n.phase = Phase::Failed;
             }
             n.fetch_left = 0;

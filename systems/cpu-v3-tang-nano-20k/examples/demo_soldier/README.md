@@ -52,7 +52,7 @@ npm install --prefix "$demo/tools" --no-package-lock --ignore-scripts
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build demo-soldier --out target/soldier/app
 ```
 
-The CB06 output requires FPGA logic with geometry control upload and ACC-indexed
+The CB06 output requires FPGA logic with geometry control upload and RF-indexed
 scratch reads. Program only the application region at 0x100000 using the
 [board workflow](../../docs/flash-layout.md). A logic image loaded into SRAM
 is lost on a power cycle.
@@ -137,15 +137,15 @@ can lose their direction to rounding, even when each input has unit length.
    Interpolate local translation, scale and shortest-arc rotation halfway
    between 30 Hz keys before composing the skeleton. The final key closes
    the loop. Both modes share the same pose bank.
-3. [The vertex programs](tools/program.py) use the accumulator to address
+3. [The vertex programs](tools/program.py) use RF base rows to address
    each matrix row, blend in fixed point and apply yaw and X/Z translation.
    The four-weight program jumps from PC 319 to PC 0 to leave triangle code
    in place. Both programs share the final position, normal and UV sequence.
    The two-weight path jumps into this sequence in the four-weight program.
-   Together they upload 18 pages of 128 bytes per actor.
-   A palette key stores the starting scratch row plus 1/256 in Q16.16.
-   Multiplying by 1, 513 or 1025 yields that row plus 0, 2 or 4 in ACC
-   bits 24:16. This folds the axis offset into the address multiply.
+   Together they upload 14 pages of 128 bytes per actor.
+   Each palette key holds the integer starting scratch row. Issue ADDR with
+   offsets 0..5 while the preceding row is consumed. This leaves the MAC
+   and accumulator available for skinning.
    Normal reads overlap position output and omit the translation product.
 4. [The producer](tools/assets.py) records one 512-word command buffer per pose.
    Both framebuffers share these immutable streams (222 slots of 2,048 bytes).

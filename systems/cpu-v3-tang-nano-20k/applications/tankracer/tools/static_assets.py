@@ -203,7 +203,7 @@ def read_geometry(geometry, textured, billboard, origin, scale, shift, exact_anc
                 delta = [round((axis - base) / step) for axis, base in zip(point, origin_at)]
                 u, v = (round(value * 65535) for value in attributes[i])
                 packed.append([sum(value << (10*k) for k, value in enumerate(delta)),
-                               offsets[i] & 1023, u | (v << 16)])
+                               (offsets[i] & 1023) << 20, u | (v << 16)])
             records.append(native_record(dict(
                 config=[*(round(v * 65536) for v in origin_at), shift],
                 vertices=packed, triangles=local_faces, billboard=True, cull_negative=False,

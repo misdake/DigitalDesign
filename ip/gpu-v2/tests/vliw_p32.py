@@ -36,7 +36,14 @@ wire[53:0]mac_c,mac_y,acc_wd,coefficient_data;
 reg[31:0]unpacked=0;reg[53:0]acc=0;reg[35:0]pq=0;reg[3:0]work_addr=0;
 
 reg[31:0]positions[0:8];reg[53:0]expected[0:9];reg cull=0;
-shared_control_rom #(.SP_COMPACT(1)) rom(clk,reset,ce,active?next_pc:9'd128,ins);
+`ifdef TEST_PACKED_GP
+wire [63:0] word;
+shared_control_rom #(.SP_COMPACT(1)) rom(.clk(clk),.reset(reset),.en(ce),.addr(active?next_pc:9'd128),
+ .program_we(1'b0),.program_addr(9'd0),.program_data(64'd0),.q(word));
+assign ins={1'b0,word[63],word[49:43],word[62:0]};
+`else
+shared_control_rom #(.SP_COMPACT(1)) rom(.clk(clk),.reset(reset),.en(ce),.addr(active?next_pc:9'd128),.q(ins));
+`endif
 shared_t32_core dut(.*,.mac_c(mac_c),.refs(18'b000010_000001_000000));
 shared_rf rf(clk,ce&&rf_we,rf_wa,rf_aa,rf_ba,rf_wd,rf_a,rf_b);
 iz_params_async #(.WIDTH(36)) work(clk,reset,ce,ce&&work_we,work_wa,work_wd,work_addr,work_q);
@@ -133,6 +140,7 @@ def run(output,native,export):
   rows.append(str(cull)+' '+str(int(det<0))+f' {reject} '+' '.join(f'{v&0xffffffff:08x}' for row in p for v in row)+' '+' '.join(f'{v:014x}' for v in words))
  (output/'cases.txt').write_text('\n'.join(rows)+'\n')
  cmd=[os.environ.get('IVERILOG_EXE','iverilog'),'-g2012','-D__ICARUS__','-s','tb','-o','sim.vvp']
+ if b'`define GPU_V2_CONTROL_UPLOAD' in (output/'dut.v').read_bytes():cmd+=['-DTEST_PACKED_GP']
  if native:cmd += [str(Path(os.environ['GOWIN_HOME'])/'IDE/simlib/gw2a/prim_sim.v')]
  else:cmd+=['-DPORTABLE']
  cmd+=['dut.v','tb.v']

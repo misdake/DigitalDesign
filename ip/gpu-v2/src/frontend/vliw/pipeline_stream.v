@@ -3,7 +3,7 @@
 // may overlap that tail; samples wait for the context switch.
 module gpu_v2_vliw_frontend(
 `ifdef GPU_V2_COMMAND_PORTS
- input[31:0]mesh_color,output[31:0]quad_color,input world_transform,billboard_vertical,
+ input[31:0]mesh_color,output[31:0]quad_color,input world_transform,
  output prepared_light_we,prepared_light_select,output[8:0]prepared_light_data,
 `endif
 
@@ -58,7 +58,7 @@ module gpu_v2_vliw_frontend(
  shared_meshlet meshlet(
 `ifdef GPU_V2_COMMAND_PORTS
 .mesh_color(mesh_color),.world_transform(world_transform),
- .billboard_vertical(billboard_vertical),
+
  .prepared_light_we(prepared_light_we),.prepared_light_select(prepared_light_select),.prepared_light_data(prepared_light_data),
 `endif
 

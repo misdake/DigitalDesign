@@ -39,7 +39,7 @@ def record(vertices, indices, billboard=False, shift=8):
         assert all(0 <= v <= 1 for v in uv)
         u, v = [min(65535, round(axis * 65536)) for axis in uv]
         packed.append([sum(d << (10 * k) for k, d in enumerate(delta)),
-                       (offset[0] & 1023) | ((offset[1] & 1023) << 10),
+                       ((offset[0] & 1023) << (20 if billboard else 0)) | ((offset[1] & 1023) << 10),
                        u | (v << 16)])
     return native_record(dict(config=[*(v << shift for v in origin), shift],
                               vertices=packed, billboard=billboard, cull_negative=False,

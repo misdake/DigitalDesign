@@ -2919,6 +2919,8 @@ fn gpu_api_set_state(slot: u16, state: RenderStatePtr) {
 }
 #[repr(u16)]
 #[derive(Copy, Clone)]
+/// Describes the baked layout. Vertical offsets occupy H (bits 29:20);
+/// camera-plane offsets occupy S/T (bits 19:0). Both use the same entry.
 pub enum BillboardFacing {
     Vertical,
     CameraPlane,
@@ -4031,12 +4033,12 @@ fn gpu_api_draw(
     let mut native = native;
     let billboard = vertex & 3;
     native[GPU_SCRATCH_BILLBOARD] = (billboard != 0) as u16;
-    let world = if billboard == BillboardFacing::Vertical as u16 + 1 {
-        3u16
+    let entry = vertex & GPU_DRAW_ENTRY_MASK;
+    native[GPU_SCRATCH_WORLD_MODE] = 1 | if billboard != 0 && entry == 0 {
+        GPU_DRAW_BILLBOARD
     } else {
-        1u16
+        entry
     };
-    native[GPU_SCRATCH_WORLD_MODE] = world | (vertex & GPU_DRAW_ENTRY_MASK);
     if billboard != 0 {
         gpu_api_checked(material[GPU_MATERIAL_FLAGS] & 1 != 0, GpuCheck::Mesh);
     }

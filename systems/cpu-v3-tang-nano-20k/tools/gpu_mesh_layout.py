@@ -19,7 +19,6 @@ def native_record(mesh):
     struct.pack_into("<4Q", record, 0, *meta)
     for i, vertex in enumerate(vertices):
         assert vertex[0] < 1 << 30 and vertex[1] < 1 << 30
-        assert not billboard or vertex[1] < 1 << 20
         struct.pack_into("<3I", record, 128 + i * 12, *vertex)
     for i, triangle in enumerate(triangles):
         assert len(triangle) == 3 and all(0 <= j < len(vertices) for j in triangle)

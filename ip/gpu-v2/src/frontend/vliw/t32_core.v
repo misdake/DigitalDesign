@@ -47,10 +47,8 @@ module shared_t32_core #(parameter CROSS_BITS=27)(input clk,reset,ce,start,activ
  always @*begin
   rf_wd=unpacked;
   if(ins[2])rf_wd=-$signed(unpacked);
-  if(write_source==3)case(ins[16:15])
-   0:rf_wd=-32'sd399;1:rf_wd=-32'sd239;2:rf_wd=32'd512;
-   default:if(ins[2])rf_wd=-32'sd1;else rf_wd=32'd1;
-  endcase
+  // Standalone T harness. The integrated frontend owns the actual shared RF.
+  if(write_source==3)rf_wd={{22{ins[51]}},ins[16:15],ins[58:55],ins[66:63]};
  end
  reg[5:0]vertex_ref;
  always @*case(ins[10:9])0:vertex_ref=refs[5:0];1:vertex_ref=refs[11:6];default:vertex_ref=refs[17:12];endcase

@@ -41,7 +41,7 @@ fn check(file: &str) {
     const STATIC_STRIDE: u16 = 1;
     const POSE_STRIDE: u16 = 16;
     const STATIC_LAST: u16 = 23;
-    const DYNAMIC_LAST: u16 = 511;
+    const DYNAMIC_LAST: u16 = 507;
     let pkg = std::fs::read(file).unwrap();
     let mut sim =
         CpuV3SystemSim::from_single_flash(&pkg, 0xd00d, VBlankMode::PauseOnFrameIndexWait).unwrap();

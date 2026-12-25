@@ -21,7 +21,6 @@ pub struct Bindings {
     pub depth_base: u16,
     pub mesh_color: u32,
     pub world_transform: bool,
-    pub billboard_vertical: bool,
     #[cfg(feature = "geometry-control-upload")]
     pub world_reuse: bool,
     #[cfg(feature = "geometry-control-upload")]
@@ -56,7 +55,6 @@ impl Default for Bindings {
             depth_base: 0,
             mesh_color: u32::MAX,
             world_transform: false,
-            billboard_vertical: false,
             #[cfg(feature = "geometry-control-upload")]
             world_reuse: false,
             #[cfg(feature = "geometry-control-upload")]
@@ -161,7 +159,6 @@ impl Draw {
     pub fn outputs(&self, p: &Processor, i: ProcessorInput, o: &mut ProcessorOutput) {
         let op = p.command >> 28;
         o.bindings = self.config;
-        o.bindings.billboard_vertical = p.command & 4 != 0;
         #[cfg(feature = "geometry-control-upload")]
         {
             o.bindings.world_reuse = p.command & 0x200 != 0;
@@ -235,7 +232,7 @@ impl Draw {
                             && payload >> 10 == 0
                             && (payload & 0x100 != 0 || payload & 0xf8 == 0)
                             && (payload & 0x200 == 0 || payload & 2 != 0))
-                        && (payload & 4 == 0 || payload & 2 != 0)
+                        && payload & 4 == 0
                         && self.global_valid
                         && self.render_valid
                         && self.target_valid,

@@ -23,15 +23,17 @@ No implicit equality or shared fence is defined between these identities.
 
 ## Resident matrix preparation
 
-The command Mesh profile can enter matrix preparation at ROM192. The calendar
-occupies192..255 and448..479 and uses the existing RF, MAC and input RAM. Its
-phase is encoded by PC, with no separate phase register. The original Vertex,
-Triangle, bounds and Billboard ROM words remain unchanged.
+The reset image uses 192–255 and 448–480. The uploaded reuse schedule
+keeps 448 as a one-step return and places the tail at 449–481.
+`vertex/world_program.py` assembles both. These addresses are scheduling
+choices. Only the launch addresses are fixed by DRAW.
 
-`vertex/world_program.py` owns compact192..255 and448..511. The Triangle
-generator owns compact128..191 and preserves those World pages; its standalone
-image retains128..255. All generators support read-only `--check`, including
-native INIT data as well as the portable image.
+PC 192 issues a uniform read and loads RF7 with the row address of U22.
+Each pair of results uses ADDR on RF port B with a row offset, followed
+by STORE of the prior ACC[47:16] to the selected bank. Consecutive stores
+may retain an address. Reads of U23 use the absolute block selector.
+The final STORE also resumes the selected entry with U22 as its base.
+This uses the normal vertex address, operand and write ports.
 
 | Storage | Preparation owner | Following consumer |
 | --- | --- | --- |
@@ -47,12 +49,9 @@ Their loads occupy the final normal dot's drain; two products follow the
 homogeneous-one product at consecutive edges. ACC clear supplies only bit23
 for positive half-up Q8 rounding. No extra multiplier or rounding adder is used.
 
-A World Billboard branches after the last position result, skips normal/response
-work and copies the shared View basis into derived direction pairs. Its two
-10-edge continuations occupy482..491 and498..507; facing selects address bit4.
-Total preparation is65 enabled edges and19 stores. It then enters the unchanged
-Billboard bootstrap. Ordinary Mesh resumes conservative bounds and Vertex.
-There is no added per-vertex calendar.
+Billboards use the same preparation and enter the regular vertex program
+at PC 320. The vertex schedule reads the camera basis directly from U23.
+There is no separate facing branch or billboard matrix store.
 
 Only ordinary response stores return9-bit coefficients to the existing CP FFs.
 Changing their value requires the previous shading backend to be drained. The
@@ -61,8 +60,8 @@ meshlets may rewrite identical coefficients while older quads finish; simulation
 monitors reject a differing value before backend drain.
 
 DMA returns cannot be backpressured. A returning64-bit word writes both original
-input banks; a matrix store writes one32-bit bank at the fixed block22 address.
-DMA wins any write-port collision. Only a colliding matrix-store instruction
+input banks; STORE writes one 32-bit bank at the latched row address.
+DMA wins any write-port collision. Only a colliding STORE instruction
 holds: PC, RF, unpacker, MAC and ACC retain their old values, while DMA continues
 at wall speed. Non-store arithmetic can overlap DMA. These enabled-edge counts exclude CE and
 DMA-conflict stalls. Both source blocks stay immutable until the meshlet ends;
@@ -71,34 +70,21 @@ the existing inactive-page prefetch rules remain in force. No RAM, DSP or
 
 ## Shared V/T bounds prologue
 
-Only the compact meshlet ROM uses words256..310 for a fixed 55-word bounds
-prologue. Words0..6 are the existing bootstrap; a kept meshlet jumps directly to
-original V word7 and pays 48 additional enabled edges. Original V words0..127 remain unchanged. T uses the bounded-F16 calendar below.
-The bounds prologue is only enabled in the compact composition. Native
-BSRAM INIT fields and the portable view are emitted together by
-`frontend/vliw/vertex/bounds_program.py`; `--check` verifies regeneration.
+The reset image and the uploaded Lit program share one 38-word schedule.
+`frontend/vliw/vertex/bounds_program.py` can place the same sequence at
+different PCs. Each origin is checked once. The CFG word offset for Z is
+2, which selects row 1 because the RAM packs two words per row.
 
-| ROM words | Existing ports / work | Lifetime and decision |
-| --- | --- | --- |
-| 256..262 | Read the original configuration/uniform bootstrap | Initialize origins, shift and RF0 |
-| 263..271 | Serial configuration reads through unpacker | Test all origins using signed25 prefix taps |
-| 272..281 | Z-row support point into RF1..3; MAC dot | Check signed20 coefficients and signed30 translation |
-| 282 | Existing MAC-to-RF writeback into RF10 | Reject nonpositive transformed maximum Z |
-| 283..292 | X maximum support dot | Finish X-row eligibility |
-| 293..296 | RF10 times the existing F16-one uniform constant | Reject left; retain Z for the final test |
-| 297..306 | X minimum support dot through the same ports | No second position or matrix buffer |
-| 307..310 | RF10 times minus F16-one, then final decision | Reject right, or toggle epoch and jump to V word7 |
+| Reset PCs | Work | Completion edge |
+| --- | --- | ---: |
+| 256–271 | Load the grid, form the Z support point and retain maximum Z in RF10 | 16 |
+| 272–282 | Evaluate the left plane and prepare −Z in RF11 through work row 0 | 27 |
+| 283–293 | Evaluate the right plane, initialize RF9 and hand off to PC 7 | 38 |
 
-Unpacker kind6 substitutes one ten-bit endpoint from a coefficient sign, then
-uses the original position decode and selected axis. It adds no wide shifter
-or box-position register bank. RF1..3 hold a support point only until its MAC
-consumers; RF10 holds the truncated maximum Z through the two horizontal tests.
-A constant sign extension on MAC B supplies minus-one for the last test. ROM
-bits43..45 select three fixed taps in the existing sign-prefix tree; bit71
-checks eligibility. Bit70 selects minimum/negative-one and marks the final
-keep decision. Flow7 branches or retires through the existing V completion.
-No additional memory, DSP, FIFO, reservation or dynamically arbitrated port is
-introduced.
+The range check uses logical bit 51 on flow 0 except on a literal write.
+Bits 43–45 select signed 20-, 25- and 30-bit fits. Bit 71 selects a
+corner on unpack. Bit 70 selects minimum or marks the successful handoff
+on flow 7. A keep adds 31 edges over direct entry at PC 0.
 
 The prologue and original V control run independently on the same CE. Every
 prologue word has no V emit, no vertex-input advance, and no V loop/end flow;

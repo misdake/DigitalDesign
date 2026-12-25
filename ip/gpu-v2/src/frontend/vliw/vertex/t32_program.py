@@ -7,18 +7,22 @@ is equivalent to reducing once by the common exponent. V/bounds words stay intac
 """
 from pathlib import Path
 import re
+from control64 import immediate
 
 # T keeps the existing V RF/MAC bit positions. Independent fields compose a cycle.
 def assemble():
     code=[]
     fields=dict(negwrite=(2,1),bsrc=(3,1),axis=(4,2),norm=(6,3),sticky=(9,1),
-        vertex=(9,2),qreset=(11,1),up=(12,2),qmaxreset=(14,1),constant=(15,2),
+        vertex=(9,2),qreset=(11,1),up=(12,2),qmaxreset=(14,1),
         dst=(17,4),a=(21,4),b=(25,4),write=(29,2),mul=(31,1),cap=(32,2),
         detinit=(34,1),outsel=(35,3),flow=(40,3),uphi=(50,1),read=(53,1),
         wr=(54,1),ra=(55,4),pr=(59,1),wa=(60,3),row=(63,4),out=(67,1),
         conditional=(68,1),align=(69,1),aligned=(70,1))
     def emit(**kw):
         i=len(code);word=0
+        if kw.get('write') == 3:
+            assert not any(k in kw for k in ('row', 'ra', 'read', 'out'))
+            word=immediate(kw.pop('literal'), triangle=True)
         for k,v in kw.items():
             shift,width=fields[k];assert 0<=v<1<<width,(k,v)
             word|=v<<shift
@@ -37,8 +41,8 @@ def assemble():
         if t==10:kw.update(flow=2,mul=1,a=4,b=8,bsrc=1,qmaxreset=1)
         if t==11:kw.update(cap=1)
         if t==12:kw.update(mul=1,a=5,b=10,bsrc=1)
-        if t==0:kw.update(write=3,dst=12,constant=0)
-        if t==1:kw.update(write=3,dst=13,constant=1)
+        if t==0:kw.update(write=3,dst=12,literal=-399)
+        if t==1:kw.update(write=3,dst=13,literal=-239)
         emit(**kw)
     for edge,(u,v) in enumerate([(1,2),(2,0),(0,1)]):
         # Pj*Pk - Pk*Pj. Capture of product 1 overlaps issue of product 2.
@@ -56,7 +60,7 @@ def assemble():
                 nj,nk=pairs[order[step+1]];kw.update(mul=1,a=1+3*u+nj,b=1+3*v+nk,bsrc=1)
             emit(**kw)
             kw=dict(norm=1,wr=1,wa=component,conditional=1)
-            if edge==0 and step==0:kw.update(write=3,dst=14,constant=2)
+            if edge==0 and step==0:kw.update(write=3,dst=14,literal=512)
             if step<2:
                 nj,nk=pairs[order[step+1]]
                 kw.update(mul=1,a=1+3*u+nk,b=negative_rf[nj],bsrc=1,cap=1)

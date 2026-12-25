@@ -244,11 +244,8 @@ fn gpu_bind_plan_fields(
         if response_changed {
             changes |= GPU_BIND_PLAN_RESPONSE;
         }
-        // Geometry writes live CP response registers. A Billboard skips that
-        // update; an ordinary draw must drain before installing unknown/new data.
-        if native[GPU_SCRATCH_BILLBOARD] == 0
-            && (valid & GPU_BIND_RESPONSE_VALID == 0 || response_changed)
-        {
+        // PC 320 uses the same World preparation and response writes as Lit.
+        if valid & GPU_BIND_RESPONSE_VALID == 0 || response_changed {
             changes |= 8;
         }
         if material_changed

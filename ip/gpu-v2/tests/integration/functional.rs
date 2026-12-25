@@ -18,6 +18,34 @@ fn image(memory: &mut [u16], commands: &[Command]) -> DeviceSubmission {
 }
 
 #[test]
+fn scratch_store_requires_a_complete_aligned_block() {
+    let mut memory = vec![0xabcd; 0x400000];
+    for i in 0..256 {
+        memory[0x28000 + i] = i as u16;
+    }
+    let mut commands = vec![Command::wait(false, true), Command::FLUSH];
+    for k in 0..4 {
+        commands.push(Command::dma_local(0x50000 + 128 * k, 384 + 16 * k as u16, 128).unwrap());
+    }
+    commands.extend([
+        Command::wait(true, true),
+        Command::dma_store(384, 0x60000).unwrap(),
+        Command::END,
+    ]);
+    let submit = image(&mut memory, &commands);
+    Executor::new(4096).execute(&mut memory, submit).unwrap();
+    assert_eq!(&memory[0x28000..0x28100], &memory[0x30000..0x30100]);
+    assert_eq!((memory[0x2ffff], memory[0x30100]), (0xabcd, 0xabcd));
+    commands[5] = Command::NOP;
+    let submit = image(&mut memory, &commands);
+    assert!(Executor::new(4096).execute(&mut memory, submit).is_err());
+    assert!(Command::dma_store(385, 0).is_err());
+    assert!(Command::dma_store(448, 0).is_err());
+    assert!(Command::dma_store(384, 2).is_err());
+    assert!(Command::dma_store(384, 1 << 23).is_err());
+}
+
+#[test]
 fn native_memcpy_moves_raw_words_with_guards_and_real_completion() {
     let mut memory = vec![0xa55a; 0x400000];
     for (i, word) in memory[0x50000 / 2..0x50200 / 2].iter_mut().enumerate() {

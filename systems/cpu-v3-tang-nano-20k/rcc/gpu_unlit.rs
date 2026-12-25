@@ -264,7 +264,7 @@ fn gpu_unlit_draw(
         let mode = if binding & BANK_VERTICAL == 0 {
             gpu_unlit_flags()
         } else {
-            6u16
+            2u16 | GPU_DRAW_BILLBOARD
         };
         let packet: Buf<u16, 6> = Buf::new([entries[0u16], entries[1u16], 1, 0x4000, mode, 0x3000]);
         let words = packet.as_array();
@@ -292,12 +292,12 @@ fn gpu_unlit_draw(
             changes |= 8;
         }
     }
-    // A billboard can skip the normal/light response write in Geometry.
+    // Returning from a full World preparation invalidates the short-path response.
     if last & BANK_VERTICAL != 0 && binding & BANK_VERTICAL == 0 {
         changes |= 8;
     }
     let mode = if binding & BANK_VERTICAL != 0 {
-        6u16
+        2u16 | GPU_DRAW_BILLBOARD
     } else {
         gpu_unlit_flags()
     };

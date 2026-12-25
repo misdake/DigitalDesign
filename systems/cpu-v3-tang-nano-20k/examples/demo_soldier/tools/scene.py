@@ -10,17 +10,6 @@ SHADOW = 0x101200
 TABLE = 336  # Entire range 336..463 is application-owned here.
 
 
-# The indexed read takes bits 24:16 of the accumulator. Multiplying
-# (row + 1/256) by (1 + 512*axis) leaves row + 2*axis in those bits.
-# The high multiple of 512 is discarded, as is the fractional 1/256.
-ROW_FACTORS = (1, 513, 1025)
-
-
-def palette_key(row):
-    assert TABLE <= row <= TABLE + 20 * 6 and (row - TABLE) % 6 == 0
-    return row * ONE + ONE // 256
-
-
 def tiled(image):
     w, h = image.size
     data = bytearray(w * h * 2)
@@ -62,10 +51,8 @@ class Scene:
         # RGB565, 512 square, bilinear. Enable depth testing and texturing.
         tex = 0x4000 | 9 << 16 | 1 << 21 | 1 << 25
         self.upload(280, pack("<3I", tex, 0, 9 | 16))
-        # U3 doubles as the single-row step for the high half of each dot.
         uniform = [0] * 32
         uniform[1:3] = [ONE, 4 * ONE]
-        uniform[3:8:2] = ROW_FACTORS
         uniform[22] = 0xFFFFFFFF
         self.upload(320, pack("<32I", *uniform))
         self.cb += [0x40000003, 0x70000000, 0xA0000042, 0x50000044, 0x60000046, 0x90000000]
@@ -129,14 +116,13 @@ class Scene:
         triangles = list(triangles)
         nv, nt = len(vertices), len(triangles)
         assert 0 < nv <= 64 and 0 < nt <= 96
-        # Keep raw row numbers for the independent reference. Convert
-        # palette keys only when serializing the two vertex formats.
+        # The shader and the reference use the same unscaled palette row.
         body = bytearray()
         for vertex in vertices:
             words = list(vertex)
             keys = (4, 5, 9) if len(words) == 10 else (4, 6, 8, 10, 13)
             for i in keys:
-                words[i] = palette_key(words[i])
+                assert TABLE <= words[i] <= TABLE + 20 * 6 and (words[i] - TABLE) % 6 == 0
             body.extend(pack(f"<{len(words)}I", *(v & 0xFFFFFFFF for v in words)))
         assert len(body) % 8 == 0
         offset = len(body) // 8

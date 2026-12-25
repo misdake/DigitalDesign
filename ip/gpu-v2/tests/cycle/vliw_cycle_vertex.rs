@@ -275,6 +275,7 @@ fn billboard_schedule_selects_from_metadata_and_matches_every_sample() {
     support::rtl::compare(&root, "billboard", &r);
 }
 
+#[cfg(feature = "geometry-control-upload")]
 #[test]
 fn billboard_bootstrap_before_after_preserves_initialized_outputs() {
     use gpu_v2::system::vliw_cycle::vertex::{Bits, Error, Input, Meshlet};
@@ -288,6 +289,11 @@ fn billboard_bootstrap_before_after_preserves_initialized_outputs() {
             ..Default::default()
         };
         let mut source = support::data(case);
+        // The current Billboard program reads right/up from View, separately
+        // from the optional legacy uniform tail injected below.
+        source
+            .rows
+            .extend([(368 + 11, 0), (368 + 15, 65536_u64 << 32)]);
         let tail_address = u16::from(case.uniform) * 16 + 15;
         source.rows.retain(|&(address, _)| address != tail_address);
         if let Some(value) = tail {
@@ -303,6 +309,7 @@ fn billboard_bootstrap_before_after_preserves_initialized_outputs() {
                 ce: wall % 9 > 2,
                 output_ready: wall % 13 > 3,
                 slot: case.slot,
+                vertex_entry: Some(320),
                 mesh_color: 0xffa1_b2c3,
                 ..Default::default()
             };

@@ -37,6 +37,7 @@ class Program:
                 swap=int(not port and i > 0),
                 unpack=RAW if 0 < i <= count else 0,
                 write=f"U{first + i - 2}" if i >= 2 else None,
+                address=first+2 if i == count+1 else None,
             )
 
     def finish(self, x, y, attribute):
@@ -56,12 +57,8 @@ class Program:
 def kernel(ground):
     p = Program(256 if ground else 304)
     p.stream(3, 4)
-    # Two logical pointers share RF5. The address tap is ACC[24:16].
-    # Multiply by 65536 then 1 to select the low then high halfword.
-    p.op(None, "u1")
-    p.op(None, "u3", mac=5)
-    p.op(mac=5, acc=CLEAR)
-    p.op(INDEXED, INDEXED, acc=CLEAR)
+    # The last stream step selected RF5.lo. Issue it and prepare RF5.hi.
+    p.op(INDEXED, INDEXED, address=5, high=True)
     p.op(swap=1, mac=1)
     p.op(INDEXED, INDEXED, mac=1, acc=CLEAR)
     p.op(swap=1, mac=1, acc=CLEAR, write="A7")

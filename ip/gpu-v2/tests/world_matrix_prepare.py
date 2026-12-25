@@ -50,9 +50,6 @@ def main():
         gold.append(65536)
         gold.extend([0, 0])
         gold.extend((view[28+i] * world[13+i] + (1 << 23)) >> 16 for i in range(2))
-        if case >= 16:
-            basis = [view[22], 0, view[23], 0, view[30], 0] if case >= 24 else [view[31], 0, 0, view[31], 0, 0]
-            gold[24:30] = basis
         for name, values in [('view', view), ('world', world), ('gold', gold)]:
             (output / f'{name}-{case}.hex').write_text(
                 ''.join(f'{value & 0xffffffff:08x}\n' for value in values))
@@ -70,7 +67,7 @@ def main():
         if result.returncode:
             raise RuntimeError((result.stdout + result.stderr).decode(errors='replace'))
     print(('Native' if args.native else 'Portable') +
-          ' World preparation: matrix/light 97 edges, Billboard 65 edges, CE/DMA stalls PASS')
+          ' World preparation: matrix/light 97 edges, CE/DMA stalls PASS')
 
 
 if __name__ == '__main__':

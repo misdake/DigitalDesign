@@ -49,35 +49,32 @@ class Program:
             )
 
     def rows(self, terms, *, paired=False, jump=None, normal=False):
-        # Each term has one indexed row pair. The first product chooses
-        # base + 2*axis (see scene.palette_key), then RF1 * U3 adds one
-        # between the low and high scratch reads. The previous dot product
-        # drains while the next address enters the MAC.
+        # Each 3x4 matrix occupies six rows. Port B prepares the following
+        # row while L/R consume the previous address. RF writeback lags the
+        # final multiply by two steps, overlapping the following dot.
         terms = list(terms)
-        if not normal and not paired:
-            self.op(None, "u3")
+        axis, base, *_ = terms[0]
+        self.op(address=base, offset=2*axis, acc=CLEAR if paired else 0,
+                write="A5" if paired else None)
+        self.op(INDEXED, INDEXED, address=base, offset=2*axis+1,
+                acc=CLEAR if paired else 0, write="A13" if paired else None)
         pending = None
-        for i, (_, base, vec, out, blend) in enumerate(terms):
-            # Preload the following address factor, or cos(yaw) for finish().
-            nxt = f"u{3 + 2 * terms[i + 1][0]}" if i + 1 < len(terms) else "u11"
-            if paired and i == 0:
-                # Drain weighted Z and W for bone B during address setup.
-                self.op(None, "u3", mac=base, acc=CLEAR, write="A5")
-                self.op(mac=1, acc=CLEAR, write="A13")
-            else:
-                self.op(None, "u3", mac=base, acc=ADD if pending else 0)
-                self.op(mac=1, acc=CLEAR, write=pending)
-            self.op(INDEXED, INDEXED, acc=ADD)
-            self.op(swap=1, mac=vec[0])
-            self.op(INDEXED, INDEXED, mac=vec[1], acc=CLEAR)
-            if normal:
-                # Directions have no translation term.
-                self.op(None, nxt, swap=1, mac=vec[2], acc=ADD)
-            else:
+        for i, (_, _, vec, out, blend) in enumerate(terms):
+            more = i+1 < len(terms)
+            if more:
+                axis, base, *_ = terms[i+1]
+            self.op(swap=1, mac=vec[0], acc=ADD if pending else 0)
+            self.op(INDEXED, INDEXED, mac=vec[1], acc=CLEAR, write=pending,
+                    address=base if more else None, offset=2*axis if more else 0)
+            if not normal:
                 self.op(swap=1, mac=vec[2], acc=ADD)
-                self.op(None, "u1" if blend else nxt, mac=vec[3], acc=ADD)
                 if blend:
-                    self.op(None, nxt, mac=out, acc=ADD)
+                    self.op(None, "u1", mac=vec[3], acc=ADD)
+            # Finish with Z (normal), W (first joint) or the prior sum.
+            last = vec[2] if normal else out if blend else vec[3]
+            self.op(INDEXED if more else None, INDEXED if more else "u11",
+                    swap=int(normal), mac=last, acc=ADD,
+                    address=base if more else None, offset=2*axis+1 if more else 0)
             pending = f"A{out}"
         self.op(acc=ADD)
         self.op(write=pending, flow=1 if jump is not None else 0, absolute=jump)
@@ -102,7 +99,7 @@ class Program:
         self.op(pack=y, emit=POS, write="U3")
         self.op(pack=2, emit=POS, write="U4")
         self.op(emit=POS, write="U5", swap=1, unpack=RAW)
-        self.op(None, "u3", write="U7")
+        self.op(write="U7")
         self.rows(
             ((axis, 7, (3, 4, 5), out, False) for axis, out in enumerate((8, 9, 10))),
             normal=True,
@@ -142,12 +139,12 @@ def two(tail):
             write=f"U{i + 1}" if i >= 2 else None,
         )
     # Hold weights on L/R for four issues each. A uses RF9..12, B uses
-    # RF3..5,13. The last issue also preloads the first address factor.
+    # RF3..5,13. The next address issues while the last weights drain.
     writes = ("U8", None, "A9", "A10", "A11", "A12", "A3", "A4")
     for i, write in enumerate(writes):
         p.op(
             None,
-            V if i == 0 else ("u3" if i == 7 else None),
+            V if i == 0 else None,
             swap=int(i < 4),
             mac=(3, 4, 5, 1)[i % 4],
             acc=CLEAR if i else 0,
@@ -166,11 +163,11 @@ def two(tail):
 class Four(Program):
     @staticmethod
     def pc(index):
-        return index + 256 if index < 64 else (index - 64 if index < 192 else index - 192 + 416)
+        return index + 256 if index < 64 else index - 64
 
     def op(self, *args, **kw):
         # LOOP already transfers to its own target at the page boundary.
-        if len(self.code) in (63, 191) and kw.get("flow") != LOOP:
+        if len(self.code) == 63 and kw.get("flow") != LOOP:
             assert "flow" not in kw
             kw.update(flow=1, target=len(self.code) + 1)
         super().op(*args, **kw)
@@ -194,5 +191,5 @@ def programs():
     tail = p.pc(len(p.code))
     p.finish(14, 15, 6)
     four = p.payload()
-    assert len(p.code) <= 224, len(p.code)
-    return [(256, four[:512]), (0, four[512:1536]), (336, two(tail)), (416, four[1536:])]
+    assert len(p.code) <= 192, len(p.code)
+    return [(256, four[:512]), (0, four[512:]), (336, two(tail))]

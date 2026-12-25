@@ -2,14 +2,15 @@
 import argparse
 from pathlib import Path
 
+from control64 import immediate
 from t32_program import read_image, render_image
 
 FIELDS = {
     'l': (0, 2), 'r': (2, 2), 'u': (4, 5), 'swap': (11, 1),
     'up': (12, 2), 'dst': (17, 4), 'mac': (21, 4), 'wr': (29, 2),
     'mul': (31, 1), 'acc': (32, 2), 'flow': (40, 3),
-    'view': (61, 1), 'store': (62, 1), 'index': (63, 5),
-    'billboard': (68, 1), 'round': (70, 1), 'finish': (71, 1),
+    'absolute': (61, 1), 'store': (59, 1), 'bank': (34, 1),
+    'base': (25, 4), 'pack': (35, 3), 'offset': (55, 4), 'publish': (71, 1),
 }
 
 
@@ -27,13 +28,28 @@ def assemble(*, reuse=False):
             slot[name] = value
 
     def read(tick, offset, view):
-        event(tick, l=1, r=1, u=offset, view=int(view))
+        event(tick, l=1, r=1, u=offset)
+        if view:
+            event(tick, absolute=1, target=23)
 
-    # RF0 holds homogeneous one. Each View row then occupies RF1..4 until
-    # its last World-column product consumes the old RF values.
-    read(0, 12, False)
-    event(1, up=3, swap=0)
+    destinations = []
+
+    def store(tick, index, publish=False):
+        # RF7 holds a row pointer. Two successive banks may use one address.
+        if index != 25:
+            event(tick - 1, pack=5, base=7, offset=index // 2)
+        event(tick, store=1, bank=index & 1, publish=int(publish))
+        destinations.append(index)
+
+    # Literal and uniform read use independent fields.
+    event(0, l=1, u=12, wr=3, dst=7)
+    event(1, up=3)
     event(2, wr=1, dst=0)
+    if reuse:
+        event(4, l=1, u=12)
+        event(5, mul=1)
+        event(6, acc=1)
+        store(7, 21)
     start = 1
     for normal in (False, True):
         for row in range(3):
@@ -59,47 +75,39 @@ def assemble(*, reuse=False):
                     event(issue + 1, acc=1 if k == 0 else 2)
                     issue += 1
                 index = 12 + 3 * row + column if normal else 4 * row + column
-                event(issue + 1, store=1, index=index)
+                store(issue + 1, index)
             # Read the next View row while the previous row's final product
             # consumes the independent, already-held input Q.
             start = issue - 1
 
     end = max(events) + 1
-    if reuse:
-        # Preserve View[3] in the right Q and produce one before the fork.
-        event(4, l=1, u=12)
-        event(5, mul=1)
-        event(6, acc=1)
-        event(7, store=1, index=21)
-    else:
-        read(end, 12, False)
-        event(end + 1, mul=1, mac=0, swap=1)
-        event(end + 2, acc=1)
-        event(end + 3, store=1, index=21)
     # Hide both intensity loads in the final normal dot's drain. Synchronous Q
     # is consumed before the next read replaces it; RF5/6 are free throughout.
     read(end - 3, 28, True)
     event(end - 2, up=3, swap=0)
     event(end - 1, up=3, swap=1, wr=1, dst=5)
     event(end, wr=1, dst=6)
-    # Pipeline the two products behind the homogeneous-one product. The existing
-    # ACC clear path supplies just bit23 for exact half-up Q8 rounding.
+    if not reuse:
+        read(end, 12, False)
+        event(end + 1, mul=1, mac=0, swap=1)
+        event(end + 2, acc=1)
+        store(end + 3, 21)
+    # Biased clear rounds each product before the two light publications.
     read(end + 1, 13, False)
     event(end + 2, mul=1, mac=5, swap=0)
     read(end + 2, 14, False)
-    event(end + 3, mul=1, mac=6, swap=1, acc=1, round=1)
-    event(end + 4, store=1, index=24, acc=1, round=1)
-    event(end + 5, store=1, index=25, finish=1)
-    # Position11 is committed before selecting the unlit Billboard continuation.
-    # Both continuations are aligned so facing selects just address bit4.
-    event(54, billboard=1, target=482)
+    event(end + 3, mul=1, mac=6, swap=1, acc=3)
+    event(end + 4, acc=3)
+    store(end + 4, 24, publish=True)
+    store(end + 5, 25, publish=True)
+    event(end + 5, flow=6, target=22)
     event(63, flow=1, target=448 + int(reuse))
     assert max(events) + 1 == 97
-    assert sorted(v['index'] for v in events.values() if v.get('store')) == list(range(22)) + [24, 25]
+    assert sorted(destinations) == list(range(22)) + [24, 25]
 
     code = []
     for tick in range(97):
-        word = 0
+        word = immediate(22 * 16) if tick == 0 else 0
         for name, value in events.get(tick, {}).items():
             if name == 'target':
                 word |= (value & 127) << 43 | (value >> 7) << 51
@@ -111,27 +119,6 @@ def assemble(*, reuse=False):
     return code
 
 
-def billboard(vertical, *, prepared_one=False):
-    # World12=one, World25=zero. All camera-dependent basis coefficients
-    # belong to View; the old Billboard bootstrap reads the derived basis.
-    values = [(12, False, 21),
-              (22 if vertical else 31, True, 24), (25, False, 25),
-              (23, True, 26) if vertical else (25, False, 26),
-              (25, False, 27) if vertical else (31, True, 27),
-              (30, True, 28) if vertical else (25, False, 28),
-              (25, False, 29)]
-    if prepared_one:
-        values = values[1:]
-    code = [0] * (len(values) + 3)
-    for i, (offset, view, index) in enumerate(values):
-        code[i] |= 1 | (1 << 2) | (offset << 4) | (int(view) << 61)
-        code[i+1] |= (1 << 31) | (int(offset % 2 == 0) << 11)
-        code[i+2] |= 1 << 32
-        code[i+3] |= (1 << 62) | (index << 63)
-    code[-1] |= 1 << 71
-    return code
-
-
 def render(source):
     image = read_image(source)
     for tick in range(128):
@@ -140,11 +127,6 @@ def render(source):
     for tick, word in enumerate(assemble()):
         at = address(tick)
         image[at] = (word, image[at][1])
-    for vertical in (False, True):
-        code = billboard(vertical)
-        for i, word in enumerate(code):
-            at = 482 + 16 * int(vertical) + i
-            image[at] = (word, image[at][1])
     return render_image(source, image)
 
 

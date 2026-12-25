@@ -218,11 +218,7 @@ impl Meshlet {
                 continue;
             }
             let v = std::array::from_fn(|j| word(payload, i * 3 + j));
-            if v[0] >> 30 != 0
-                || v[1] >> 30 != 0
-                || (billboard && v[1] >> 20 != 0)
-                || (rgb && v[2] >> 24 != 0)
-            {
+            if v[0] >> 30 != 0 || v[1] >> 30 != 0 || (rgb && v[2] >> 24 != 0) {
                 return Err("V96 reserved bits".into());
             }
             source.push(v);
@@ -326,8 +322,12 @@ impl Meshlet {
                 };
                 let position = std::array::from_fn(|j| {
                     let offset = if self.billboard {
-                        n[0] * i128::from(uniform[24 + 2 * j] as i32)
-                            + n[1] * i128::from(uniform[25 + 2 * j] as i32)
+                        n[2] * i128::from(uniform[24 + j] as i32)
+                            + if j < 2 {
+                                n[j] * i128::from(uniform[27] as i32)
+                            } else {
+                                0
+                            }
                     } else {
                         0
                     };
@@ -817,7 +817,7 @@ impl Meshlet {
     pub(super) fn execute_vertex(
         &mut self,
         core: &mut VertexKernel,
-        local: &[u16; 2048],
+        local: &mut [u16; 2048],
         loaded: &[bool; 128],
         slot: usize,
         block: usize,
@@ -861,6 +861,14 @@ impl Meshlet {
         let mut field = 0;
         for _ in 0..65536 {
             let o = core.outputs(i);
+            if let Some((index, value)) = o.scratch_store {
+                let at = usize::from(index) * 2;
+                if !(slot * 512..slot * 512 + 512).contains(&at) && !(1056..1856).contains(&at) {
+                    return Err("GP store to another page or CP scratch".into());
+                }
+                local[at] = value as u16;
+                local[at + 1] = (value >> 16) as u16;
+            }
             if o.emit_valid {
                 values[field] = o.emit_data.value;
                 field += 1;
@@ -877,7 +885,9 @@ impl Meshlet {
             }
             core.clock(i).map_err(|e| e.to_string())?;
             if o.done_v {
-                if field != 0 || out.len() != count {
+                if field != 0
+                    || (out.len() != count && !(self.triangles.is_empty() && out.is_empty()))
+                {
                     return Err("custom Vertex must emit one five-word result per input".into());
                 }
                 self.projected = Some(out);

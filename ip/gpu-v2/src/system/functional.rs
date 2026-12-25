@@ -291,12 +291,12 @@ impl Executor {
         image.pages |= 1 << page;
         // Only recognize schedules covered by the native RTL fixture.
         let id = image.signature();
-        self.raw_vertex = id == 0x0c3b1c3263168b96;
-        self.short_unlit = self.raw_vertex || id == 0xb36ecb7a029bcc75;
+        self.raw_vertex = id == 0x5045b0d3ad695ad8;
+        self.short_unlit = self.raw_vertex;
         self.resident = self.short_unlit
             || matches!(
                 id,
-                0xa1d19a69b4594957 | 0x5f30eba54cf7b6ff | 0xf659110a603a5027 | 0x6efeaec822e19a73
+                0x7d66ceab7166f5a9 | 0xa1d0150fefadb33d | 0x4a6077c4e3557989
             );
         state.raw_vertex = self.raw_vertex;
         state.short_unlit = self.short_unlit;
@@ -547,7 +547,6 @@ fn bounds(
 struct PreparedWorld {
     source_block: usize,
     billboard: bool,
-    vertical: bool,
     position_only: bool,
     uniform: [u32; 32],
 }
@@ -732,14 +731,14 @@ impl State {
                     || (!custom
                         && !matches!(
                             (entry, world),
-                            (0, _) | (0x198 | 0x1a8, true) | (0x1b0, false)
+                            (0, _) | (0x1a0, true) | (0x198 | 0x1a8, true) | (0x1b0, false)
                         ))
                     || (if world {
-                        Command::draw_world_billboard(slot as u8, word & 4 != 0)?
+                        Command::draw_world_meshlet(slot as u8)?
                     } else {
                         Command::draw_meshlet(slot as u8)?
                     })
-                    .0 != (if self.resident || custom {
+                    .0 != (if self.resident || custom || entry == 0x1a0 && !reuse {
                         word & !0x3f8
                     } else {
                         word
@@ -761,7 +760,7 @@ impl State {
                     let mut mesh = mesh;
                     mesh.execute_vertex(
                         kernel,
-                        &self.local,
+                        &mut self.local,
                         &self.loaded,
                         slot,
                         block,
@@ -775,7 +774,7 @@ impl State {
                     && ((entry == 0x1a8) != mesh.raw.is_some()
                         || (entry == 0x1a8 && !self.raw_vertex)
                         || (entry == 0x1b0) != mesh.particles.is_some()
-                        || (entry == 0x198 && mesh.is_billboard()))
+                        || ((entry == 0x1a0) != mesh.is_billboard()))
                 {
                     return Err("vertex entry does not match input layout".into());
                 }
@@ -784,7 +783,6 @@ impl State {
                     let cached = self.prepared.ok_or("no prepared World")?;
                     if cached.source_block != block
                         || cached.billboard != mesh.is_billboard()
-                        || cached.vertical != (word & 4 != 0)
                         || (cached.position_only && !position_only)
                     {
                         return Err("incompatible World reuse".into());
@@ -798,13 +796,7 @@ impl State {
                     }
                     let view = self.read_uniform(VIEW);
                     uniform = geometry::compose_view_world(&view, &uniform)?;
-                    if mesh.is_billboard() {
-                        uniform[24..30].copy_from_slice(&if word & 4 != 0 {
-                            [view[22], 0, view[23], 0, view[30], 0]
-                        } else {
-                            [view[31], 0, 0, view[31], 0, 0]
-                        });
-                    } else if !position_only {
+                    if !position_only {
                         self.global
                             .as_mut()
                             .ok_or("World needs Scene")?
@@ -824,7 +816,10 @@ impl State {
                     }
                     // Response stores are preparation scratch, not legacy
                     // Vertex inputs. Keep its reserved-word contract intact.
-                    if !mesh.is_billboard() {
+                    if mesh.is_billboard() {
+                        // Model operands only. The GP reads these directly from View.
+                        uniform[24..28].copy_from_slice(&[view[22], view[23], view[30], view[31]]);
+                    } else {
                         uniform[24] = 0;
                         uniform[25] = 0;
                     }
@@ -833,7 +828,6 @@ impl State {
                     self.prepared = Some(PreparedWorld {
                         source_block: block,
                         billboard: mesh.is_billboard(),
-                        vertical: word & 4 != 0,
                         position_only,
                         uniform,
                     });
@@ -996,6 +990,21 @@ impl State {
                 }
                 self.pages = [None, None];
             }
+            13 => {
+                self.fenced(true)?;
+                let row = (word & 511) as usize;
+                let dest = word & 0x7ffe00;
+                if Command::dma_store(row as u16, dest)?.0 != word
+                    || !self.loaded[row / 4..row / 4 + 16].iter().all(|&v| v)
+                {
+                    return Err("DMA_STORE requires a complete initialized block".into());
+                }
+                self.charge(512, maximum)?;
+                let to = bounds(memory, dest as usize / 2, 256)?;
+                memory
+                    .write(to)?
+                    .copy_from_slice(&self.local[4 * row..4 * row + 256]);
+            }
             12 => {
                 if let Some(probe) = &mut self.report.samples {
                     probe.clear(None);
@@ -1079,7 +1088,6 @@ mod reuse_tests {
                 prepared: Some(PreparedWorld {
                     source_block: 20,
                     billboard: false,
-                    vertical: false,
                     position_only: true,
                     uniform: [0; 32],
                 }),

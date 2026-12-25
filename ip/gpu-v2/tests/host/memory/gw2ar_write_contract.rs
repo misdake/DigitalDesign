@@ -36,8 +36,8 @@ fn command_and_component_exports_do_not_depend_on_masked_36_bit_writes() {
     assert!(source.contains(".ADA({wa,write_half,4'b0011})"));
     assert!(source.contains(".DI({12'd0,wd}),.ADA({2'd0,wa,1'b0,4'b1111})"));
     // Alpha gates a whole independent 16-bit framebuffer bank; it does not
-    // enable only selected bytes inside a native memory word.
-    assert!(source.contains("wire uw=ui_pixel_valid&&up[0];"));
+    // enable only selected bytes inside a native memory word. Raw copy/DMA stores bypass alpha.
+    assert!(source.contains("wire uw=ui_pixel_valid&&(copy_active||up[0]);"));
     assert!(source.contains(".BIT_WIDTH_0(16),.BIT_WIDTH_1(16)"));
     assert!(source.contains(".ADA({a_addr,2'b00,{2{a_we}}})"));
     let legacy = cache::verilog(&[Slot {

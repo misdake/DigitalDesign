@@ -726,20 +726,25 @@ impl TangNano20K {
             .add_sdc_constraint("\nreport_timing -setup -from [get_clocks {controller_clk}] -to [get_clocks {controller_clk}] -max_paths 20 -max_common_paths 4")
             .add_sdc_constraint("report_timing -setup -from [get_clocks {cpu_clk}] -to [get_clocks {controller_clk}] -max_paths 12 -max_common_paths 4");
         if shared_bank_prepare {
+            let sd_geometry = Self::SD_SPI && writable_geometry;
             extension = extension
-                .add_cst_constraint(if writable_geometry {
+                // Move the controller and its read handoff together for the SD + GP layout.
+                .add_cst_constraint(if sd_geometry {
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[6:10]C[41:46];"
+                } else if writable_geometry {
                     "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[6:10]C[40:45];"
                 } else {
                     "INS_LOC \"u_sdram_bridge/u_controller/state_0_s0\" R[10:12]C[44:48];"
                 })
                 // The state-to-address path limits the two-bit grid GPU fit.
                 // Keep the existing address-register I/O packing and clocks.
-                .add_cst_constraint(
-                    "INS_LOC \"u_sdram_bridge/u_controller/state_2_s0\" R[9:12]C[43:47];",
-                );
+                .add_cst_constraint(if sd_geometry {
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_2_s0\" R[8:11]C[42:46];"
+                } else {
+                    "INS_LOC \"u_sdram_bridge/u_controller/state_2_s0\" R[9:12]C[43:47];"
+                });
             // Preserve the qualified full-system RAM placement and the
             // SDRAM read-pair region. Keep pad and setup constraints intact.
-            let sd_geometry = Self::SD_SPI && writable_geometry;
             for location in [
                 "INS_LOC \"u_logic/u_instruction_cache/u_cache/u_metadata/ram\" BSRAM_R28[10];",
                 "INS_LOC \"u_logic/u_instruction_cache/u_cache/u_data_banks/bank_0_memory_bank_0_memory_0_0_s\" BSRAM_R28[9];",
@@ -787,7 +792,11 @@ impl TangNano20K {
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/prepare_operand/ram\" BSRAM_R10[1];",
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/prepare/core/program_store/rom\" BSRAM_R10[2];",
                 "INS_LOC \"u_logic/u_gpu/core/core_0/front/interpolator/compute/reciprocal_ram/ram\" BSRAM_R10[0];",
-                "INS_LOC \"u_sdram_bridge/pair_read_s1\" R[4:7]C[49:52];",
+                if sd_geometry {
+                    "INS_LOC \"u_sdram_bridge/pair_read_s1\" R[5:8]C[49:52];"
+                } else {
+                    "INS_LOC \"u_sdram_bridge/pair_read_s1\" R[4:7]C[49:52];"
+                },
                 if sd_geometry {
                     "INS_LOC \"u_logic/u_core/instruction_10_s0\" R[32:36]C[45:49];"
                 } else if writable_geometry {

@@ -202,6 +202,7 @@ pub const GPU_BIND_PLAN_WORLD_OFFSET: u16 = 3;
 pub const GPU_BIND_PLAN_PUSH_END: u16 = 4;
 pub const GPU_BIND_PLAN_CODE_WORDS: u16 = 5;
 // Native DRAW bits 8:3 select an optional 16-instruction vertex entry.
+const GPU_DRAW_BILLBOARD: u16 = 0x01a0; // Explicit PC 320, S/T/H in V96.
 const GPU_DRAW_ENTRY_MASK: u16 = 0x01f8;
 const GPU_DRAW_REUSE: u16 = 0x0200;
 const GPU_DRAW_UNLIT: u16 = 0x100 | (304 >> 1);

@@ -182,7 +182,11 @@ impl Cache {
         e.o.mem_write_valid = s.wr_beat_valid && !i.reset;
         let mut packed = Bits::default();
         for n in 0..4 {
-            let bank = if s.mt_data & 4 != 0 { n ^ 2 } else { n };
+            let bank = if s.mt_data & 4 != 0 && !i.serial.copy {
+                n ^ 2
+            } else {
+                n
+            };
             packed.set(n as u32 * 16, 16, self.banks[bank].bq);
         }
         e.o.mem_write_data = packed;
@@ -212,15 +216,22 @@ impl Cache {
                     s.color_data
                 },
             };
-            let source_bank = if s.mt_data & 4 != 0 { n ^ 2 } else { n };
+            let source_bank = if s.mt_data & 4 != 0 && !i.serial.copy {
+                n ^ 2
+            } else {
+                n
+            };
             if i.serial.active {
                 let up = i.serial.pixels.slice(n as u32 * 16, 16);
-                let uw = i.serial.pixel_valid && one(up.slice(0, 1));
+                let uw = i.serial.pixel_valid && (i.serial.copy || one(up.slice(0, 1)));
                 let mut data = Bits::default();
                 data.set(11, 5, up.slice(11, 5));
                 data.set(6, 5, up.slice(6, 5));
                 data.set(5, 1, up.slice(10, 1));
                 data.set(0, 5, up.slice(1, 5));
+                if i.serial.copy {
+                    data = up;
+                }
                 e.a[n] = Port {
                     en: uw,
                     we: uw,

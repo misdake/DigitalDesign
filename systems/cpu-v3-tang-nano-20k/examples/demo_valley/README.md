@@ -1,5 +1,9 @@
 # Valley
 
+The ground and grass programs use the low and high halves of RF5 as
+independent scratch row pointers. The last stream step prepares the first
+address. Its read prepares the second, saving three steps per vertex.
+
 A 400 by 240 flight over a procedurally generated landscape. Indexed geometry
 reads fetch terrain displacement, height-dependent colors and wind tables.
 The CPU selects one of 23 command streams, then patches camera and lookup

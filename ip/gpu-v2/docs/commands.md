@@ -92,7 +92,7 @@ ABI separately and must not insert their metadata into executable command bytes.
 | 0 | NOP | Zero |
 | 1 | DMA_LOCAL | 27:10 source byte address/32; 9:3 destination byte address/32; 2:1 size code; bit0 zero |
 | 2 | DMA_MESHLET | 27:12 record byte address/128; 11:4 zero; 3:1 payload sectors minus1; bit0 input slot |
-| 3 | DRAW_MESHLET | Bit0 input slot; bit1 World/View preparation; bit2 vertical Billboard (requires bit1); 27:3 zero |
+| 3 | DRAW_MESHLET | Bit0 input slot; bit1 World/View preparation; bit2 reserved; 8:3 vertex entry; bit9 World reuse; 27:10 zero |
 | 4 | WAIT | Bit0 data DMA; bit1 complete rendering; 27:2 zero |
 | 5 | SET_GLOBAL | 6:0 source local byte address/32; bit7 Scene16 format; 27:8 zero |
 | 6 | SET_RENDER | Same slot encoding; bit7 selects Material24 |
@@ -102,6 +102,7 @@ ABI separately and must not insert their metadata into executable command bytes.
 | 10 | SET_TARGET | 6:0 source local byte address/32; 27:7 zero |
 | 11 | UI_GRID | 6:0 descriptor slot; bit27=0: full grid and26:7 zero; bit27=1: first cell16:7, inclusive last26:17; serial range, described in [UI](/ip/gpu-v2/docs/ui.md) |
 | 12 | MEMCPY | 6:0 descriptor slot66..115; 27:7 zero; serial512-byte-aligned raw copy, described in [memcpy](/ip/gpu-v2/docs/memcpy.md) |
+| 13 | DMA_STORE | 22:9 destination byte address bits 22:9; 8:6 scratch block 0..6; all other payload bits zero |
 | 15 | END | Zero; final instruction of a submission, optional at the end of an intermediate slice |
 
 DMA_LOCAL size codes 0/1/2 transfer 32/64/128 B. Code 3 selects program
@@ -162,9 +163,28 @@ before restarting geometry. No rollback is provided.
 
 With `geometry-control-upload`, `vertex(pc, INDEXED, INDEXED)` reads one
 64-bit row. L receives bits 31:0 and R receives bits 63:32. Either port can
-be used alone. Put the **row address** in registered `ACC[24:16]` before
-issuing the read. Consume Q on the next enabled step. A simultaneous MAC
-updates the next address. The vertex cursor is unchanged.
+be used alone. Set the row with `vertex(pc, address=rf, high=False, offset=0)`.
+PACK 5 takes RF[8:0], PACK 7 takes RF[24:16]. Both use the RF pack port
+and add unsigned bits 58:55 modulo 512. A work access shares these offset
+bits. ADDR can overlap a MAC, RF write, read or store. Reads and stores use
+the previous address. Read data becomes available on the next enabled step.
+Always issue ADDR before the first indirect access of a draw. Rebuild legacy
+ACC-addressed programs and their palette inputs together.
+
+`store="L"` or `store="R"` writes the prior ACC[47:16] into one 32-bit
+bank. The other bank may be read on the same row. Do not read and write
+the same bank and row on one edge. DMA writes take priority and stall the
+entire GP step. Store only into owned payload or data rows. Headers,
+command tables and the inactive mesh page are not writable program memory.
+
+`Command::dma_store(row, byte_address)` transfers 64 consecutive physical
+rows into one aligned 512-byte SDRAM block. For example, preload rows
+384..447 with four 128-byte local DMAs, wait for data, issue the draw,
+then WAIT(all), FLUSH, DMA_STORE(384, 0x80000) and END. Initialize the
+whole block, including padding. CP borrows the UI line for 64 read/write
+pairs and issues four 128-byte writes through the copy engine. The command
+retires on write completion. No color conversion or alpha gating applies.
+Invalidate stale CPU or texture cache lines before reusing the result.
 
 | Logical row | Physical row | Owner |
 | --- | --- | --- |
@@ -187,15 +207,15 @@ Bit 62 redirects **all** CFG sources (selector 3) in that vertex word.
 It cannot combine a fixed CFG read with an indexed read. The assembler
 rejects an indexed R paired with a work RAM **read** because both use the
 right operand. A work RAM write can issue with either indexed port.
-At PCs 192–255 and 448–511
-bit 62 is a matrix store and cannot accompany a CFG read. Triangle PCs
-128–191 retain their own encoding. Raw uploads bypass assembler checks.
+All non-triangle PCs, including 192–255 and 448–511, have the same
+encoding. A slot in the World schedule can issue an indexed read or STORE.
+Raw uploads bypass assembler checks.
 
 #### Vertex entry in the CB
 
 In this profile, `DRAW_MESHLET` bit 8 enables a per-draw vertex PC.
 Bits 7:3 supply PC[8:4]. Bit 9 requests World reuse. Bits 27:10 stay zero. Clear bits 8:3 for the
-normal bounds or billboard entry. An explicit PC 0 is valid. Bit 1 still
+normal bounds entry. An explicit PC 0 is valid. Bit 1 still
 runs World preparation first, then returns to the selected PC. It starts
 at 192 normally or 448 for reuse. Reuse requires bit 1 and a compatible
 uploaded program. The power-on program does not provide this shortcut.
@@ -216,7 +236,8 @@ other entries, including their shared epilogues.
 
 | Draw | Encoded word (slot 0) | Dispatch |
 | --- | --- | --- |
-| Lit World | `0x30000002` | 192, then 256 or 320 for billboard metadata |
+| Lit World | `0x30000002` | 192, then 256 |
+| Billboard World | `0x300001a2` | 192, then explicit 320 |
 | Next compatible Lit World | `0x30000202` | 448 sets U22 and returns immediately |
 | Unlit World | `0x3000019a` | 192, then 304 |
 | Next compatible Unlit World | `0x3000039a` | 448, then 304 |
@@ -238,8 +259,8 @@ the 38-step bounds check between Lit and Unlit. With tail folding enabled,
 PC 247 also branches to the existing finish at 448 for Unlit. The 57-step
 preparation writes only the position matrix and homogeneous one. Do not
 reuse it for Lit or Billboard. Full Lit preparation takes 97 steps, and
-both paths can reuse a compatible result in one step. Matrix finish, billboard
-dispatch and triangle setup retain priority. Other PCs do not implicitly
+both paths can reuse a compatible result in one step. Matrix finish
+and triangle setup retain priority. Other PCs do not implicitly
 branch on entry parity. Tail folding reads two additional 32-bit words.
 Supply at least one initialized 64-bit row after the vertex data, including
 any alignment half-row. Normal indexed meshes already have that row.
@@ -265,9 +286,8 @@ sorted order. The transform uses the material-specific constants in U20
 and does not run World preparation.
 
 The example assumes a bound scene and loaded meshlet. Use an entry in a
-vertex region. PCs 128–191 use the triangle encoding, and 192–255 and
-448–511 have matrix behavior. Entering the matrix program as its own
-return address can loop indefinitely.
+vertex region. Reserve PCs 128–191 for triangles. A World draw must not
+use its own prelude as its return address.
 
 #### Physical encoding
 
@@ -276,42 +296,55 @@ both use their highest four bits. The writable profile packs fields used by
 different stages into the same physical bits. Existing stage enables select
 the consumers. No phase-dependent unpacking mux is needed on the fetch path.
 
-| Physical bits | Vertex / Bounds | Matrix | Triangle |
-| --- | --- | --- | --- |
-| 0–42 | Unchanged | Bit 34 takes logical 68, other bits unchanged | Unchanged |
-| 43–49 | Jump target low | Jump target low | Logical 63–69, including coefficient row, enable, normalization and constant |
-| 50 | Unchanged | Unchanged | Unchanged |
-| 51–52 | Jump target high | Jump target high | Reserved |
-| 53–54 | Work read/write | Work read/write | Unchanged |
-| 55–59 | Work address in 55–58 | Matrix index, logical 63–67 | Work read address and position read |
-| 60 | Bounds corner flag | Finish | Work write address bit 0 |
-| 61–62 | View and [indexed read](#indexed-vertex-reads) | View and store | Work write address bits 1–2 |
-| 63 | Logical 70 | Logical 70 | Logical 70, MAC alignment |
+| Physical bits | Vertex, bounds and World | Triangle |
+| --- | --- | --- |
+| 0–42 | Common fields, bit 34 selects STORE bank | Original T fields |
+| 43–49 | Target low or absolute uniform block in 47–43 | Logical 63–69 (row, enable, normalization, alignment) |
+| 50 | Unpack high bit | Unpack high bit |
+| 51–52 | Target high, bit 51 also enables range checks on fall-through | Bit 51 is the literal sign on immediate writes |
+| 53–54 | Work read/write | Work read/write |
+| 55–58 | Work address or ADDR offset | Work read address |
+| 59 | STORE | Position read |
+| 60 | Logical 71, support corner on unpack or light publication on STORE | Work write address bit 0 |
+| 61–62 | Absolute uniform and [indexed read](#indexed-vertex-reads) | Work write address bits 1–2 |
+| 63 | Logical 70, support minimum or final keep | MAC alignment |
 
-The matrix index and work address must agree when both are used. The
-packer rejects conflicting fields. Matrix jumps still have independent
-targets, including PCs 246 and 255. The old mask on logical bits 57 and 58
-must never be applied to the physical banks. After changing a schedule,
-regenerate the writable banks with `control64.py`. Its `--check` mode
-checks the bank image and the exact round trip for all 512 logical words.
+RF write source 3 loads a signed 11-bit integer. Physical bits
+`{51,16:15,58:55,46:43}` encode the value from sign to LSB. For example,
+`vertex(192, 'u12', write='I7', literal=352)` loads the U22 row pointer
+and requests a uniform on the same edge. The MAC remains available.
+The literal owns the target, CFG selector and address offset. It cannot
+also select a work row, initiate ADDR or specify an absolute uniform.
+Triangle setup loads −399, −239 and 512 through the same RF write port.
 
+Flow 6 loads the uniform base from target bits 4–0 and returns to the
+vertex entry selected by DRAW. Flow 7 still performs guarded early
+rejection and epoch handoff. Both work at any V address.
+
+For a conditional branch use `vertex(pc, compare=0, target=dest)`.
+Flow 5 with physical bit 60 set tests the **previous** ACC, independently of
+the bounds eligibility flag. Selectors 0, 1 and 2 mean signed ACC[47:16] ≤ 0,
+signed ACC < −2³² and signed ACC > 2³² respectively. With bit 60 clear,
+flow 5 retains its entry-parity test. A conditional branch cannot also unpack
+a corner or publish a light coefficient.
+Rebuild uploaded programs and the hardware together when changing this
+encoding. Run `control64.py --check` after regenerating the logical ROM
+to verify the bank image and the round trip of all 512 control words.
 
 #### Compact control store
 
 | PC (inclusive) | Scheduled rows | Owner |
 | --- | ---: | --- |
-| 0–91 | 92 | Vertex, including the seven bootstrap words also used by the bounds entry |
+| 0–91 | 92 | Vertex, including the seven bootstrap words at the direct entry |
 | 128–189 | 62 | Triangle setup |
 | 192–255, 448–480 | 97 | World/View preparation |
-| 256–310 | 55 | Bounds and handoff to PC 7 |
-| 320–329, 384–441 | 68 | Billboard bootstrap and vertex loop |
-| 482–491, 498–507 | 20 | Camera-facing and vertical continuations |
+| 256–293 | 38 | Bounds and handoff to PC 7 |
+| 320–329, 384–440 | 67 | Billboard bootstrap and vertex loop |
 
-The schedule occupies 394 of 512 rows. PC 327 is a scheduled zero word.
+The schedule occupies 356 of 512 rows. PC 327 is a scheduled zero word.
 Repeated stops at 92–127 are padding. Complete spare 16-word blocks span
-96–127 and 336–383. PC 312 is free, but its block also contains the last
-bounds instructions. PC ranges select execution behavior. Spare rows are
-not necessarily interchangeable across phases.
+96–127, 304–319, 336–383 and 496–511. These addresses refer to the
+reset image. A resident upload has its own allocation, including reuse at 448.
 
 The upload test moves the first bounds instruction from 256 to 336,
 clears 256 and uses DRAW to enter at 336 and jump to 257. It then restores
@@ -352,8 +385,8 @@ explicit full-render boundary; compatible meshlets do not.
 DRAW reads the selected precomposed Instance's words22/23, or World's
 words30/31, through the existing synchronous CP port before launch. World mode
 comes from DRAW bit1, independently of matrix data. World requires20/21 and a
-fully loaded View23. The header still chooses the World uniform and Billboard
-vertex format. The World preparation invalidates externally supplied block22.
+fully loaded View23. The header chooses the World uniform. The entry selects the
+vertex program. The World preparation invalidates externally supplied block22.
 
 SET_GLOBAL bit7=0 reads NativeGlobal64 from two adjacent slots. Bit7=1 reads
 only Scene16 and preserves installed material/response FFs. SET_RENDER

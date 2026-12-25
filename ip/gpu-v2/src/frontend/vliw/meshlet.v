@@ -19,7 +19,7 @@
 // 外部DMA负责把原始字送入SP；不实现SDRAM或Mesh目录的地址遍历。
 module shared_meshlet #(parameter BOUNDS_CULL=1)( 
 `ifdef GPU_V2_COMMAND_PORTS
- input[31:0]mesh_color,input world_transform,billboard_vertical,
+ input[31:0]mesh_color,input world_transform,
  output prepared_light_we,prepared_light_select,output[8:0]prepared_light_data,
 `endif
 
@@ -49,7 +49,7 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
  reg [1:0] group_position;
  reg [53:0] index_group;
  reg [3:0] generation;
- reg attr_mode,normal_mode,cull_negative,vertex_billboard;
+ reg attr_mode,normal_mode,cull_negative;
  reg [6:0] sequence_id;
  wire core_busy,done_v,done_t,triangle_ready,core_meshlet_ready,source_ready,core_dma_ready;
  wire [2:0] core_error;
@@ -107,12 +107,12 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
 `ifdef GPU_V2_COMMAND_PORTS
 .mesh_color(mesh_color),
  .prepared_light_we(prepared_light_we),.prepared_light_select(prepared_light_select),.prepared_light_data(prepared_light_data),
- .world_transform(world_transform),.billboard_vertical(billboard_vertical),
+ .world_transform(world_transform),
 `else
- .world_transform(1'b0),.billboard_vertical(1'b0),
+ .world_transform(1'b0),
 `endif
   .clk(clk),.reset(reset),.ce(ce),.start_v(state==VSTART),.start_t(state==TSTART),
-  .meshlet_reset(state==CHECK&&!invalid_header),.vertex_billboard(vertex_billboard),.vertex_count(vertices),.uniform_base(core_uniform_base),
+  .meshlet_reset(state==CHECK&&!invalid_header),.vertex_count(vertices),.uniform_base(core_uniform_base),
   .config_base(config_base),.vertex_base(vertex_base),.triangle_descriptor(triangle_descriptor),
 `ifdef GPU_V2_CONTROL_UPLOAD
  .program_we(program_we),.draw_entry(draw_entry),
@@ -130,7 +130,7 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
   if(reset)begin
    state<=IDLE;ready<=0;done<=0;`MESHLET_CLEAR_ERROR active_slot<=0;vertices<=0;triangles<=0;
    uniform_base<=0;index_cursor<=0;group_position<=0;index_group<=0;
-   generation<=0;attr_mode<=0;normal_mode<=0;cull_negative<=0;vertex_billboard<=0;sequence_id<=0;
+   generation<=0;attr_mode<=0;normal_mode<=0;cull_negative<=0;sequence_id<=0;
   end else if(ce)begin
    done<=0;
    if(state==IDLE&&core_meshlet_ready)ready<=1;
@@ -143,7 +143,7 @@ module shared_meshlet #(parameter BOUNDS_CULL=1)(
     end
     META1:if(source_ready)state<=META1_Q;
     META1_Q:begin
-     attr_mode<=source_data[4];vertex_billboard<=source_data[0];sequence_id<=source_data[11:5];
+     attr_mode<=source_data[4];sequence_id<=source_data[11:5];
      generation<=source_data[15:12];state<=META3;
     end
     META3:if(source_ready)state<=META3_Q;

@@ -100,10 +100,15 @@ impl Command {
     pub fn draw_world_meshlet(slot: u8) -> Result<Self, &'static str> {
         Ok(Self(Self::draw_meshlet(slot)?.0 | 2))
     }
-    pub fn draw_world_billboard(slot: u8, vertical: bool) -> Result<Self, &'static str> {
-        Ok(Self(
-            Self::draw_world_meshlet(slot)?.0 | (u32::from(vertical) << 2),
-        ))
+    pub fn draw_world_billboard(slot: u8, _vertical: bool) -> Result<Self, &'static str> {
+        Ok(Self(Self::draw_world_meshlet(slot)?.0 | 0x1a0))
+    }
+    /// Publish a fully initialized 64-row scratch block after WAIT(all) + FLUSH.
+    pub fn dma_store(row: u16, dest: u32) -> Result<Self, &'static str> {
+        if row >= 448 || row & 63 != 0 || dest >= 1 << 23 || dest & 511 != 0 {
+            return Err("DMA_STORE alignment or range");
+        }
+        Ok(Self((13 << 28) | dest | u32::from(row)))
     }
     pub const fn wait(dma: bool, all: bool) -> Self {
         Self((4 << 28) | (dma as u32) | ((all as u32) << 1))

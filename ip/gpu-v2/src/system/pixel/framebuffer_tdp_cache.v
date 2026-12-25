@@ -179,18 +179,24 @@ reg[1:0]compare_bank;
 `endif
  assign mem_write_valid=wr_beat_valid&&!reset;
  // B's native Q is the single held beat: next read occurs only when old beat fires.
- assign mem_write_data=mt_data[2]?{b_q[1],b_q[0],b_q[3],b_q[2]}:{b_q[3],b_q[2],b_q[1],b_q[0]};
+ // Copy treats SDRAM beats as opaque bytes in both directions.
+`ifdef GPU_V2_COMMAND_MAINTENANCE
+ wire swizzle=mt_data[2]&&!copy_active;
+`else
+ wire swizzle=mt_data[2];
+`endif
+ assign mem_write_data=swizzle?{b_q[1],b_q[0],b_q[3],b_q[2]}:{b_q[3],b_q[2],b_q[1],b_q[0]};
  generate for(n=0;n<4;n=n+1)begin:banks
   wire a_write_d=depth_fire&&result_depth_flag&&result_bank==n;
   wire a_write_c=color_fire_write&&result_color_flag&&result_bank==n;
   wire a_read=rop_read&&incoming_bank==n;
 `ifdef GPU_V2_COMMAND_MAINTENANCE
   wire[15:0]up=ui_pixels[n*16+:16];
-  wire uw=ui_pixel_valid&&up[0];
+  wire uw=ui_pixel_valid&&(copy_active||up[0]);
   wire a_en=ui_active?uw:(a_read||a_write_d||a_write_c);
   wire a_we=ui_active?uw:(a_write_d||a_write_c);
   wire[9:0]a_addr=ui_active?{4'd0,ui_pixel_half,ui_pixel_word}:(a_we?{a_write_d,result_addr}:incoming_addr);
-  wire[15:0]a_data=ui_active?{up[15:11],up[10:6],up[10],up[5:1]}:(depth_pending?depth_data:color_data);
+  wire[15:0]a_data=ui_active?{up[15:6],copy_active?up[5:0]:{up[10],up[5:1]}}:(depth_pending?depth_data:color_data);
 `else
   wire a_en=a_read||a_write_d||a_write_c;
   wire a_we=a_write_d||a_write_c;
@@ -199,7 +205,7 @@ reg[1:0]compare_bank;
 `endif
   wire b_en=m_rd_issue||refill_write;wire b_we=refill_write;
   wire[9:0]b_addr=refill_write?maintenance_write_addr:maintenance_read_addr;
-  wire[15:0]b_data=mt_data[2]?mem_read_data[(n^2)*16+:16]:mem_read_data[n*16+:16];
+  wire[15:0]b_data=swizzle?mem_read_data[(n^2)*16+:16]:mem_read_data[n*16+:16];
   gpu_v2_framebuffer_tdp_bank ram(.clk(clk),.reset(reset),.a_en(a_en),.a_we(a_we),.a_addr(a_addr),.a_data(a_data),.a_q(a_q[n]),
    .b_en(b_en),.b_we(b_we),.b_addr(b_addr),.b_data(b_data),.b_q(b_q[n]));
 `ifndef SYNTHESIS

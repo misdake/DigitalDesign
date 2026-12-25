@@ -55,7 +55,7 @@ not require the later X row to be valid. The bounds imply `abs(p[k]) < 2^25` and
 overflow during an eligible test. Ineligible inputs retain the original V/T
 behavior rather than acquiring a new input-format restriction.
 
-The55-word prologue occupies compact ROM addresses256..310. Its endpoint
+The 38-word prologue occupies compact ROM addresses 256–293. Its endpoint
 selector feeds the existing unpacker phase directly. To subtract retained Z,
 the packer prepares negative Z in the idle T-work row0, then the ordinary
 unpacker loads RF11 while the next support dot issues. MAC B reads its original
@@ -107,25 +107,23 @@ the MAC changes the output. Attributes pass through without acquiring alpha.
 
 ### Billboard transform
 
-The meshlet format bit selects the Billboard schedule. It uses the same base
-position decode and accumulates the normal Mesh position transform plus two
-terms before the single bits47:16 extraction for each row `j`:
+The explicit PC 320 entry reads V96 positions, three signed 10-bit
+offsets in the normal word (S, T, H from low to high), and the original
+attribute. Each offset is in units of 1/512. The meshlet format flag is
+a software tag. The GP uses the normal World matrix and reads the View
+coefficients directly. No facing branch or projected basis in U22 is needed.
 
-```text
-s = signed_10(offset0) * 128
-t = signed_10(offset1) * 128
-P[j] = signed_32((sum(p[k]*M[4*j+k]) + 65536*M[4*j+3] + s*A[j] + t*B[j]) >> 16)
-```
+For camera-facing corners set H to zero and supply rotated S and T. For
+vertical trees put the height in the anchor, set S and T to zero, and supply
+the signed half-width in H. With offsets expanded by 128 to Q16.16, add
+the following terms before the single ACC[47:16] extraction on each axis.
 
-For a vertical billboard, `p` stores a point on the center line and `A` is the
-view-projected world horizontal camera-right direction. The producer uses the
-original XZ components, sets the Y component to zero and supplies `t=0`. For a
-camera-plane billboard, `p` stores the center, `A/B` are view-projected camera
-right/up directions and `s/t` describe the rotated corner. Direction columns
-act after the model transform. The schedule publishes zero N36 for use with an
-unlit material. The bootstrap forms this zero with the existing zero-unpack
-operation, so it also works with a derived World/View uniform whose reserved
-tail has never been written. Attribute words and indexed triangles retain their usual layout.
+    X += H * View[22] + S * View[31]
+    Y += H * View[23] + T * View[31]
+    Z += H * View[30]
+
+Use unlit materials. The program emits zero normals and preserves UV/color.
+Rebuild vertical assets with the new H slot before using this program.
 
 The base-position bounds prologue is bypassed for Billboard. A producer doing
 visibility culling must include the displacement in its bounds. T32 uses the

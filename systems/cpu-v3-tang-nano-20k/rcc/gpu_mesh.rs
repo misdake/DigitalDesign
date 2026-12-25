@@ -790,8 +790,9 @@ fn gpu_mesh_stream(
         code[at + 5] = 0x3000;
         return gpu_record_append_reserved(slot, code, at + 6, code, 0, end);
     }
+    let entry = draw & GPU_DRAW_ENTRY_MASK;
     let mut pending = GPU_RESIDENT[0u16] != 0 && draw & 2 != 0
-        && (draw & GPU_DRAW_ENTRY_MASK == 0 || draw & GPU_DRAW_ENTRY_MASK == GPU_DRAW_UNLIT);
+        && (entry == 0 || entry == GPU_DRAW_UNLIT || entry == GPU_DRAW_BILLBOARD);
     let mut index: u16 = 0;
     while index < total {
         // Leave two words for the final DRAW after the last batch.

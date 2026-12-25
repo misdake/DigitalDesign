@@ -24,10 +24,23 @@ JUMP, LAST, LOOP, STOP, EPOCH = 1, 2, 3, 4, 7
 
 
 def vertex(pc, left=None, right=None, swap=0, unpack=0, write=None, mac=None,
-           acc=0, pack=None, emit=0, flow=0, target=0):
+           acc=0, pack=None, emit=0, flow=0, target=0, *,
+           address=None, high=False, offset=0, store=None, literal=None,
+           compare=None):
+    if literal is not None and (write is None or not write.startswith('I') or
+                                address is not None or unpack or flow not in (0, STOP) or target):
+        raise ValueError('literal needs an I destination and owns offset, CFG and target')
+    if literal is not None or compare is not None:
+        if not 0 <= pc < 512 or 128 <= pc < 192:
+            raise ValueError("vertex literal and branch require a vertex PC")
     fields = dict(swap=swap, up=unpack, acc=acc, emit=emit, flow=flow,
                   targetlo=target & 127, targethi=target >> 7)
     word = 0
+    if compare is not None:
+        # Reuse the cull comparator, without modifying its safety latch.
+        if flow or unpack or store is not None or literal is not None or compare not in range(3):
+            raise ValueError("conditional jump needs the CFG selector and high control bit")
+        fields.update(flow=5, cfg=compare, corner=1)
     for port, src in [('l', left), ('r', right)]:
         if src == V:
             fields[port] = 2
@@ -39,9 +52,27 @@ def vertex(pc, left=None, right=None, swap=0, unpack=0, write=None, mac=None,
             fields['u'] = int(src[1:])
             assert fields['u'] % 2 == (port == 'r')
     if write:
-        fields.update(write=1 if write[0] == 'U' else 2, dst=int(write[1:]))
+        src = {'U': 1, 'A': 2, 'I': 3}[write[0]]
+        if src == 3:
+            if literal is None:
+                raise ValueError('missing immediate')
+            word |= control64.immediate(literal)
+        fields.update(write=src, dst=int(write[1:]))
     if mac is not None:
         fields.update(mul=1, mac=mac)
+    if address is not None or store is not None:
+        control64.indexed_read(pc)  # V-only encoding
+    if address is not None:
+        if pack is not None or not 0 <= address < 16 or not 0 <= offset < 16:
+            raise ValueError("ADDR needs RF port B and an unsigned four-bit offset")
+        fields.update(pack=7 if high else 5, rfpack=address)
+        word |= offset << 55
+    elif high or offset:
+        raise ValueError("missing ADDR source")
+    if store is not None:
+        if store not in ("L", "R") or (store == "L" and left == INDEXED) or (store == "R" and right == INDEXED):
+            raise ValueError("invalid bank or same-row store/read collision")
+        word |= control64.STORE | (int(store == "R") << 34)
     if pack is not None:
         fields.update(pack=1, rfpack=pack)
     if flow == EPOCH:
@@ -189,7 +220,7 @@ def raw_vertices():
 def image(*, shared=False, tail=False):
     base = read_image(Path(__file__).with_name('control_rom.v').read_text())
     words = [base[i][0] for i in range(512)]
-    used = set(range(92)) | set(range(128, 192)) | set(range(320, 330)) | set(range(384, 442))
+    used = set(range(92)) | set(range(128, 192)) | set(range(320, 330)) | set(range(384, 441))
 
     def place(pc, word):
         assert pc not in used, pc
@@ -200,17 +231,14 @@ def image(*, shared=False, tail=False):
         words[pc] = 0
     for tick, word in enumerate(world_program.assemble(reuse=True)):
         place(192 + tick if tick < 64 else 449 + tick - 64, word)
-    place(448, 1 << 71)  # Matrix finish establishes U22 and the DRAW continuation.
-    for vertical in (False, True):
-        for i, word in enumerate(world_program.billboard(vertical, prepared_one=True)):
-            place(482 + 16 * vertical + i, word)
+    place(448, branch(0, 22, 6))  # Reuse: resume with U22.
     unlit = [*range(UNLIT, 320), *range(330, PARTICLES)]
     for layout, resume in [(range(256, 294), 7), (unlit, 362)]:
-        for pc, word in zip(layout, bounds_program.program([], layout=layout, resume=resume), strict=True):
+        for pc, word in zip(layout, bounds_program.program(layout=layout, resume=resume), strict=True):
             place(pc, word)
     for pc, word in vertices():
         place(pc, word)
-    assert len(used) == 496
+    assert len(used) == 477
     words = compact(words, used, shared, tail)
     return struct.pack('<512Q', *(control64.pack(pc, word) for pc, word in enumerate(words)))
 
@@ -229,8 +257,6 @@ def compact(words, used, shared, tail):
     assert words[61:74] == words[74:87]
     words[47] = branch(words[47], 61, LAST)
     used.difference_update(range(74, 87))
-    words[503] = branch(words[503], 488)
-    used.difference_update(range(504, 507))
     # Lit, unlit and particles drain the final packed attribute identically.
     assert words[91] == words[127] == words[303]
     words[90] = branch(words[90], 127)
@@ -275,7 +301,7 @@ def compact(words, used, shared, tail):
         word = words[pc]
         dest = reloc.get(pc, pc)
         flow = (word >> 40) & 7
-        # Matrix, Triangle and bounds have their own control overlays.
+        # Only relocate vertex branches in the regions compacted here.
         if pc < 128 or 294 <= pc < 304 or 352 <= pc < 384 or 442 <= pc < 444:
             if flow in (JUMP, LAST, LOOP, 5, EPOCH):
                 target = ((word >> 43) & 127) | ((word >> 51) & 3) << 7
@@ -287,9 +313,8 @@ def compact(words, used, shared, tail):
                     assert not flow
                     word = branch(word, successor)
         output[dest] = word
-    assert len(used) == 474 - 12 * tail - 38 * shared
+    assert len(used) == 458 - 12 * tail - 38 * shared
     if shared and tail:
-        # PC246 stores the final position term and dispatches billboards.
         # Odd Unlit entry skips the normal matrix and the lighting response.
         output[247] = branch(output[247], 448, 5)
         used = {reloc.get(pc, pc) for pc in used}
@@ -297,5 +322,5 @@ def compact(words, used, shared, tail):
             assert pc not in used
             used.add(pc)
             output[pc] = word
-        assert len(used) == 448
+        assert len(used) == 432
     return output

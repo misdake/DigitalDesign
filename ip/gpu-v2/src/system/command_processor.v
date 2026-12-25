@@ -15,7 +15,7 @@ module gpu_command_processor(
 `ifdef GPU_V2_CONTROL_UPLOAD
  output [6:0]draw_entry,
 `endif
- output reg[31:0]cfg_far_z,output reg[15:0]texture_base,output reg[3:0]texture_n,output reg[1:0]texture_min_n,output billboard_vertical,
+ output reg[31:0]cfg_far_z,output reg[15:0]texture_base,output reg[3:0]texture_n,output reg[1:0]texture_min_n,
  output reg texture_mip,texture_rgba4444,texture_clamp,texture_fb400240,output reg[1:0]texture_filter,
  output reg signed[7:0]cfg_lod_bias,output reg draw_unlit,
  output reg[13:0]color_base,depth_base,output reg[31:0]mesh_color,output reg world_transform,
@@ -28,14 +28,14 @@ module gpu_command_processor(
  output clear_active,clear_request,output[31:0]clear_address,output[15:0]clear_value,
  input clear_ready,clear_complete,clear_ok,
  output ui_start,input ui_done,output[9:0]ui_first,ui_last,
- output copy_active,copy_request,copy_write,output reg[13:0]copy_address,input copy_ready,copy_complete
+ output store_valid,output[5:0]store_word,output copy_active,copy_request,copy_write,output reg[13:0]copy_address,input copy_ready,copy_complete
 );
- localparam NOP=0,DMA_LOCAL=1,DMA_MESHLET=2,DRAW=3,WAIT=4,SET_GLOBAL=5,SET_RENDER=6,FLUSH=7,CLEAR=8,TEX_INVALIDATE=9,SET_TARGET=10,UI_GRID=11,MEMCPY=12,END=15;
+ localparam NOP=0,DMA_LOCAL=1,DMA_MESHLET=2,DRAW=3,WAIT=4,SET_GLOBAL=5,SET_RENDER=6,FLUSH=7,CLEAR=8,TEX_INVALIDATE=9,SET_TARGET=10,UI_GRID=11,MEMCPY=12,DMA_STORE=13,END=15;
  localparam IDLE=0,FETCH=1,EXEC=2,DRAW_WAIT=3,APPLY_R=4,APPLY_W=5,
   WAITING=7,FLUSHING=8,ENDING=9,FAILED=10,LATCH=11,CLEAR_REQUEST=12,CLEAR_WAIT=13,CLEAR_DONE=14,
   COLOR_R=15,COLOR_W=16,DRAW_START=17,UI_WAIT=18,
   COPY_ADDRESS=19,COPY_REQUEST=20,COPY_WAIT=21,COPY_DONE=22,
-  TABLE_LOAD=23,TABLE_READ=24,TABLE_LATCH=25;
+  TABLE_LOAD=23,TABLE_READ=24,TABLE_LATCH=25,STORE_R=26,STORE_W=27;
  reg[4:0]state;
  reg failed,all_fence,global_valid,render_valid,stored,target_valid;
  reg[5:0]pc;reg[15:0]fetch_line;reg[9:0]fetch_left;
@@ -79,7 +79,6 @@ module gpu_command_processor(
  // execute, so a matching slot alone cannot retire the slice.
  wire segment_end=segmented&&fetch_left==0&&pc[5]!=fetch_bank&&pc[4:0]==segment_tail;
  wire[3:0]opcode=command[31:28];
- assign billboard_vertical=command[2];
 `ifdef GPU_V2_CONTROL_UPLOAD
  // The command is held through DRAW_WAIT. Only the resume address
  // needs local staging on the return path from the Matrix program.
@@ -112,7 +111,7 @@ module gpu_command_processor(
   !(opcode==UI_GRID&&(state==EXEC||state==APPLY_R||state==APPLY_W))&&fetch_left!=0&&!cache_inflight&&!cache_pages[fetch_bank];
  wire cache_table=state==TABLE_LOAD;
  assign cache_source={fetch_line,5'd0,cache_table};assign cache_bank=fetch_bank;
- assign cp_re=!stop&&((state==FETCH&&cache_pages[pc[5]])||state==APPLY_R||state==COLOR_R||state==TABLE_READ);
+ assign cp_re=!stop&&((state==FETCH&&cache_pages[pc[5]])||state==APPLY_R||state==COLOR_R||state==TABLE_READ||state==STORE_R);
  // Resolve the mesh-relative block at DMA time, before the color read.
 `ifdef GPU_V2_CONTROL_UPLOAD
  wire[4:0] header_block={header_data[20],header_data[20]?header_data[19]:header_slot,header_data[18:16]};
@@ -120,7 +119,7 @@ module gpu_command_processor(
  wire[4:0] header_block={3'b101,header_data[17:16]};
 `endif
  wire[4:0] draw_block=command[0]?page_uniform[9:5]:page_uniform[4:0];
- assign cp_addr=state==COLOR_R?{draw_block,command[1]?4'b1111:4'b1011}:
+ assign cp_addr=state==STORE_R?command[8:0]:state==COLOR_R?{draw_block,command[1]?4'b1111:4'b1011}:
   state==APPLY_R?{command[6:0],object_index}:
   state==TABLE_READ?{5'b11101,segment_cursor[4:1]}:{4'b1111,pc[5],pc[4:1]};
  // DRAW_WAIT retires geometry before another command executes. WAIT(3)
@@ -148,7 +147,11 @@ module gpu_command_processor(
  assign ui_first=command[27]?command[16:7]:10'd0;
  assign ui_last=command[27]?command[26:17]:10'd749;
  // Q retains the descriptor; reserved instruction bits hold the sole cursor.
- assign copy_active=state==COPY_ADDRESS||state==COPY_REQUEST||state==COPY_WAIT;
+ // Stream one aligned scratch block through the existing UI line, then
+ // publish it as the write half of MEMCPY. No descriptor or payload FIFO.
+ assign store_valid=ce&&!stop&&state==STORE_W;
+ assign store_word=command[5:0];
+ assign copy_active=state==STORE_R||state==STORE_W||state==COPY_ADDRESS||state==COPY_REQUEST||state==COPY_WAIT;
  assign copy_request=!stop&&state==COPY_REQUEST;
  assign copy_write=object_index[1];
  wire[10:0]copy_block=clear_sector;
@@ -178,7 +181,7 @@ module gpu_command_processor(
   endcase
  end
  task fail;begin
-  failed<=1;if(!clear_active&&!copy_active)state<=FAILED;fetch_left<=0;
+  failed<=1;if(!clear_active&&(!copy_active||state==STORE_R||state==STORE_W))state<=FAILED;fetch_left<=0;
  end endtask
  // This edge-local flag shares the PC and page updates across all opcodes.
  reg retire_instruction;
@@ -255,6 +258,7 @@ module gpu_command_processor(
      DRAW:if(draw_inputs)state<=COLOR_R;
      WAIT:state<=WAITING;
      SET_GLOBAL,SET_RENDER,SET_TARGET:begin object_index<={1'b0,apply_render&&extended_state};state<=APPLY_R;end
+     DMA_STORE:if(dma_idle)begin copy_address<=command[22:9];object_index<=2;state<=STORE_R;end
      UI_GRID,MEMCPY:if(dma_idle)begin object_index<=0;state<=APPLY_R;end
      CLEAR:begin clear_flight<=0;clear_offer<=0;state<=CLEAR_REQUEST;end
      FLUSH:state<=FLUSHING;
@@ -264,6 +268,11 @@ module gpu_command_processor(
      else begin fetch_left<=0;state<=ENDING;end
      default:advance();
     endcase
+    STORE_R:if(cp_ready)state<=STORE_W;
+    STORE_W:begin
+     command[5:0]<=command[5:0]+1'b1;
+     state<=(&command[5:0])?COPY_REQUEST:STORE_R;
+    end
     COLOR_R:if(cp_ready)state<=COLOR_W;
     COLOR_W:begin mesh_color<=cp_q[31:0];world_transform<=command[1];state<=DRAW_START;end
     DRAW_START:if(start&&meshlet_ready)begin
@@ -334,7 +343,7 @@ module gpu_command_processor(
     if(object_index==0)object_index<=1; // First of two read-half terminals.
     else if(stop)state<=FAILED;
     else if(!object_index[1])begin object_index<=2;state<=COPY_ADDRESS;end
-    else if(copy_block==cp_q[38:28])state<=COPY_DONE;
+    else if(opcode==DMA_STORE||copy_block==cp_q[38:28])state<=COPY_DONE;
     else begin
      command[27:17]<=clear_sector+1'b1;object_index<=0;state<=COPY_ADDRESS;
     end
@@ -368,9 +377,9 @@ module gpu_command_processor(
    DMA_MESHLET:if(!mesh_legal)$fatal(1,"CP mesh DMA contract");
 `ifdef GPU_V2_CONTROL_UPLOAD
    DRAW:if(command[27:10]!=0||(command[9]&&!command[1])||(!command[8]&&command[7:3]!=0)||
-    (command[2]&&!command[1])||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
+    command[2]||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
 `else
-   DRAW:if(command[27:3]!=0||(command[2]&&!command[1])||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
+   DRAW:if(command[27:3]!=0||command[2]||!draw_bindings||!target_valid)$fatal(1,"CP DRAW contract");
 `endif
    WAIT:if(command[27:2]!=0)$fatal(1,"CP WAIT encoding");
    SET_GLOBAL,SET_RENDER:if(!object_legal||!all_fence||!render_idle||work_busy)$fatal(1,"CP state command contract");
@@ -378,6 +387,7 @@ module gpu_command_processor(
    SET_TARGET:if(!object_legal||!all_fence||!stored||!render_idle||work_busy)$fatal(1,"CP target drain contract");
    UI_GRID:if(!object_slot||ui_first>ui_last||ui_last>=750||
     (!command[27]&&command[26:7]!=0)||!all_fence||!stored||!render_idle||work_busy||!target_valid)$fatal(1,"CP UI drain contract");
+   DMA_STORE:if(command[27:23]!=0||command[5:0]!=0||command[8:6]==7||!all_fence||!stored||!render_idle||work_busy)$fatal(1,"CP DMA_STORE contract");
    MEMCPY:if(!object_legal||!all_fence||!stored||!render_idle||work_busy)$fatal(1,"CP MEMCPY drain contract");
    FLUSH,TEX_INVALIDATE:if(command[27:0]!=0||!all_fence||!render_idle||work_busy)$fatal(1,"CP drain contract");
    END:if(command[27:0]!=0||diagnostic_pc+17'd4!=limit||
@@ -401,7 +411,7 @@ module gpu_command_processor(
  reg[63:0]copy_descriptor;
  always @(posedge clk)begin
   if(ce&&!stop&&state==APPLY_W&&opcode==MEMCPY)copy_descriptor<=cp_q;
-  if(!reset&&copy_active&&cp_q!==copy_descriptor)$fatal(1,"CP MEMCPY descriptor Q changed");
+  if(!reset&&copy_active&&opcode==MEMCPY&&cp_q!==copy_descriptor)$fatal(1,"CP MEMCPY descriptor Q changed");
  end
 `endif
 endmodule
