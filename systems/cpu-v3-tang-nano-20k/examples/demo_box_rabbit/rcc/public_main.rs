@@ -31,7 +31,9 @@ use crate::gpu_board::{board_color_a, board_color_b, board_depth, board_gpu_conf
 use crate::gpu_demo_api::{demo_grid, demo_mesh, demo_texture};
 use crate::motion::DemoMotion;
 use crate::time::{time_clear_microseconds, time_elapsed_ms, time_microseconds, time_milliseconds};
-use crate::timing_check::{timing_check_frame, timing_color_sector, TIMING_FRAMES, TIMING_REPEATS};
+use crate::timing_check::{
+    timing_check_frame, timing_color_sector, OrbitSweep, TIMING_FRAMES, TIMING_REPEATS,
+};
 
 #[static_buffer]
 const STATIC_SCENE: PreparedMemory = PreparedMemory::allocate(4096, 4096);
@@ -55,6 +57,7 @@ static REPORT: DemoReport = DemoReport {
 const PRESENTED: u16 = 1;
 const MARKER_GREEN: u16 = 2;
 const MARKER_RED: u16 = 4;
+const SWEEP_ACTIVE: u16 = 8;
 fn demo_report_queue(status: u16, frame: u16, us: u16) {
     REPORT.bytes[0u16] = 68;
     REPORT.bytes[1u16] = 68;
@@ -366,6 +369,8 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
     let mut frame: u16 = 0;
     let mut checked_frames: u16 = 0;
     let mut timing_failed = false;
+    let mut sweep_fault: u16 = 0;
+    let mut sweep = OrbitSweep::new();
     let mut report_status = PRESENTED;
     let mut slice_start: u16 = 0;
     let mut observed: u16 = 65535;
@@ -388,16 +393,18 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
         frame_stats_elapsed_begin(stats.as_array(), observed, completed);
         completed = false;
         let checking = verify && checked_frames < TIMING_FRAMES;
+        let sweeping = orbit && verify && !checking;
         if orbit || checking {
-            // Repeat each startup pose on both back buffers, then resume the orbit.
-            let mut camera_phase = frame;
-            if checking {
-                camera_phase = (checked_frames / TIMING_REPEATS) * 64;
-            } else if verify {
-                camera_phase = frame - TIMING_FRAMES;
+            let mut radians = sweep.radians();
+            if !sweeping {
+                let mut camera_phase = frame;
+                if checking {
+                    camera_phase = (checked_frames / TIMING_REPEATS) * 64;
+                }
+                let phase = fix32::from_words(camera_phase << 7, 0);
+                radians = phase * fix32::from_words(18559, 6);
             }
-            let phase = fix32::from_words(camera_phase << 7, 0);
-            let direction = fsincos(phase * fix32::from_words(18559, 6));
+            let direction = fsincos(radians);
             let radius = fix!(2.8);
             camera.set_look_at_y_up(
                 Vec3 {
@@ -477,7 +484,13 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
             // Only dynamic CPU storage is touched while the static GPU work runs.
             dynamic_buffer.reset();
             let mut glyphs: u16 = 0;
-            if visible && !checking {
+            if sweeping {
+                // A changing timing HUD would itself fail the A/B comparison.
+                grid.write_glyph(2, 1, (48 + sweep.degree / 100) as u8);
+                grid.write_glyph(3, 1, (48 + (sweep.degree / 10) % 10) as u8);
+                grid.write_glyph(4, 1, (48 + sweep.degree % 10) as u8);
+                glyphs = 3;
+            } else if visible && !checking {
                 glyphs = prepare_ui(&mut grid, stats.as_array());
             }
             let show_status = verify && !checking;
@@ -487,6 +500,9 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
                 if timing_failed {
                     glyph = 254;
                     report_status = PRESENTED | MARKER_RED;
+                }
+                if sweeping {
+                    report_status |= SWEEP_ACTIVE | sweep_fault;
                 }
                 grid.write_glyph(48, 14, glyph);
                 grid.write_glyph(49, 14, glyph);
@@ -524,6 +540,15 @@ fn demo_run(limit: u16, budget: u16, orbit: bool, verify: bool) {
                 if !orbit {
                     camera.set_pose(motion.eye, motion.angles());
                 }
+            }
+        }
+        if sweeping {
+            // The completed frame already contains its marker. The next
+            // frame and its matching UART report carry the latched failure.
+            let fault = sweep.check();
+            if !timing_failed && fault != 0 {
+                sweep_fault = fault;
+                timing_failed = true;
             }
         }
         display.set_next_swap(back);

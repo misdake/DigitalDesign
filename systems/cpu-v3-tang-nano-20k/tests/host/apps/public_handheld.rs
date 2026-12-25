@@ -1031,7 +1031,7 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
     let out = assets_with_motion("startup-readback", "orbit");
     let source = include_str!("../../../examples/demo_box_rabbit/rcc/public_main.rs").replace(
         "demo_run(0, 2000, GPU_DEMO_AUTO_ORBIT != 0, true);",
-        "demo_run(27, 2000, true, true);",
+        "demo_run(31, 2000, true, true);",
     );
     let program = compile(&source, &out, false);
     let check_pc = program
@@ -1040,6 +1040,14 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
         .iter()
         .find(|f| f.name == "timing_check_frame")
         .expect("readback call boundary")
+        .addr
+        .0;
+    let hash_pc = program
+        .debug
+        .functions
+        .iter()
+        .find(|f| f.name == "hash_plane")
+        .expect("plane readback call boundary")
         .addr
         .0;
     let budget: serde_json::Value =
@@ -1069,9 +1077,13 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
     // transient is overwritten by later draws; its red result must stay latched.
     for fault in [
         None,
-        Some((0, 0x220000 + 102399)),
-        Some((1, 0x200000)),
-        Some((2, 0x240000 + 102399)),
+        Some((1, 0x220000 + 102399)),
+        Some((2, 0x200000)),
+        Some((3, 0x240000 + 102399)),
+        // The second color serves as reference, checked at frame 27.
+        Some((26, 0x200000)),
+        Some((28, 0x240000 + 102399)),
+        Some((29, 0x220000 + 102399)),
     ] {
         let mut sim =
             CpuV3SystemSim::from_single_flash(&image, 0x5aa5, VBlankMode::PauseOnFrameIndexWait)
@@ -1083,16 +1095,25 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
         let mut markers = Vec::new();
         let mut halted = false;
         let mut saved_page = None;
-        for _ in 0..160_000_000 {
+        let mut sweep_reads = Vec::new();
+        for _ in 0..210_000_000 {
             assert!(sim.gpu().last_error().is_none());
             if usize::from(sim.cpu().pc()) == check_pc {
+                checks += 1;
+            }
+            // Startup reads color, then depth. The sweep skips each first
+            // frame and reads depth before comparing both colors.
+            if usize::from(sim.cpu().pc()) == hash_pc {
+                let frame = presentations + 1;
+                if frame > 24 {
+                    sweep_reads.push(frame);
+                }
                 if let Some((at, address)) = fault {
-                    if checks == at {
+                    if !injected && frame == at {
                         sim.cpu_mut().physical_memory_mut()[address] ^= 1;
                         injected = true;
                     }
                 }
-                checks += 1;
             }
             if sim.waiting_for_vblank() && sim.advance_vblank() {
                 presentations += 1;
@@ -1100,7 +1121,7 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
                     let active = sim.display_state().active_base as usize;
                     let at = active + framebuffer_word_at(0, 392, 232) as usize;
                     markers.push(sim.cpu_mut().physical_memory_mut()[at]);
-                    saved_page = Some(sim.cpu().data_segments()[3]);
+                    saved_page = Some((sim.cpu().data_segments()[1], sim.cpu().data_segments()[3]));
                 }
             }
             if let StepOutcome::Halted { signal } = sim.step().unwrap() {
@@ -1109,13 +1130,31 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
                 break;
             }
         }
-        assert!(halted, "160M instruction startup check bound: {fault:?}");
+        assert!(halted, "210M instruction startup check bound: {fault:?}");
         assert_eq!(checks, 24, "eight poses, three repeats");
-        assert_eq!(presentations, 27, "rendering continues after checking");
-        assert_eq!(saved_page, Some(3), "readback restores DSEG3");
+        assert_eq!(sweep_reads, [26, 27, 28, 29, 31]);
+        assert_eq!(presentations, 31, "rendering continues after checking");
+        assert_eq!(
+            saved_page,
+            Some((1, 3)),
+            "readback restores DSEG1 and DSEG3"
+        );
         assert_eq!(injected, fault.is_some());
-        let expected = if fault.is_some() { 0xf800 } else { 0x07e0 };
-        assert_eq!(markers, vec![expected; 3], "latched status: {fault:?}");
+        let first_red = match fault {
+            Some((1..=3, _)) => 25,
+            Some((26, _)) => 28,
+            Some((frame, _)) => frame + 1,
+            None => usize::MAX,
+        };
+        for (i, color) in markers.into_iter().enumerate() {
+            let expected = if i + 25 >= first_red { 0xf800 } else { 0x07e0 };
+            assert_eq!(
+                color,
+                expected,
+                "latched status: {fault:?} frame {}",
+                i + 25
+            );
+        }
 
         // Fast-forwarding VBlank can skip the wait loops that pump the UART.
         // Match the marker to each reported frame, including the final drain.
@@ -1124,7 +1163,6 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
             .device::<boot::SystemControlDevice>(boot::SYSTEM_CONTROL_DEVICE)
             .unwrap()
             .uart;
-        let marker_status = if fault.is_some() { 0x05 } else { 0x03 };
         let (packets, partial) = uart.as_chunks::<11>();
         assert!(partial.is_empty());
         let mut previous = 0;
@@ -1132,11 +1170,20 @@ fn startup_readback_checks_both_colors_depth_and_padding_and_latches_failure() {
             assert_eq!(&packet[..5], b"DDGD\x03");
             let frame = u16::from_le_bytes([packet[6], packet[7]]);
             assert!(frame > previous);
+            let marker_status = if usize::from(frame) < first_red {
+                0x0b
+            } else {
+                match fault {
+                    Some((28, _)) => 0x2d,
+                    Some((26 | 29, _)) => 0x1d,
+                    _ => 0x0d,
+                }
+            };
             assert_eq!(packet[5], if frame <= 24 { 0x01 } else { marker_status });
             assert_eq!(packet[4..].iter().fold(0, |a, b| a ^ b), 0);
             previous = frame;
         }
-        assert_eq!(previous, 27);
+        assert_eq!(previous, 31);
     }
 }
 

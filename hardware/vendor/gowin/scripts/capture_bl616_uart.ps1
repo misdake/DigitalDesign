@@ -11,10 +11,13 @@ param(
     # re-enumerates, clearing any UART route state left stuck by an earlier
     # interrupted capture. Usually more reliable than unplugging USB, and it
     # does not reset the FPGA.
-    [switch]$ResetBl616
+    [switch]$ResetBl616,
+    # An external live validator can request a normal return to the console.
+    [string]$StopFile = ""
 )
 
 $ErrorActionPreference = "Stop"
+if ($StopFile -and (Test-Path -LiteralPath $StopFile)) { throw "StopFile must be new" }
 if ($Seconds -le 0) { throw "capture duration must be positive" }
 if ($ReadyFile -and -not $WriteTiming) { throw "ReadyFile requires live WriteTiming recording" }
 if ($ReadyFile -and (Test-Path -LiteralPath $ReadyFile)) { throw "ReadyFile must be new" }
@@ -138,6 +141,7 @@ try {
     }
     if ($ReadyFile) { [System.IO.File]::WriteAllText($ReadyFile, [DateTime]::UtcNow.ToString('o')) }
     while ((Get-Date) -lt $deadline) {
+        if ($StopFile -and [System.IO.File]::Exists($StopFile)) { break }
         $available = $serial.BytesToRead
         if ($available -le 0) {
             if ($StopAfterIdleSeconds -gt 0 -and $memory.Length -gt 0 -and

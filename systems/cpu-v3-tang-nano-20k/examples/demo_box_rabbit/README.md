@@ -19,24 +19,52 @@ data cache and reads the full 200-KiB color and depth planes, including padding.
 Their Fletcher32 values must match the fixed production GPU/SDRAM reference in
 `rcc/timing_reference.rs`. The 24 checks take about 3.2 seconds on the board.
 
-After the checks, a green square stays in the lower-right corner on success.
-Any mismatch latches a red square for the rest of the run. The marker reports
-the startup checks; subsequent frames continue normally without readback.
-Manual mode resumes its controller pose; `--motion orbit` continues a repeatable
-512-frame camera orbit without controller input, retaining frame timing and UART
-reports. Slice and ring modes retain their separate geometry demonstrations:
+Manual mode then resumes the controller pose. In verified `--motion orbit`
+mode the camera continuously sweeps 0 through 359 degrees in one-degree steps.
+The upper left shows the angle instead of a changing duration. Each angle
+lasts five completed renders. The first lets the new pose settle. The second
+establishes the reference. On renders three through five, the CPU compares
+the two alternating 200-KiB color planes word for word and checks the depth
+Fletcher32 against render two. Both comparisons include padding. The sweep
+counter is independent of the 16-bit telemetry counter.
+
+The lower-right square stays green until a check fails. A failure is visible
+on the next rendered frame and latches red until reset. Observe at least
+1,825 presentations for a full sweep including its final verdict. Readback
+adds wall time outside the reported rendering interval. A consistent error
+on all four renders or a fault after framebuffer readback can escape this
+check. Inspect the captured output as well.
+
+Slice and ring modes retain their separate geometry demonstrations:
 
 ```powershell
 cargo run --release -p cpu-v3-tools --bin cpu-v3-app -- build demo-box-rabbit --motion orbit --out target/box-rabbit-orbit
 ```
 
-For board stability checks, program this application with the audited hardware
-under test, observe the marker, and confirm that the orbit keeps moving. Test
-captures use about 300 frames. A successful startup check and continued motion
-are separate observations; the marker alone cannot detect a later freeze.
+### SRAM qualification
+
+Install the verified orbit application once. From the repository root, run
+the following with the routed project directory, the previously audited
+bitstream SHA256, the board's UART port and JTAG cable index, and a new
+output directory. The command requires Python, Windows PowerShell and
+`GOWIN_HOME`. Omit `--program-sram` for an offline audit.
+
+```powershell
+python systems/cpu-v3-tang-nano-20k/tools/qualify_box_rabbit.py $project --sha256 $sha --program-sram --port $port --cable-index $cable --out $run
+```
+
+The tool checks the bitstream digest, routed CPU and controller frequencies,
+setup and hold, then programs SRAM once. Neither Flash region is touched.
+The BL616 session ends on the first error or a full run of consecutive
+sweep reports plus the following verdict. Allow about two minutes per sweep.
+The output directory retains the bitstream digest, programmer log and raw
+UART capture. Exit codes are 2 audit/arguments, 3 programmer, 4 capture,
+5 protocol or sequence, 6 board timeout, 7 red marker, 8 missing or stalled
+telemetry. A pass cannot detect downstream display errors. Inspect about
+300 captured frames for the selected layout.
 
 The bounded host regression checks the normal result, transient faults in both
-color buffers and depth padding, DSEG3 restoration, and the latched red marker:
+color buffers and depth padding, the sweep comparison window, DSEG1/DSEG3 restoration, and the latched red marker:
 
 ```powershell
 cargo test --release -p cpu-v3-tang-nano-20k --test host public_handheld::startup_readback
@@ -176,8 +204,15 @@ Check status bit 7 for a timeout before reading the marker bits.
 | Status at byte 5 | Meaning |
 | --- | --- |
 | `0x01` | Frame presented during the first 24 checks or with verification disabled |
-| `0x03` | Frame presented with a green marker, all startup checks passed |
-| `0x05` | Frame presented with a red marker, at least one startup check failed |
+| `0x03` / `0x05` | Manual green / red startup marker |
+| `0x0b` | Active sweep, green |
+| `0x0d` | Active sweep, startup check failed |
+| `0x1d` / `0x2d` / `0x3d` | Sweep color / depth / both differed |
+| `0x4d` | Sweep cache invalidation failed |
+
+Bit 3 distinguishes the sweep from legacy startup-only telemetry.
+Bits 4 through 6 latch the first sweep failure. The angle and render index
+can be inferred from the first green-to-red transition before counter wrap.
 
 Each subsequent report repeats the marker, so a late listener can read the
 result. Check that the frame count advances to detect a freeze.

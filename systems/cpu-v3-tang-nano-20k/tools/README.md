@@ -21,6 +21,10 @@
   GPU addresses have one authority shared by RCC, Rust boot packing and Python
   asset producers; the reader rejects unsupported expressions and overflow.
 
+- [Box + Rabbit qualification](../examples/demo_box_rabbit/README.md#sram-qualification)
+  uses `qualify_box_rabbit.py` to audit a routed candidate, load volatile
+  SRAM and check a full orbit over UART. Programming is opt-in.
+
 - `instance_order_search.py` runs bounded instance declaration order experiments
   on an audited exported Gowin project. It never changes source-file ordering,
   functionality, parameters, initialization, clocks, pins or timing constraints.
